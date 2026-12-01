@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import {
   APPROVAL_DIFF_PREVIEW_KEY,
   APPROVAL_EXPLANATION_MAX_CHARS,
@@ -19,6 +19,7 @@ import {
   RUNTIME_SERVER_REQUEST_METHODS,
   RUNTIME_SERVER_REQUEST_METHOD_VALUES,
   RUNTIME_SERVER_REQUEST_METHOD_VALUES_V11,
+  RUNTIME_SERVER_REQUEST_METHOD_VALUES_V12,
   RUNTIME_V13_DEFAULT_REPLAY_BUFFER_BYTES,
   RUNTIME_V13_MAX_DURABLE_EVENT_RECORD_BYTES,
   RUNTIME_V13_MAX_DURABLE_EVENT_RECORDS,
@@ -30,6 +31,14 @@ import {
   SUPPORTED_RUNTIME_PROTOCOL_VERSIONS_V12,
   SUPPORTED_RUNTIME_PROTOCOL_VERSIONS_V13,
   SUPPORTED_RUNTIME_PROTOCOL_VERSIONS_V16,
+  SUPPORTED_RUNTIME_PROTOCOL_VERSIONS_V17,
+  CLIENT_UI_WORKBENCH_INTENTS,
+  clientUiRequestParamsSchema,
+  clientUiRequestResultSchema,
+  clientUiSavedWorkbenchSummarySchema,
+  clientUiWorkbenchIntentSchema,
+  initializeResultV18Schema,
+  runtimeEventEnvelopeV18Schema,
   USER_INPUT_CHOICE_OPTION_MAX_COUNT,
   USER_INPUT_CONTROL_ID_MAX_CHARS,
   USER_INPUT_CONTROL_MAX_COUNT,
@@ -227,14 +236,25 @@ function userInputRequestParams(controls: UserInputForm["controls"]): UserInputR
   });
 }
 
-test("initialize advertises v1.7 first without changing the strict request shape", () => {
+test("initialize advertises v1.8 first without changing the strict request shape", () => {
   const input = {
     protocolVersions: [...SUPPORTED_RUNTIME_PROTOCOL_VERSIONS],
     client: { name: "fixture-client", version: "1.0.0" },
   } as const;
   const parsed = initializeParamsSchema.parse(input);
-  assert.equal(RUNTIME_PROTOCOL_VERSION, "1.7");
+  assert.equal(RUNTIME_PROTOCOL_VERSION, "1.8");
   assert.deepEqual(parsed.protocolVersions, [
+    "1.8",
+    "1.7",
+    "1.6",
+    "1.5",
+    "1.4",
+    "1.3",
+    "1.2",
+    "1.1",
+    "1.0",
+  ]);
+  assert.deepEqual(SUPPORTED_RUNTIME_PROTOCOL_VERSIONS_V17, [
     "1.7",
     "1.6",
     "1.5",
@@ -596,15 +616,19 @@ test("runtime event envelope is ordered by runtime instance and sequence", () =>
       delta: "hello",
     },
   } as const;
-  const parsed = runtimeEventEnvelopeV17Schema.parse(input);
+  const parsed = runtimeEventEnvelopeV18Schema.parse(input);
   assert.equal(parsed.sequence, 7);
   assert.equal(parsed.event.type, "message.delta");
+  assert.equal(
+    runtimeEventEnvelopeV17Schema.parse({ ...input, protocolVersion: "1.7" }).sequence,
+    7,
+  );
   assert.equal(
     runtimeEventEnvelopeV16Schema.parse({ ...input, protocolVersion: "1.6" }).sequence,
     7,
   );
   assert.throws(() =>
-    runtimeEventEnvelopeV17Schema.parse({
+    runtimeEventEnvelopeV18Schema.parse({
       ...input,
       durability: "durable",
       eventId: IDS.event,
@@ -631,7 +655,7 @@ test("local thinking subscription and ephemeral event are available only on 1.6+
     durability: "ephemeral",
     event: { type: "reasoning.text.delta", reasoningId: "r", delta: "thinking" },
   };
-  for (const modernVersion of ["1.6", "1.7"] as const) {
+  for (const modernVersion of ["1.6", "1.7", "1.8"] as const) {
     assert.equal(isRuntimeMethodAvailable(modernVersion, "reasoning.text.subscribe"), true);
     assert.equal(
       runtimeEventEnvelopeSchema.safeParse({ ...envelope, protocolVersion: modernVersion }).success,
@@ -652,7 +676,7 @@ test("local thinking subscription and ephemeral event are available only on 1.6+
     false,
   );
   for (const version of SUPPORTED_RUNTIME_PROTOCOL_VERSIONS.filter(
-    (version) => version !== "1.6" && version !== "1.7",
+    (version) => version !== "1.6" && version !== "1.7" && version !== "1.8",
   )) {
     assert.equal(isRuntimeMethodAvailable(version, "reasoning.text.subscribe"), false);
     assert.equal(
@@ -714,9 +738,14 @@ test("server request registry derives typed approval request params and results"
     Object.keys(runtimeServerRequestSchemas),
     RUNTIME_SERVER_REQUEST_METHOD_VALUES_V11,
   );
+  assert.deepEqual(RUNTIME_SERVER_REQUEST_METHOD_VALUES_V12, [
+    RUNTIME_SERVER_REQUEST_METHODS.approvalRequest,
+    RUNTIME_SERVER_REQUEST_METHODS.userInputRequest,
+  ]);
   assert.deepEqual(RUNTIME_SERVER_REQUEST_METHOD_VALUES, [
     RUNTIME_SERVER_REQUEST_METHODS.approvalRequest,
     RUNTIME_SERVER_REQUEST_METHODS.userInputRequest,
+    RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
   ]);
   assert.equal(isRuntimeServerRequestMethod("approval.request"), true);
   assert.equal(isRuntimeServerRequestMethod("approval.respond"), false);
@@ -2355,4 +2384,421 @@ test("approval.preview 是 1.6 的有界只读扩展，旧版本方法集不变"
       nextOffset: null,
     }),
   );
+});
+
+test("Protocol 1.8 introduces clientUi.request while keeping 1.0–1.7 registries and pendingInteractions frozen", () => {
+  const init18 = initializeResultV18Schema.parse({
+    protocolVersion: "1.8",
+    runtimeInstanceId: IDS.runtime,
+    server: {
+      name: "fixture-runtime",
+      version: "1.0.0",
+      runtimeVersion: "1.0.0",
+    },
+    features: ["thread-management", "turns", "app-output", "client-ui"],
+    limits: {
+      maxFrameBytes: RUNTIME_V13_MIN_CLIENT_FRAME_BYTES,
+      maxPageSize: 500,
+      eventReplay: true,
+      idempotencyCacheEntries: 10_000,
+      maxAttachmentBytes: 20 * 1_024 * 1_024,
+      maxAttachmentChunkBytes: 512 * 1_024,
+      maxTurnAttachments: 8,
+      maxStagedAttachments: 24,
+    },
+  });
+  assert.equal(init18.protocolVersion, "1.8");
+  assert.equal(init18.features.includes("client-ui"), true);
+  assert.throws(() =>
+    parseRuntimeMethodResultForVersion("1.7", RUNTIME_METHODS.initialize, {
+      ...init18,
+      protocolVersion: "1.7",
+    }),
+  );
+
+  assert.equal(
+    isRuntimeServerRequestMethodAvailable("1.8", RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest),
+    true,
+  );
+  assert.equal(
+    isRuntimeServerRequestMethodRequired("1.8", RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest),
+    false,
+  );
+  for (const legacyVersion of SUPPORTED_RUNTIME_PROTOCOL_VERSIONS_V17) {
+    assert.equal(
+      isRuntimeServerRequestMethodAvailable(
+        legacyVersion,
+        RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
+      ),
+      false,
+    );
+    assert.equal(
+      RUNTIME_PROTOCOL_REGISTRY[legacyVersion].serverRequestMethods.some(
+        (method: string) => method === RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
+      ),
+      false,
+    );
+  }
+
+  const capabilityParams = clientCapabilitiesSetParamsSchema.parse({
+    revision: 1,
+    serverRequestMethods: [
+      RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
+      RUNTIME_SERVER_REQUEST_METHODS.approvalRequest,
+      RUNTIME_SERVER_REQUEST_METHODS.userInputRequest,
+    ],
+  });
+  assert.deepEqual(projectClientCapabilitiesSetResult(capabilityParams, "1.8"), {
+    revision: 1,
+    acceptedServerRequestMethods: [
+      RUNTIME_SERVER_REQUEST_METHODS.approvalRequest,
+      RUNTIME_SERVER_REQUEST_METHODS.userInputRequest,
+      RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
+    ],
+  });
+  assert.deepEqual(projectClientCapabilitiesSetResult(capabilityParams, "1.7"), {
+    revision: 1,
+    acceptedServerRequestMethods: [
+      RUNTIME_SERVER_REQUEST_METHODS.approvalRequest,
+      RUNTIME_SERVER_REQUEST_METHODS.userInputRequest,
+    ],
+  });
+
+  const baseInteraction = {
+    interactionId: IDS.interaction,
+    threadId: IDS.thread,
+    turnId: IDS.turn,
+    expiresAt: "2026-07-29T12:10:00.000Z",
+    sensitivity: "normal" as const,
+  };
+
+  const snapshotReq = parseRuntimeServerRequestParamsForVersion(
+    "1.8",
+    RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
+    {
+      ...baseInteraction,
+      operation: "snapshot",
+      includeCatalog: true,
+    },
+  );
+  assert.equal(snapshotReq.operation, "snapshot");
+
+  const shellPatchReq = clientUiRequestParamsSchema.parse({
+    ...baseInteraction,
+    operation: "patch",
+    summary: "切换为紧凑模式并添加筛选快捷按钮",
+    targetScope: "project",
+    payload: {
+      kind: "shell",
+      tokens: { "--accent": "#2563eb", "--surface-muted": null },
+      density: "compact",
+      quickActions: [{ id: "qa-filter", label: "筛选高潜", prompt: "筛选高匹配候选人" }],
+    },
+  });
+  assert.equal(shellPatchReq.operation, "patch");
+
+  assert.deepEqual(CLIENT_UI_WORKBENCH_INTENTS, ["upsert", "create", "switch", "delete"]);
+  assert.equal(clientUiWorkbenchIntentSchema.parse("create"), "create");
+
+  const workbenchDeclarativeReq = clientUiRequestParamsSchema.parse({
+    ...baseInteraction,
+    operation: "patch",
+    summary: "新建右侧候选人筛选工作台",
+    payload: {
+      kind: "workbench",
+      workbenchId: "wb-candidates",
+      intent: "create",
+      open: true,
+      title: "候选人对比面板",
+      widthPx: 520,
+      quickActions: [
+        { id: "wb-qa-export", label: "导出选中", prompt: "导出当前工作台选中的候选人" },
+      ],
+      surface: {
+        mode: "declarative",
+        specVersion: 1,
+        root: { type: "DataTable", id: "candidates-table" },
+        state: { filter: "senior" },
+      },
+    },
+  });
+  assert.equal(workbenchDeclarativeReq.operation, "patch");
+
+  const workbenchSwitchReq = clientUiRequestParamsSchema.parse({
+    ...baseInteraction,
+    operation: "patch",
+    summary: "切换到面试评估工作台",
+    payload: {
+      kind: "workbench",
+      workbenchId: "wb-interview",
+      intent: "switch",
+      open: true,
+    },
+  });
+  assert.equal(workbenchSwitchReq.operation, "patch");
+
+  const workbenchDeleteReq = clientUiRequestParamsSchema.parse({
+    ...baseInteraction,
+    operation: "patch",
+    summary: "删除已归档工作台",
+    payload: {
+      kind: "workbench",
+      workbenchId: "wb-archived",
+      intent: "delete",
+      quickActions: null,
+    },
+  });
+  assert.equal(workbenchDeleteReq.operation, "patch");
+
+  const workbenchSandboxedReq = clientUiRequestParamsSchema.parse({
+    ...baseInteraction,
+    operation: "patch",
+    summary: "渲染自定义评分雷达面板",
+    payload: {
+      kind: "workbench",
+      open: true,
+      surface: {
+        mode: "sandboxed-code",
+        entryCode: "export default function Panel() { return null; }",
+        props: { candidateCount: 3 },
+      },
+    },
+  });
+  assert.equal(workbenchSandboxedReq.operation, "patch");
+
+  const workbenchClearReq = clientUiRequestParamsSchema.parse({
+    ...baseInteraction,
+    operation: "patch",
+    summary: "清空右侧自由工作台",
+    expectedRevision: 2,
+    payload: {
+      kind: "workbench",
+      open: false,
+      surface: null,
+    },
+  });
+  assert.equal(workbenchClearReq.operation, "patch");
+  assert.equal(workbenchClearReq.expectedRevision, 2);
+
+  const actReq = clientUiRequestParamsSchema.parse({
+    ...baseInteraction,
+    operation: "act",
+    expectedRevision: 0,
+    componentId: "candidates-table",
+    action: "selectRow",
+    args: { rowId: "cand-1" },
+  });
+  assert.equal(actReq.operation, "act");
+  assert.equal(actReq.expectedRevision, 0);
+
+  for (const invalidRevisionReq of [
+    {
+      ...baseInteraction,
+      operation: "patch",
+      summary: "负版本号",
+      expectedRevision: -1,
+      payload: { kind: "shell" },
+    },
+    {
+      ...baseInteraction,
+      operation: "act",
+      expectedRevision: 1.5,
+      componentId: "candidates-table",
+      action: "selectRow",
+    },
+    {
+      ...baseInteraction,
+      operation: "snapshot",
+      expectedRevision: 1,
+    },
+    {
+      ...baseInteraction,
+      operation: "patch",
+      summary: "删除工作台但省略 ID",
+      expectedRevision: 2,
+      payload: { kind: "workbench", intent: "delete" },
+    },
+    {
+      ...baseInteraction,
+      operation: "patch",
+      summary: "切换工作台但省略 ID",
+      payload: { kind: "workbench", intent: "switch" },
+    },
+    {
+      ...baseInteraction,
+      operation: "patch",
+      summary: "工作台 ID 仅空白字符",
+      payload: { kind: "workbench", intent: "delete", workbenchId: "   " },
+    },
+    {
+      ...baseInteraction,
+      operation: "patch",
+      summary: "新建工作台但 ID 仅空白字符",
+      payload: { kind: "workbench", intent: "create", workbenchId: "\t " },
+    },
+  ]) {
+    assert.throws(() => clientUiRequestParamsSchema.parse(invalidRevisionReq));
+  }
+
+  assert.throws(() =>
+    parseRuntimeServerRequestParamsForVersion(
+      "1.7",
+      // @ts-expect-error -- Protocol 1.7 statically excludes clientUi.request
+      RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
+      snapshotReq,
+    ),
+  );
+  assert.throws(() =>
+    clientUiRequestParamsSchema.parse({
+      ...baseInteraction,
+      operation: "patch",
+      summary: "",
+      payload: { kind: "shell" },
+    }),
+  );
+  assert.throws(() =>
+    clientUiRequestParamsSchema.parse({
+      ...baseInteraction,
+      operation: "patch",
+      summary: "非法宽度",
+      payload: { kind: "workbench", widthPx: 200 },
+    }),
+  );
+  assert.throws(() =>
+    clientUiRequestParamsSchema.parse({
+      ...baseInteraction,
+      operation: "patch",
+      summary: "工作台快捷按钮超限",
+      payload: {
+        kind: "workbench",
+        quickActions: Array.from({ length: 7 }, (_, i) => ({
+          id: `qa-${String(i)}`,
+          label: "按钮",
+          prompt: "执行",
+        })),
+      },
+    }),
+  );
+  assert.throws(() =>
+    clientUiSavedWorkbenchSummarySchema.parse({
+      id: "",
+      title: "无效",
+      hasSurface: true,
+      quickActionCount: -1,
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    }),
+  );
+
+  const okRes = parseRuntimeServerRequestResultForVersion(
+    "1.8",
+    RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
+    {
+      status: "ok",
+      revision: 3,
+      summary: "已更新右侧工作台",
+      snapshot: {
+        capabilities: {
+          shellTokens: ["--accent"],
+          workbenchModes: ["declarative", "sandboxed-code"],
+          catalog: { DataTable: { props: ["columns", "rows"] } },
+        },
+        shell: { density: "compact" },
+        workbench: {
+          open: true,
+          activeWorkbenchId: "wb-candidates",
+          title: "候选人对比面板",
+          widthPx: 520,
+          mode: "declarative",
+          quickActions: [
+            { id: "wb-qa-export", label: "导出选中", prompt: "导出当前工作台选中的候选人" },
+          ],
+          savedWorkbenches: [
+            {
+              id: "wb-candidates",
+              title: "候选人对比面板",
+              hasSurface: true,
+              quickActionCount: 1,
+              updatedAt: "2026-12-01T12:00:00.000Z",
+            },
+            {
+              id: "wb-interview",
+              title: "面试评估表",
+              hasSurface: true,
+              quickActionCount: 0,
+              updatedAt: "2026-12-01T11:30:00.000Z",
+            },
+          ],
+          stateTree: { selectedRowId: "cand-1" },
+        },
+      },
+      actionResult: { updated: true },
+    },
+  );
+  assert.equal(okRes.status, "ok");
+
+  const rejectedRes = clientUiRequestResultSchema.parse({
+    status: "rejected",
+    reason: "未知的组件类型",
+    issues: [{ path: "payload.surface.root.type", message: "Unsupported block FooChart" }],
+  });
+  assert.equal(rejectedRes.status, "rejected");
+
+  const unavailableRes = clientUiRequestResultSchema.parse({
+    status: "unavailable",
+    reason: "当前窗口不支持自由工作台",
+  });
+  assert.equal(unavailableRes.status, "unavailable");
+
+  assert.equal(
+    pendingInteractionProjectionSchema.safeParse({
+      ...baseInteraction,
+      method: RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
+      operation: "snapshot",
+    }).success,
+    false,
+  );
+
+  const event18 = runtimeEventEnvelopeV18Schema.parse({
+    protocolVersion: "1.8",
+    runtimeInstanceId: IDS.runtime,
+    sequence: 1,
+    timestamp: "2026-07-29T12:10:00.000Z",
+    threadId: IDS.thread,
+    durability: "durable",
+    eventId: IDS.event,
+    cursor: CURSORS.first,
+    event: { type: "capabilities.changed" },
+  });
+  assert.equal(event18.protocolVersion, "1.8");
+
+  const protocolPkg = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  ) as {
+    readonly exports: Readonly<Record<string, unknown>>;
+    readonly publishConfig: { readonly exports: Readonly<Record<string, unknown>> };
+  };
+  assert.equal(
+    protocolPkg.exports["./schema/1.8"],
+    "./dist/schema/roll-runtime-protocol-v1.8.schema.json",
+  );
+  assert.equal(
+    protocolPkg.publishConfig.exports["./schema/1.8"],
+    "./dist/schema/roll-runtime-protocol-v1.8.schema.json",
+  );
+  const schemaV18Url = new URL(
+    "../dist/schema/roll-runtime-protocol-v1.8.schema.json",
+    import.meta.url,
+  );
+  const schemaLatestUrl = new URL(
+    "../dist/schema/roll-runtime-protocol-v1.schema.json",
+    import.meta.url,
+  );
+  if (existsSync(schemaV18Url) && existsSync(schemaLatestUrl)) {
+    const schemaV18 = JSON.parse(readFileSync(schemaV18Url, "utf8")) as { readonly $id: string };
+    const schemaLatest = JSON.parse(readFileSync(schemaLatestUrl, "utf8")) as {
+      readonly $id: string;
+    };
+    assert.equal(schemaV18.$id, "urn:roll-agent:schema:runtime-protocol:1.8");
+    assert.equal(schemaLatest.$id, schemaV18.$id);
+  }
 });

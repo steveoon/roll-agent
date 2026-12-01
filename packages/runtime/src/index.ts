@@ -40,6 +40,8 @@ export { AgentSession } from "./engine/agent-session.ts";
 export type { ModelTurnRecovery } from "./engine/model-recovery.ts";
 export type {
   RetainEmptyReasoningPartPolicy,
+  SessionClientUiHandler,
+  SessionClientUiRequestContext,
   SessionModelSwitch,
   SessionToolExclusion,
   ToolSchemaPolicy,
@@ -301,6 +303,7 @@ export { ApprovalGate } from "./approval/approval-gate.ts";
 export type { ApprovalDecision } from "./approval/approval-gate.ts";
 export { RuntimeServer } from "./server/runtime-server.ts";
 export {
+  DEFAULT_CLIENT_UI_REQUEST_TIMEOUT_MS,
   RuntimeClientRequestCancelledError,
   RuntimeClientRequestCoordinator,
   RuntimeClientRequestError,
@@ -318,6 +321,8 @@ export { RuntimeService, RuntimeServiceError } from "./service/runtime-service.t
 export { AttachmentStore } from "./service/attachment-store.ts";
 export type { AttachmentStoreOptions, AttachmentStoreFailure } from "./service/attachment-store.ts";
 export type {
+  RuntimeClientUiRequester,
+  RuntimeClientUiRequestInput,
   RuntimeServiceEngine,
   RuntimeServiceOptions,
   RuntimeServiceSession,

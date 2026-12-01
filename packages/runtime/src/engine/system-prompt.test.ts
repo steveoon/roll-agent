@@ -471,3 +471,38 @@ test("无人值守段声明定时轮次不能创建调度", () => {
   const prompt = buildChatSystemPrompt({ hostMode: "background" });
   assert.match(prompt, /不能创建或修改调度定义/u);
 });
+
+test("buildChatSystemPrompt 按 clientUiToolIds 可用性注入 # 客户端界面与自由工作台 且后台模式隐藏", () => {
+  const plain = buildChatSystemPrompt();
+  assert.doesNotMatch(plain, /# 客户端界面与自由工作台/u);
+
+  const withClientUi = buildChatSystemPrompt({
+    clientUiToolIds: {
+      inspect: "roll__client_ui_inspect",
+      update: "roll__client_ui_update",
+    },
+  });
+  assert.match(withClientUi, /# 客户端界面与自由工作台/u);
+  assert.match(withClientUi, /roll__client_ui_inspect/u);
+  assert.match(withClientUi, /roll__client_ui_update/u);
+  assert.doesNotMatch(withClientUi, /includeCatalog=true/u);
+  assert.match(withClientUi, /直接无参调用 roll__client_ui_inspect/u);
+  assert.match(withClientUi, /actions 参数签名/u);
+  assert.match(withClientUi, /自由工作台.*workbench/u);
+  assert.match(withClientUi, /workbench\.savedWorkbenches.*activeWorkbenchId/u);
+  assert.match(withClientUi, /intent="create".*intent="switch".*intent="delete".*workbenchId/u);
+  assert.match(withClientUi, /workbench\.quickActions.*shell\.quickActions/u);
+  assert.match(withClientUi, /expectedRevision/u);
+  assert.match(withClientUi, /status="rejected".*严禁原样重试/u);
+  assert.match(withClientUi, /issues、catalog 与 stateTree/u);
+  assert.match(withClientUi, /严禁假设用户机器存在客户端源码或通过搜索本地仓库代码来推断界面协议/u);
+
+  const background = buildChatSystemPrompt({
+    hostMode: "background",
+    clientUiToolIds: {
+      inspect: "roll__client_ui_inspect",
+      update: "roll__client_ui_update",
+    },
+  });
+  assert.doesNotMatch(background, /# 客户端界面与自由工作台/u);
+});

@@ -1,0 +1,26 @@
+{
+  "jsonrpc": "2.0",
+  "id": "client-ui-rpc-2",
+  "method": "clientUi.request",
+  "params": {
+    "interactionId": "00000000-0000-4000-8000-000000000006",
+    "threadId": "00000000-0000-4000-8000-000000000002",
+    "turnId": "00000000-0000-4000-8000-000000000003",
+    "expiresAt": "2026-11-30T12:10:00.000Z",
+    "sensitivity": "normal",
+    "operation": "patch",
+    "summary": "打开候选人对比工作台",
+    "targetScope": "project",
+    "payload": {
+      "kind": "workbench",
+      "open": true,
+      "title": "候选人对比",
+      "widthPx": 520,
+      "surface": {
+        "mode": "declarative",
+        "specVersion": 1,
+        "root": { "type": "stack", "children": [] }
+      }
+    }
+  }
+}
