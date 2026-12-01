@@ -161,6 +161,12 @@ export type UserInputRequestHandlerParams = RuntimeServerRequestHandlerParams<
 export type UserInputRequestHandler = RuntimeServerRequestHandler<
   typeof RUNTIME_SERVER_REQUEST_METHODS.userInputRequest
 >;
+export type ClientUiRequestHandlerParams = RuntimeServerRequestHandlerParams<
+  typeof RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest
+>;
+export type ClientUiRequestHandler = RuntimeServerRequestHandler<
+  typeof RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest
+>;
 
 export type RuntimeClientMethodResult<TMethod extends LatestRuntimeMethod> =
   RuntimeMethodResultForVersion<RuntimeProtocolVersion, TMethod>;
@@ -176,19 +182,38 @@ type MutableRuntimeServerRequestHandlers = {
 
 type DynamicCapabilityRuntimeProtocolVersion = Extract<
   RuntimeProtocolVersion,
-  "1.7" | "1.6" | "1.5" | "1.4" | "1.3" | "1.2"
+  "1.8" | "1.7" | "1.6" | "1.5" | "1.4" | "1.3" | "1.2"
+>;
+
+type DurableEventRuntimeProtocolVersion = Extract<
+  RuntimeProtocolVersion,
+  "1.8" | "1.7" | "1.6" | "1.5" | "1.4" | "1.3"
 >;
 
 function usesDynamicServerRequestCapabilities(
   version: RuntimeProtocolVersion,
 ): version is DynamicCapabilityRuntimeProtocolVersion {
   return (
+    version === "1.8" ||
     version === "1.7" ||
     version === "1.6" ||
     version === "1.5" ||
     version === "1.4" ||
     version === "1.3" ||
     version === "1.2"
+  );
+}
+
+function usesDurableRuntimeEvents(
+  version: RuntimeProtocolVersion,
+): version is DurableEventRuntimeProtocolVersion {
+  return (
+    version === "1.8" ||
+    version === "1.7" ||
+    version === "1.6" ||
+    version === "1.5" ||
+    version === "1.4" ||
+    version === "1.3"
   );
 }
 
@@ -231,7 +256,7 @@ function supportsRuntimeProtocolVersion(
 }
 
 function parseClientRuntimeServerRequestParams<TMethod extends RuntimeServerRequestMethod>(
-  version: "1.7" | "1.6" | "1.5" | "1.4" | "1.3" | "1.2" | "1.1",
+  version: Exclude<RuntimeProtocolVersion, "1.0">,
   method: TMethod,
   value: unknown,
 ): RuntimeServerRequestHandlerParams<TMethod> {
@@ -272,7 +297,7 @@ function parseClientRuntimeMethodResult<TMethod extends LatestRuntimeMethod>(
 }
 
 function parseClientRuntimeServerRequestResult<TMethod extends RuntimeServerRequestMethod>(
-  version: "1.7" | "1.6" | "1.5" | "1.4" | "1.3" | "1.2" | "1.1",
+  version: Exclude<RuntimeProtocolVersion, "1.0">,
   method: TMethod,
   value: unknown,
 ): RuntimeServerRequestResultForSupportedVersions<TMethod> {
@@ -637,11 +662,7 @@ export class RollNodeClient {
     this.advertisedProtocolVersions = SUPPORTED_RUNTIME_PROTOCOL_VERSIONS.filter(
       (version) =>
         supportsRuntimeProtocolVersion(version, this.serverRequestHandlers) &&
-        ((version !== "1.3" &&
-          version !== "1.4" &&
-          version !== "1.5" &&
-          version !== "1.6" &&
-          version !== "1.7") ||
+        (!usesDurableRuntimeEvents(version) ||
           this.maxFrameBytes >= RUNTIME_V13_MIN_CLIENT_FRAME_BYTES),
     );
     if (!Number.isInteger(this.maxFrameBytes) || this.maxFrameBytes <= 0) {
@@ -1057,13 +1078,7 @@ export class RollNodeClient {
       return Promise.reject(new RollRuntimeClosingError());
     }
     const protocolVersion = this.getInitializationResult().protocolVersion;
-    if (
-      protocolVersion !== "1.3" &&
-      protocolVersion !== "1.4" &&
-      protocolVersion !== "1.5" &&
-      protocolVersion !== "1.6" &&
-      protocolVersion !== "1.7"
-    ) {
+    if (!usesDurableRuntimeEvents(protocolVersion)) {
       return this.request(RUNTIME_METHODS.threadSnapshot, { threadId, limit: 1 });
     }
     const method = RUNTIME_METHODS.threadSnapshot;
@@ -1093,13 +1108,7 @@ export class RollNodeClient {
       return Promise.reject(new RollRuntimeClosingError());
     }
     const negotiatedVersion = this.getInitializationResult().protocolVersion;
-    if (
-      negotiatedVersion !== "1.3" &&
-      negotiatedVersion !== "1.4" &&
-      negotiatedVersion !== "1.5" &&
-      negotiatedVersion !== "1.6" &&
-      negotiatedVersion !== "1.7"
-    ) {
+    if (!usesDurableRuntimeEvents(negotiatedVersion)) {
       return Promise.reject(
         new RuntimeEventRecoveryError(
           "runtime.events.resume requires negotiated Runtime Protocol 1.3 or newer",
@@ -1629,7 +1638,7 @@ export class RollNodeClient {
   }
 
   private async dispatchServerRequest<TMethod extends RuntimeServerRequestMethod>(
-    protocolVersion: "1.7" | "1.6" | "1.5" | "1.4" | "1.3" | "1.2" | "1.1",
+    protocolVersion: Exclude<RuntimeProtocolVersion, "1.0">,
     id: JsonRpcId,
     method: TMethod,
     input: unknown,

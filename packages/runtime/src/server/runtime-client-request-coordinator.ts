@@ -31,6 +31,7 @@ import type { JsonRpcMessage } from "./protocol.ts";
 
 const MAX_TIMEOUT_DELAY_MS = 2_147_483_647;
 const DEFAULT_CANCELLATION_REASON = "Runtime 请求已取消";
+export const DEFAULT_CLIENT_UI_REQUEST_TIMEOUT_MS = 15_000;
 
 declare const runtimeClientResponderIdBrand: unique symbol;
 
@@ -252,16 +253,31 @@ export class RuntimeClientRequestCoordinator {
         `Runtime Protocol ${protocolVersion} 缺少 Server Request "${method}" schema`,
       );
     }
-    const parsedParams = requestDefinition.params.parse(params);
+    const effectiveExpiresAt =
+      options.expiresAt ??
+      (method === RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest
+        ? new Date(this.now() + DEFAULT_CLIENT_UI_REQUEST_TIMEOUT_MS).toISOString()
+        : undefined);
+    const candidateParams =
+      method === RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest &&
+      effectiveExpiresAt !== undefined &&
+      typeof params === "object" &&
+      params !== null &&
+      !Array.isArray(params) &&
+      (!("expiresAt" in params) ||
+        (params as { readonly expiresAt?: unknown }).expiresAt === undefined)
+        ? { ...params, expiresAt: effectiveExpiresAt }
+        : params;
+    const parsedParams = requestDefinition.params.parse(candidateParams);
     const usesInteractionMetadata =
       getRuntimeProtocolCapabilities(protocolVersion).serverRequestCapabilityNegotiation;
     if (
       usesInteractionMetadata &&
-      (options.expiresAt === undefined ||
+      (effectiveExpiresAt === undefined ||
         typeof parsedParams !== "object" ||
         parsedParams === null ||
         !("expiresAt" in parsedParams) ||
-        parsedParams.expiresAt !== options.expiresAt)
+        parsedParams.expiresAt !== effectiveExpiresAt)
     ) {
       throw new RuntimeClientRequestError(
         `Runtime Protocol ${protocolVersion} 请求必须提供一致的绝对 expiresAt deadline`,
@@ -277,8 +293,8 @@ export class RuntimeClientRequestCoordinator {
         )
       : interactionIdSchema.parse(randomUUID());
     let expiresAt: string | undefined;
-    if (options.expiresAt !== undefined) {
-      const parsedExpiresAt = timestampSchema.safeParse(options.expiresAt);
+    if (effectiveExpiresAt !== undefined) {
+      const parsedExpiresAt = timestampSchema.safeParse(effectiveExpiresAt);
       if (!parsedExpiresAt.success || !Number.isFinite(Date.parse(parsedExpiresAt.data))) {
         throw new RuntimeClientRequestError("Runtime 请求 expiresAt 必须是有效的 ISO 8601 时间戳");
       }
@@ -506,6 +522,18 @@ export class RuntimeClientRequestCoordinator {
       );
       return;
     }
+    if (
+      interaction.method === RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest &&
+      !attachment.acceptedServerRequestMethods.has(interaction.method)
+    ) {
+      this.rejectInteraction(
+        interaction,
+        new RuntimeClientRequestError(
+          `目标客户端未协商 Runtime Server Request "${interaction.method}"`,
+        ),
+      );
+      return;
+    }
     if (!attachment.capabilitiesAcknowledged) {
       return;
     }
@@ -666,6 +694,9 @@ export class RuntimeClientRequestCoordinator {
           .serverRequestCapabilityNegotiation ||
         !attachment.acceptedServerRequestMethods.has(interaction.method)
       ) {
+        return [];
+      }
+      if (interaction.method === RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest) {
         return [];
       }
       if (interaction.method === RUNTIME_SERVER_REQUEST_METHODS.approvalRequest) {

@@ -1425,7 +1425,7 @@ process.stdin.once('data', () => { claim.release(); store.close(); process.stdin
       };
 
       try {
-        assert.equal(client.getInitializationResult().protocolVersion, "1.7");
+        assert.equal(client.getInitializationResult().protocolVersion, "1.8");
         const catalog = await client.listModels();
         assert.ok("defaultEffort" in catalog);
         assert.equal(catalog.defaultEffort, "medium");

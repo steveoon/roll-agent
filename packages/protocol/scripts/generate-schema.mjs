@@ -20,6 +20,7 @@ import {
 const schemaDir = resolve(import.meta.dirname, "../dist/schema");
 const latestSchemaPath = resolve(schemaDir, "roll-runtime-protocol-v1.schema.json");
 const fixtureSuites = [
+  { directory: resolve(import.meta.dirname, "../fixtures/v1.8"), defaultVersion: "1.8" },
   { directory: resolve(import.meta.dirname, "../fixtures/v1.7"), defaultVersion: "1.7" },
   { directory: resolve(import.meta.dirname, "../fixtures/v1.6"), defaultVersion: "1.6" },
   { directory: resolve(import.meta.dirname, "../fixtures/v1.5"), defaultVersion: "1.5" },
@@ -176,6 +177,28 @@ function createProtocolBundle(version) {
   if (version === "1.3" || version === "1.2") {
     definitions.clientCapabilitiesSetParams.properties.serverRequestMethods.uniqueItems = true;
     definitions.clientCapabilitiesSetResult.properties.acceptedServerRequestMethods.uniqueItems = true;
+  }
+  const workbenchPatchSchema =
+    definitions.clientUiRequestParams?.anyOf?.[1]?.properties?.payload?.anyOf?.[1];
+  if (workbenchPatchSchema !== undefined) {
+    workbenchPatchSchema.allOf = [
+      {
+        if: {
+          type: "object",
+          properties: {
+            intent: { type: "string", enum: ["delete", "switch"] },
+          },
+          required: ["intent"],
+        },
+        then: {
+          type: "object",
+          properties: {
+            workbenchId: { type: "string" },
+          },
+          required: ["workbenchId"],
+        },
+      },
+    ];
   }
   if (version === "1.0") {
     definitions.runtimeEventEnvelope.allOf = [

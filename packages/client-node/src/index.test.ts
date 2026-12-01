@@ -612,7 +612,7 @@ test("RollNodeClient advertises Server Request protocol versions only when handl
   assert.ok(legacyInitialize && "method" in legacyInitialize && "id" in legacyInitialize);
   assert.deepEqual(
     parseRuntimeMethodParams(RUNTIME_METHODS.initialize, legacyInitialize.params).protocolVersions,
-    ["1.7", "1.6", "1.5", "1.4", "1.3", "1.2", "1.0"],
+    ["1.8", "1.7", "1.6", "1.5", "1.4", "1.3", "1.2", "1.0"],
   );
   assert.equal(legacyClient.getInitializationResult().protocolVersion, "1.0");
 
@@ -646,7 +646,7 @@ test("RollNodeClient advertises Server Request protocol versions only when handl
   assert.ok(v11Initialize && "method" in v11Initialize && "id" in v11Initialize);
   assert.deepEqual(
     parseRuntimeMethodParams(RUNTIME_METHODS.initialize, v11Initialize.params).protocolVersions,
-    ["1.7", "1.6", "1.5", "1.4", "1.3", "1.2", "1.1", "1.0"],
+    ["1.8", "1.7", "1.6", "1.5", "1.4", "1.3", "1.2", "1.1", "1.0"],
   );
   assert.equal(v11Client.getInitializationResult().protocolVersion, "1.1");
   assert.equal(
@@ -703,7 +703,7 @@ test("RollNodeClient advertises Server Request protocol versions only when handl
   assert.deepEqual(
     parseRuntimeMethodParams(RUNTIME_METHODS.initialize, fallbackInitialize.params)
       .protocolVersions,
-    ["1.7", "1.6", "1.5", "1.4", "1.3", "1.2", "1.1", "1.0"],
+    ["1.8", "1.7", "1.6", "1.5", "1.4", "1.3", "1.2", "1.1", "1.0"],
   );
   assert.equal(fallbackClient.getInitializationResult().protocolVersion, "1.0");
   assert.equal(
@@ -760,7 +760,7 @@ test("RollNodeClient waits for an empty Protocol 1.2 capability ACK before conne
   assert.ok(initialize && "method" in initialize && "id" in initialize);
   assert.deepEqual(
     parseRuntimeMethodParams(RUNTIME_METHODS.initialize, initialize.params).protocolVersions,
-    ["1.7", "1.6", "1.5", "1.4", "1.3", "1.2", "1.0"],
+    ["1.8", "1.7", "1.6", "1.5", "1.4", "1.3", "1.2", "1.0"],
   );
   await flushMessages();
   assert.equal(settled, false);
@@ -1959,7 +1959,7 @@ test("RollNodeClient rejects a Runtime-selected protocol version it did not adve
     }
     assert.deepEqual(
       parseRuntimeMethodParams(RUNTIME_METHODS.initialize, request.params).protocolVersions,
-      ["1.7", "1.6", "1.5", "1.4", "1.3", "1.2", "1.0"],
+      ["1.8", "1.7", "1.6", "1.5", "1.4", "1.3", "1.2", "1.0"],
     );
     writeJson(transport.stdout, {
       jsonrpc: "2.0",
@@ -2855,4 +2855,191 @@ test("a 1.6 connection rejects effort mutations before writing and still sends m
   const frame = transport.stdin.frames.at(-1);
   assert.ok(frame && "method" in frame && frame.method === "thread.model.set");
   assert.deepEqual(frame.params, selection);
+});
+
+test("Protocol 1.8 RollNodeClient negotiates clientUi.request capability, handles round-trips and aborts on cancel", async () => {
+  const transport = new MemoryTransport();
+  const runtimeFrames: JsonRpcMessage[] = [];
+  const reader = createInterface({ input: transport.stdin });
+  reader.on("line", (line) => {
+    const message = JSON.parse(line) as JsonRpcMessage;
+    runtimeFrames.push(message);
+    if (!("method" in message) || !("id" in message)) {
+      return;
+    }
+    if (message.method === RUNTIME_METHODS.initialize) {
+      writeJson(transport.stdout, {
+        jsonrpc: "2.0",
+        id: message.id,
+        result: {
+          protocolVersion: "1.8",
+          runtimeInstanceId: IDS.runtime,
+          server: {
+            name: "v18-runtime",
+            version: "1.0.0",
+            runtimeVersion: "1.0.0",
+          },
+          features: ["thread-management", "turns", "app-output", "client-ui"],
+          limits: {
+            maxFrameBytes: 4 * 1_024 * 1_024,
+            maxPageSize: 500,
+            eventReplay: true,
+            idempotencyCacheEntries: 10_000,
+            maxAttachmentBytes: 20 * 1_024 * 1_024,
+            maxAttachmentChunkBytes: 512 * 1_024,
+            maxTurnAttachments: 8,
+            maxStagedAttachments: 24,
+          },
+        },
+      });
+      return;
+    }
+    if (message.method === RUNTIME_METHODS.clientCapabilitiesSet) {
+      writeJson(transport.stdout, {
+        jsonrpc: "2.0",
+        id: message.id,
+        result: projectClientCapabilitiesSetResult(message.params, "1.8"),
+      });
+    }
+  });
+
+  const receivedOperations: string[] = [];
+  let pendingAbortPromise: Promise<void> | undefined;
+  const client = await RollNodeClient.connect({
+    transport,
+    serverRequestHandlers: {
+      [RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest]: async (params, { signal }) => {
+        receivedOperations.push(params.operation);
+        if (params.operation === "snapshot") {
+          return {
+            status: "ok",
+            revision: 1,
+            snapshot: {
+              capabilities: {
+                shellTokens: ["--accent"],
+                workbenchModes: ["declarative", "sandboxed-code"],
+              },
+              shell: { density: "comfortable" },
+              workbench: { open: false },
+            },
+          };
+        }
+        if (params.operation === "patch") {
+          return {
+            status: "rejected",
+            reason: "未知 Token",
+            issues: [{ path: "payload.tokens.--unknown", message: "Unsupported token" }],
+          };
+        }
+        pendingAbortPromise = new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        await pendingAbortPromise;
+        return {
+          status: "unavailable",
+          reason: "aborted",
+        };
+      },
+    },
+  });
+
+  const init = client.getInitializationResult();
+  assert.equal(init.protocolVersion, "1.8");
+  assert.equal(init.features.includes("client-ui"), true);
+
+  const initialCapFrame = runtimeFrames.find(
+    (frame): frame is JsonRpcRequest =>
+      "method" in frame && "id" in frame && frame.method === RUNTIME_METHODS.clientCapabilitiesSet,
+  );
+  assert.ok(initialCapFrame);
+  assert.deepEqual(initialCapFrame.params, {
+    revision: 1,
+    serverRequestMethods: [RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest],
+  });
+
+  writeJson(transport.stdout, {
+    jsonrpc: "2.0",
+    id: "client-ui-snapshot-1",
+    method: RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
+    params: {
+      interactionId: IDS.interaction,
+      threadId: IDS.thread,
+      turnId: IDS.turn,
+      expiresAt: "2026-12-01T00:00:00.000Z",
+      sensitivity: "normal",
+      operation: "snapshot",
+      includeCatalog: true,
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const snapshotResp = runtimeFrames.find(
+    (frame) => !("method" in frame) && "id" in frame && frame.id === "client-ui-snapshot-1",
+  );
+  assert.ok(snapshotResp && "result" in snapshotResp);
+  assert.equal((snapshotResp.result as { readonly status: string }).status, "ok");
+
+  writeJson(transport.stdout, {
+    jsonrpc: "2.0",
+    id: "client-ui-patch-2",
+    method: RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
+    params: {
+      interactionId: IDS.interaction2,
+      threadId: IDS.thread,
+      turnId: IDS.turn,
+      expiresAt: "2026-12-01T00:00:00.000Z",
+      sensitivity: "normal",
+      operation: "patch",
+      summary: "测试未知 Token",
+      payload: {
+        kind: "shell",
+        tokens: { "--unknown": "#000000" },
+      },
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const patchResp = runtimeFrames.find(
+    (frame) => !("method" in frame) && "id" in frame && frame.id === "client-ui-patch-2",
+  );
+  assert.ok(patchResp && "result" in patchResp);
+  assert.deepEqual(patchResp.result, {
+    status: "rejected",
+    reason: "未知 Token",
+    issues: [{ path: "payload.tokens.--unknown", message: "Unsupported token" }],
+  });
+
+  writeJson(transport.stdout, {
+    jsonrpc: "2.0",
+    id: "client-ui-act-3",
+    method: RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
+    params: {
+      interactionId: IDS.interaction3,
+      threadId: IDS.thread,
+      turnId: IDS.turn,
+      expiresAt: "2026-12-01T00:00:00.000Z",
+      sensitivity: "normal",
+      operation: "act",
+      componentId: "table-1",
+      action: "refresh",
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  writeJson(transport.stdout, {
+    jsonrpc: "2.0",
+    method: RUNTIME_SERVER_REQUEST_CANCEL_NOTIFICATION,
+    params: {
+      interactionId: IDS.interaction3,
+      reason: "Turn 已取消",
+    },
+  });
+  await pendingAbortPromise;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(
+    runtimeFrames.some(
+      (frame) => !("method" in frame) && "id" in frame && frame.id === "client-ui-act-3",
+    ),
+    false,
+  );
+  assert.deepEqual(receivedOperations, ["snapshot", "patch", "act"]);
+
+  await client.shutdown();
 });

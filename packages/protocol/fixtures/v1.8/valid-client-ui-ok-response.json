@@ -1,0 +1,24 @@
+{
+  "jsonrpc": "2.0",
+  "id": "client-ui-rpc-1",
+  "result": {
+    "status": "ok",
+    "revision": 3,
+    "summary": "已读取工作台快照",
+    "snapshot": {
+      "capabilities": {
+        "shellTokens": ["--accent", "--surface"],
+        "workbenchModes": ["declarative", "sandboxed-code"],
+        "catalog": { "table": { "props": ["columns", "rows"] } }
+      },
+      "shell": { "density": "compact" },
+      "workbench": {
+        "open": true,
+        "title": "候选人对比",
+        "widthPx": 520,
+        "mode": "declarative",
+        "stateTree": { "selectedId": "cand-1" }
+      }
+    }
+  }
+}

@@ -1,4 +1,4 @@
-import { z } from "zod/v4";
+import * as z from "zod/v4";
 
 /** MCP metadata for tools whose successful results are replaceable observations. */
 export const OBSERVATION_RETENTION_META_KEY = "roll/observationRetention";

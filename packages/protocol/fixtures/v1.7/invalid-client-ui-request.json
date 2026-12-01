@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": "client-ui-rpc-v17",
+  "method": "clientUi.request",
+  "params": {
+    "interactionId": "00000000-0000-4000-8000-000000000006",
+    "threadId": "00000000-0000-4000-8000-000000000002",
+    "turnId": "00000000-0000-4000-8000-000000000003",
+    "expiresAt": "2026-11-30T12:10:00.000Z",
+    "sensitivity": "normal",
+    "operation": "snapshot"
+  }
+}

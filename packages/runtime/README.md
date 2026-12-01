@@ -7,21 +7,23 @@
 
 ## 支持的协议版本
 
-当前支持 Runtime Protocol `"1.6"`、`"1.5"`、`"1.4"`、`"1.3"`、`"1.2"`、`"1.1"`、`"1.0"`：
+当前支持 Runtime Protocol `"1.8"`、`"1.7"`、`"1.6"`、`"1.5"`、`"1.4"`、`"1.3"`、`"1.2"`、`"1.1"`、`"1.0"`：
 
+- **`1.8`**：新增可选桌面界面定制与多命名自由工作台交互（`clientUi.request`）及内建工具（`roll__client_ui_inspect` / `roll__client_ui_update`）。
+- **`1.7`**：扩展会话级模型目录与推理强度查询/切换（`runtime.models.list` / `thread.model.get` / `thread.model.set`）。
 - **`1.6`**：新增项目会话浏览（`thread.browse`）、会话级模型列表与切换（`runtime.models.list` / `thread.model.get` / `thread.model.set`）、审批完整差异预览（`approval.preview`）、推理文本流式订阅（`reasoning.text.subscribe` / `reasoning.text.delta`）及旧版上下文恢复门禁状态（`contextRecovery` / `context.recovery.changed`）。
 - **`1.5`**：新增有界结构化应用输出（`app-output` 描述符与只读拉取接口 `operation.result.get`）。
 - **`1.4`**：新增会话附件分片暂存、提交与释放（`attachment.stage` / `chunk` / `commit` / `release`）。
 - **`1.3`**：在 `1.2` 类型化交互（Interaction）与客户端能力版本号（capability revision）协商基础上，引入持久化事件（durable event）游标续传；`1.0–1.2` 继续通过普通 Snapshot 收敛状态。
 
-| 1.3–1.6 事件类别 | 覆盖范围 | 持久化与恢复语义 |
+| 1.3–1.8 事件类别 | 覆盖范围 | 持久化与恢复语义 |
 | --- | --- | --- |
-| `durable` | 轮次状态、完整消息、脱敏工具完成投影（1.5+ 含 `appOutput` 描述符）、审批状态、能力变更、1.6 `context.recovery.changed` | 先事务提交至会话事件日志再对外发布；携带独立 `eventId` 与不透明会话 `cursor` |
-| `ephemeral` | 消息/思考摘要/工具输出增量（delta）、1.6 订阅后的 `reasoning.text.delta` 及开始态通知 | 仅带当前进程内递增 `sequence`，不落盘、不重放 |
+| `durable` | 轮次状态、完整消息、脱敏工具完成投影（1.5+ 含 `appOutput` 描述符）、审批状态、能力变更、1.6+ `context.recovery.changed` | 先事务提交至会话事件日志再对外发布；携带独立 `eventId` 与不透明会话 `cursor` |
+| `ephemeral` | 消息/思考摘要/工具输出增量（delta）、1.6+ 订阅后的 `reasoning.text.delta` 及开始态通知 | 仅带当前进程内递增 `sequence`，不落盘、不重放 |
 
-### 事件续传与恢复快照（1.3–1.6）
+### 事件续传与恢复快照（1.3–1.8）
 
-1.3–1.6 的 Snapshot 包含可空的 `eventCursor`。客户端调用 `runtime.events.resume({ threadId, afterCursor })` 时，Runtime 先逐条重放持久化事件通知，最后返回 `{ throughCursor, replayedCount }` 作为“重放转实时”的分界屏障（barrier）。客户端须先暂存恢复期间并发到达的实时持久化事件，待收到该响应后按 `cursor` 排序、按 `eventId` 去重再统一交付。
+1.3–1.8 的 Snapshot 包含可空的 `eventCursor`。客户端调用 `runtime.events.resume({ threadId, afterCursor })` 时，Runtime 先逐条重放持久化事件通知，最后返回 `{ throughCursor, replayedCount }` 作为“重放转实时”的分界屏障（barrier）。客户端须先暂存恢复期间并发到达的实时持久化事件，待收到该响应后按 `cursor` 排序、按 `eventId` 去重再统一交付。
 
 每个会话的事件日志最多保留 `10,000` 条、`16 MiB` 或 `30` 天，仅按时间顺序裁剪最早的连续前缀。`afterCursor: null` 固定代表原始日志起点；若起点已被裁剪，Runtime 返回 `EVENT_CURSOR_EXPIRED`，不会静默从当前最早保留处续传。
 

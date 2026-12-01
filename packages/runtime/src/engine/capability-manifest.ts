@@ -33,6 +33,8 @@ export const CAPABILITY_TOOL_ROLES = {
   contextRead: "context-read",
   observationRead: "observation-read",
   userInput: "user-input",
+  clientUiInspect: "client-ui-inspect",
+  clientUiUpdate: "client-ui-update",
 } as const;
 
 export type CapabilityToolRole = (typeof CAPABILITY_TOOL_ROLES)[keyof typeof CAPABILITY_TOOL_ROLES];
@@ -380,6 +382,7 @@ const CAPABILITY_APPROVAL_BY_ROLE: Readonly<
   [CAPABILITY_TOOL_ROLES.agentInstall]: CAPABILITY_APPROVAL_MODES.alwaysConfirm,
   [CAPABILITY_TOOL_ROLES.scheduleList]: CAPABILITY_APPROVAL_MODES.readOnly,
   [CAPABILITY_TOOL_ROLES.userInput]: CAPABILITY_APPROVAL_MODES.readOnly,
+  [CAPABILITY_TOOL_ROLES.clientUiInspect]: CAPABILITY_APPROVAL_MODES.readOnly,
 };
 
 function approvalForRole(role: CapabilityToolRole): CapabilityApprovalMode {
