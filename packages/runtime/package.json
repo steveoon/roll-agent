@@ -27,6 +27,10 @@
     "./host-contracts": {
       "types": "./src/host-contracts/index.ts",
       "default": "./src/host-contracts/index.ts"
+    },
+    "./model-catalog": {
+      "types": "./src/engine/model-catalog-data.ts",
+      "default": "./src/engine/model-catalog-data.ts"
     }
   },
   "publishConfig": {
@@ -47,6 +51,10 @@
       "./host-contracts": {
         "types": "./dist/host-contracts/index.d.ts",
         "default": "./dist/host-contracts/index.js"
+      },
+      "./model-catalog": {
+        "types": "./dist/engine/model-catalog-data.d.ts",
+        "default": "./dist/engine/model-catalog-data.js"
       }
     }
   },

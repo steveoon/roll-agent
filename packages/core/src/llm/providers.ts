@@ -11,6 +11,7 @@ import { createGoogle, type GoogleGenerativeAIProviderOptions } from "@ai-sdk/go
 import { createXai } from "@ai-sdk/xai";
 import { wrapLanguageModel } from "ai";
 import type { ThreadEffortCapability } from "@roll-agent/protocol";
+import { MODEL_CATALOG_SNAPSHOT, type ModelCatalogData } from "@roll-agent/runtime/model-catalog";
 import { projectAnthropicStrictToolSchema } from "./anthropic-tool-schema.ts";
 import {
   omitForeignEmptyAssistantTextParts,
@@ -21,17 +22,22 @@ import {
   apiThinkingLevels,
   assertXaiChatThinkingSupported,
   defaultApiThinkingLevel,
-  isValidIsoCalendarDateSuffix,
   normalizeGoogleModelId,
   requireApiThinkingLevel,
+  requireGoogleEffortThinkingLevel,
   requireGoogleRequiredThinkingLevel,
   requireLegacyThinkingLevel,
   requireOpenAiProThinkingLevel,
   requiresGoogleThinking,
   requiresXaiChatThinking,
+  resolveCatalogThreadEffortCapability,
+  resolveGoogleEffortThinkingLevels,
+  resolveModelCatalogEntry,
   resolveOpenAiProThinkingLevels,
-  supportsGoogleXhighThinking,
   UnsupportedThinkingLevelError,
+  XAI_LEGACY_GROK_420_FIXED_NON_REASONING_PATTERN,
+  XAI_LEGACY_GROK_420_FIXED_REASONING_PATTERN,
+  XAI_LEGACY_GROK_420_MULTI_AGENT_PATTERN,
   type ApiThinkingLevel,
   type ThinkingLevel,
 } from "./thinking-levels.ts";
@@ -50,17 +56,31 @@ type GoogleThinkingConfig = NonNullable<GoogleGenerativeAIProviderOptions["think
 const THINKING_BUDGETS = { low: 2048, medium: 8192, high: 16384 } as const;
 // Same model family boundaries as the installed OpenAI Responses adapter.
 const GPT_MODEL_ID = /^gpt-(\d+)(?:\.(\d+))?(?:-(.+))?$/u;
-const XAI_GROK_420_PREFIX = "grok-4.20";
-const XAI_MULTI_AGENT_MARKER = "-multi-agent";
 const GEMINI_25_PRO_MIN_THINKING_BUDGET = 128;
 const GEMINI_PRE_3_MODEL_PATTERN = /^gemini-(?:[12](?:[.-]|$)|pro(?:-vision)?$)/;
 const GEMINI_FLASH_VERSION_PATTERN = /^gemini-(\d+)\.(\d+)-flash(?:$|-(?!lite(?:-|$)))/;
 
-function supportsOpenAINoneReasoningEffort(modelName: string): boolean {
-  if (resolveOpenAiProThinkingLevels(modelName) !== undefined) {
+function normalizeModelLookupKey(modelName: string): string {
+  return modelName.trim().toLowerCase();
+}
+
+function supportsOpenAINoneReasoningEffort(
+  modelName: string,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
+): boolean {
+  const entry = resolveModelCatalogEntry("openai", modelName, catalogData);
+  if (entry?.reasoning === false) {
     return false;
   }
-  const gpt = GPT_MODEL_ID.exec(modelName);
+  if (entry?.reasoning === true && entry.reasoningOptions !== undefined) {
+    const effort = entry.reasoningOptions.find((option) => option.type === "effort");
+    return effort?.values.includes("none") === true;
+  }
+  if (resolveOpenAiProThinkingLevels(modelName, catalogData) !== undefined) {
+    return false;
+  }
+  const normalized = normalizeModelLookupKey(modelName);
+  const gpt = GPT_MODEL_ID.exec(normalized);
   if (gpt === null) {
     return false;
   }
@@ -70,16 +90,25 @@ function supportsOpenAINoneReasoningEffort(modelName: string): boolean {
   return Number(gpt[1]) > 5 || (Number(gpt[1]) === 5 && Number(gpt[2]) >= 1);
 }
 
-export function isOpenAIReasoningModel(modelName: string): boolean {
-  if (/^o\d+(?:-|$)/u.test(modelName)) return true;
-  const gpt = GPT_MODEL_ID.exec(modelName);
+export function isOpenAIReasoningModel(
+  modelName: string,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
+): boolean {
+  const entry = resolveModelCatalogEntry("openai", modelName, catalogData);
+  if (entry?.reasoning !== undefined) {
+    return entry.reasoning;
+  }
+  const normalized = normalizeModelLookupKey(modelName);
+  if (/^o\d+(?:-|$)/u.test(normalized)) return true;
+  const gpt = GPT_MODEL_ID.exec(normalized);
   return (
     gpt !== null && Number(gpt[1]) >= 5 && !(gpt[2] === undefined && gpt[3]?.startsWith("chat"))
   );
 }
 
 function supportsAnthropicAdaptiveThinking(modelName: string): boolean {
-  const match = /^claude-[a-z]+-(\d+)(?:-(\d+))?(?:\b|-)/.exec(modelName);
+  const normalized = normalizeModelLookupKey(modelName);
+  const match = /^claude-[a-z]+-(\d+)(?:-(\d+))?(?:\b|-)/.exec(normalized);
   const majorText = match?.[1];
   if (!majorText) {
     return false;
@@ -91,19 +120,45 @@ function supportsAnthropicAdaptiveThinking(modelName: string): boolean {
   return major > 4 || (major === 4 && minor >= 6);
 }
 
-function isXaiNonReasoningModel(modelName: string): boolean {
-  return modelName === "grok-3" || modelName === "grok-4-1" || modelName.includes("-non-reasoning");
-}
-
-function isXaiFixedGrok420Model(modelName: string): boolean {
-  return modelName.startsWith(XAI_GROK_420_PREFIX) && !modelName.includes(XAI_MULTI_AGENT_MARKER);
-}
-
-function isXaiRequiredReasoningModel(modelName: string): boolean {
+function isXaiNonReasoningModel(
+  modelName: string,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
+): boolean {
+  const entry = resolveModelCatalogEntry("xai", modelName, catalogData);
+  if (entry?.reasoning === false) {
+    return true;
+  }
+  const normalized = normalizeModelLookupKey(modelName);
   return (
-    requiresXaiChatThinking(modelName) ||
-    modelName.includes(XAI_MULTI_AGENT_MARKER) ||
-    (isXaiFixedGrok420Model(modelName) && !isXaiNonReasoningModel(modelName))
+    normalized === "grok-3" ||
+    normalized === "grok-4-1" ||
+    XAI_LEGACY_GROK_420_FIXED_NON_REASONING_PATTERN.test(normalized) ||
+    normalized.includes("-non-reasoning")
+  );
+}
+
+function isXaiFixedReasoningModel(
+  modelName: string,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
+): boolean {
+  const entry = resolveModelCatalogEntry("xai", modelName, catalogData);
+  if (entry?.reasoning === true && entry.reasoningOptions !== undefined) {
+    return entry.reasoningOptions.length === 0;
+  }
+  const normalized = normalizeModelLookupKey(modelName);
+  return XAI_LEGACY_GROK_420_FIXED_REASONING_PATTERN.test(normalized);
+}
+
+function isXaiRequiredReasoningModel(
+  modelName: string,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
+): boolean {
+  const normalized = normalizeModelLookupKey(modelName);
+  return (
+    requiresXaiChatThinking(modelName, catalogData) ||
+    XAI_LEGACY_GROK_420_MULTI_AGENT_PATTERN.test(normalized) ||
+    (isXaiFixedReasoningModel(modelName, catalogData) &&
+      !isXaiNonReasoningModel(modelName, catalogData))
   );
 }
 
@@ -128,6 +183,13 @@ function minimalGemini3ThinkingLevel(modelName: string): "minimal" | "low" {
   return major > 3 || (major === 3 && minor >= 7) ? "low" : "minimal";
 }
 
+function isQwenNonReasoningModel(
+  modelName: string,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
+): boolean {
+  return resolveModelCatalogEntry("qwen", modelName, catalogData)?.reasoning === false;
+}
+
 function isGemini25Pro(modelName: string): boolean {
   return normalizeGoogleModelId(modelName).includes("gemini-2.5-pro");
 }
@@ -135,10 +197,22 @@ function isGemini25Pro(modelName: string): boolean {
 function googleThinkingConfig(
   modelName: string,
   requestedLevel: ThinkingLevel,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): GoogleThinkingConfig {
-  if (requiresGoogleThinking(modelName)) {
+  const googleEffortLevels = resolveGoogleEffortThinkingLevels(modelName, catalogData);
+  if (googleEffortLevels !== undefined) {
+    const validated = requireGoogleEffortThinkingLevel(
+      requestedLevel,
+      modelName,
+      googleEffortLevels,
+    );
+    return validated === "off"
+      ? { thinkingLevel: minimalGemini3ThinkingLevel(modelName) }
+      : { thinkingLevel: validated, includeThoughts: true };
+  }
+  if (requiresGoogleThinking(modelName, catalogData)) {
     return {
-      thinkingLevel: requireGoogleRequiredThinkingLevel(requestedLevel, modelName),
+      thinkingLevel: requireGoogleRequiredThinkingLevel(requestedLevel, modelName, catalogData),
       includeThoughts: true,
     };
   }
@@ -158,12 +232,15 @@ export function thinkingProviderOptions(
   providerName: string,
   modelName: string,
   requestedLevel: ThinkingLevel,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): SharedV4ProviderOptions | undefined {
   if (providerName === "google") {
-    return { google: { thinkingConfig: googleThinkingConfig(modelName, requestedLevel) } };
+    return {
+      google: { thinkingConfig: googleThinkingConfig(modelName, requestedLevel, catalogData) },
+    };
   }
   if (providerName === "openai") {
-    const proLevels = resolveOpenAiProThinkingLevels(modelName);
+    const proLevels = resolveOpenAiProThinkingLevels(modelName, catalogData);
     if (proLevels !== undefined) {
       const proLevel = requireOpenAiProThinkingLevel(requestedLevel, modelName, proLevels);
       return { openai: { reasoningEffort: proLevel } };
@@ -172,7 +249,7 @@ export function thinkingProviderOptions(
   const level = requireLegacyThinkingLevel(requestedLevel, providerName);
   if (providerName === "openai") {
     if (level === "off") {
-      return supportsOpenAINoneReasoningEffort(modelName)
+      return supportsOpenAINoneReasoningEffort(modelName, catalogData)
         ? { openai: { reasoningEffort: "none" } }
         : undefined;
     }
@@ -190,16 +267,23 @@ export function thinkingProviderOptions(
     return { anthropic: { thinking: { type: "enabled", budgetTokens: THINKING_BUDGETS[level] } } };
   }
   if (providerName === "qwen") {
+    const qwenCapability = resolveCatalogThreadEffortCapability("qwen", modelName, catalogData);
+    if (qwenCapability.kind === "fixed") {
+      return undefined;
+    }
+    if (qwenCapability.kind === "toggle") {
+      return { alibaba: { enableThinking: level !== "off" } };
+    }
     return level === "off"
       ? { alibaba: { enableThinking: false } }
       : { alibaba: { enableThinking: true, thinkingBudget: THINKING_BUDGETS[level] } };
   }
   if (providerName === "xai") {
-    if (isXaiNonReasoningModel(modelName)) {
+    if (isXaiNonReasoningModel(modelName, catalogData)) {
       return undefined;
     }
-    if (isXaiFixedGrok420Model(modelName)) return undefined;
-    assertXaiChatThinkingSupported(modelName, level);
+    if (isXaiFixedReasoningModel(modelName, catalogData)) return undefined;
+    assertXaiChatThinkingSupported(modelName, level, catalogData);
     return { xai: { reasoningEffort: level === "off" ? "none" : level } };
   }
   if (providerName === "deepseek") {
@@ -208,128 +292,17 @@ export function thinkingProviderOptions(
   return undefined;
 }
 
-const OPENAI_KNOWN_STANDARD_REASONING_PATTERN =
-  /^(?:o(?:1|3|4)(?:-(?:mini|pro|preview))?|gpt-(?:5(?:\.\d+)?|6(?:\.\d+)?)(?:-(?:mini|nano|codex|preview))?)(?:-(\d{4})-(\d{2})-(\d{2}))?$/u;
-const OPENAI_KNOWN_NON_REASONING_PATTERN =
-  /^gpt-(?:3\.5-turbo|4(?:\.\d+|o|-turbo)?|5-chat)(?:-(?:mini|nano|preview|latest))?(?:-(\d{4})-(\d{2})-(\d{2}))?$/u;
-
-function isKnownOpenAiStandardReasoningModel(modelName: string): boolean {
-  const match = OPENAI_KNOWN_STANDARD_REASONING_PATTERN.exec(modelName);
-  return match !== null && isValidIsoCalendarDateSuffix(match[1], match[2], match[3]);
-}
-
-function isKnownOpenAiNonReasoningModel(modelName: string): boolean {
-  const match = OPENAI_KNOWN_NON_REASONING_PATTERN.exec(modelName);
-  return match !== null && isValidIsoCalendarDateSuffix(match[1], match[2], match[3]);
-}
-const ANTHROPIC_THINKING_MODEL_PATTERN =
-  /^claude-(?:3-7-sonnet|(?:sonnet|opus|haiku|fable|mythos)-[4-9](?:-\d+)?)(?:-(?:latest|\d{8}))?$/u;
-const ANTHROPIC_LEGACY_NON_THINKING_PATTERN =
-  /^claude-(?:2(?:\.\d+)?|3-(?:5-)?(?:opus|sonnet|haiku))(?:-(?:latest|\d{8}))?$/u;
-const QWEN_THINKING_MODEL_PATTERN =
-  /^qwen(?:3(?:\.\d+)?-(?:plus|max|turbo|flash|coder(?:-plus|-flash)?|vl-(?:plus|max))|-(?:plus|max|turbo|flash))(?:-(?:latest|\d{4}-\d{2}-\d{2}))?$/iu;
-const DEEPSEEK_TOGGLE_MODEL_PATTERN =
-  /^deepseek-(?:chat|reasoner|flash|r1|v3(?:\.\d+)?|v4(?:\.\d+)?)(?:-(?:flash|lite|chat|reasoner|preview|latest|\d{4,8}))*$/iu;
-const GEMINI_25_PRO_CAPABILITY_PATTERN = /^gemini-2\.5-pro(?:-|$)/u;
-const GEMINI_25_FLASH_CAPABILITY_PATTERN = /^gemini-2\.5-flash(?:-|$)/u;
-const GEMINI_3_KNOWN_CAPABILITY_PATTERN =
-  /^gemini-(?:3(?:\.\d+)?-(?:pro|flash)(?:-|$)|(?:pro|flash)-latest$)/u;
-const GEMINI_FIXED_NON_THINKING_PATTERN =
-  /^gemini-(?:1(?:\.\d+)?|2\.0)-(?:pro|flash|ultra|nano)(?:-|$)/u;
-const XAI_KNOWN_FIXED_NON_REASONING_PATTERN =
-  /^grok-(?:3|4(?:\.\d+)?)-[a-z0-9.-]*non-reasoning(?:-|$)/u;
-const XAI_KNOWN_MULTI_AGENT_PATTERN = /^grok-4(?:\.\d+)?-[a-z0-9.-]*multi-agent(?:-|$)/u;
-const XAI_KNOWN_TOGGLEABLE_REASONING_PATTERN =
-  /^(?:grok-3-mini(?:-(?:fast|beta))?|grok-4(?:\.3|-(?:fast-)?reasoning)?)(?:-\d{4})?$/u;
-
 /**
  * Resolves the public per-thread effort capability for an API provider/model pair.
- * Only positively matched model families with verified multi-level or toggle semantics
- * are advertised; fixed-reasoning models return `fixed` and unrecognized custom IDs return `unknown`.
+ * Backed by ModelCatalog metadata intersected with Core's sendable provider options;
+ * retired legacy aliases use the frozen fallback map and unrecognized custom IDs return `unknown`.
  */
 export function resolveThreadEffortCapability(
   providerName: string,
   modelName: string,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): ThreadEffortCapability {
-  const trimmed = modelName.trim();
-  if (trimmed.length === 0) {
-    return { kind: "unknown" };
-  }
-  if (providerName === "google") {
-    const normalized = normalizeGoogleModelId(trimmed);
-    if (supportsGoogleXhighThinking(trimmed)) {
-      return { kind: "levels", levels: ["low", "medium", "high", "xhigh"] };
-    }
-    if (requiresGoogleThinking(trimmed) || GEMINI_25_PRO_CAPABILITY_PATTERN.test(normalized)) {
-      return { kind: "levels", levels: ["low", "medium", "high"] };
-    }
-    if (
-      GEMINI_25_FLASH_CAPABILITY_PATTERN.test(normalized) ||
-      GEMINI_3_KNOWN_CAPABILITY_PATTERN.test(normalized)
-    ) {
-      return { kind: "levels", levels: ["off", "low", "medium", "high"] };
-    }
-    if (GEMINI_FIXED_NON_THINKING_PATTERN.test(normalized)) {
-      return { kind: "fixed" };
-    }
-    return { kind: "unknown" };
-  }
-  if (providerName === "deepseek") {
-    if (DEEPSEEK_TOGGLE_MODEL_PATTERN.test(trimmed)) {
-      return { kind: "toggle", offLevel: "off", onLevel: "medium" };
-    }
-    return { kind: "unknown" };
-  }
-  if (providerName === "xai") {
-    if (
-      trimmed === "grok-3" ||
-      trimmed === "grok-4-1" ||
-      XAI_KNOWN_FIXED_NON_REASONING_PATTERN.test(trimmed) ||
-      (trimmed.startsWith("grok-4.20") &&
-        (trimmed === "grok-4.20" || trimmed.startsWith("grok-4.20-")) &&
-        !XAI_KNOWN_MULTI_AGENT_PATTERN.test(trimmed))
-    ) {
-      return { kind: "fixed" };
-    }
-    if (requiresXaiChatThinking(trimmed) || XAI_KNOWN_MULTI_AGENT_PATTERN.test(trimmed)) {
-      return { kind: "levels", levels: ["low", "medium", "high"] };
-    }
-    if (XAI_KNOWN_TOGGLEABLE_REASONING_PATTERN.test(trimmed)) {
-      return { kind: "levels", levels: ["off", "low", "medium", "high"] };
-    }
-    return { kind: "unknown" };
-  }
-  if (providerName === "openai") {
-    const proLevels = resolveOpenAiProThinkingLevels(trimmed);
-    if (proLevels !== undefined) {
-      return proLevels.length >= 2 ? { kind: "levels", levels: [...proLevels] } : { kind: "fixed" };
-    }
-    if (isKnownOpenAiStandardReasoningModel(trimmed) && isOpenAIReasoningModel(trimmed)) {
-      return supportsOpenAINoneReasoningEffort(trimmed)
-        ? { kind: "levels", levels: ["off", "low", "medium", "high"] }
-        : { kind: "levels", levels: ["low", "medium", "high"] };
-    }
-    if (isKnownOpenAiNonReasoningModel(trimmed)) {
-      return { kind: "fixed" };
-    }
-    return { kind: "unknown" };
-  }
-  if (providerName === "anthropic") {
-    if (ANTHROPIC_THINKING_MODEL_PATTERN.test(trimmed)) {
-      return { kind: "levels", levels: ["off", "low", "medium", "high"] };
-    }
-    if (ANTHROPIC_LEGACY_NON_THINKING_PATTERN.test(trimmed)) {
-      return { kind: "fixed" };
-    }
-    return { kind: "unknown" };
-  }
-  if (providerName === "qwen") {
-    if (QWEN_THINKING_MODEL_PATTERN.test(trimmed)) {
-      return { kind: "levels", levels: ["off", "low", "medium", "high"] };
-    }
-    return { kind: "unknown" };
-  }
-  return { kind: "unknown" };
+  return resolveCatalogThreadEffortCapability(providerName, modelName, catalogData);
 }
 
 /** A fixed model may ignore effort entirely or require a single concrete wire value. */
@@ -337,9 +310,10 @@ export function resolveFixedThreadEffort(
   capability: ThreadEffortCapability,
   providerName: string,
   modelName: string,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): ThinkingLevel | undefined {
   if (capability.kind !== "fixed") return undefined;
-  const levels = apiThinkingLevels(providerName, modelName);
+  const levels = apiThinkingLevels(providerName, modelName, catalogData);
   return levels.length === 1 ? levels[0] : undefined;
 }
 
@@ -355,15 +329,27 @@ export function resolveDefaultThreadEffort(
   modelName: string,
   configuredDefault: ThinkingLevel,
   baseURL?: string,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): ThinkingLevel {
   if (capability.kind === "fixed") {
-    const single = resolveFixedThreadEffort(capability, providerName, modelName);
+    const single = resolveFixedThreadEffort(capability, providerName, modelName, catalogData);
     if (single !== undefined) {
       return single;
     }
     try {
-      resolveChatOrSamplingProviderOptions(providerName, modelName, baseURL, configuredDefault);
-      validateStructuredOutputThinkingLevel(providerName, modelName, configuredDefault);
+      resolveChatOrSamplingProviderOptions(
+        providerName,
+        modelName,
+        baseURL,
+        configuredDefault,
+        catalogData,
+      );
+      validateStructuredOutputThinkingLevel(
+        providerName,
+        modelName,
+        configuredDefault,
+        catalogData,
+      );
       return configuredDefault;
     } catch {
       return "medium";
@@ -371,7 +357,13 @@ export function resolveDefaultThreadEffort(
   }
   if (capability.kind === "unknown") {
     try {
-      resolveChatOrSamplingProviderOptions(providerName, modelName, baseURL, configuredDefault);
+      resolveChatOrSamplingProviderOptions(
+        providerName,
+        modelName,
+        baseURL,
+        configuredDefault,
+        catalogData,
+      );
       return configuredDefault;
     } catch {
       return "medium";
@@ -385,16 +377,17 @@ export function isExplicitThreadEffortSupported(
   providerName: string,
   modelName: string,
   level: ThinkingLevel,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): boolean {
   if (capability.kind === "fixed") {
-    return level === resolveFixedThreadEffort(capability, providerName, modelName);
+    return level === resolveFixedThreadEffort(capability, providerName, modelName, catalogData);
   }
   if (capability.kind === "unknown") return false;
   if (capability.kind === "levels") {
     return capability.levels.includes(level);
   }
   try {
-    thinkingProviderOptions(providerName, modelName, level);
+    thinkingProviderOptions(providerName, modelName, level, catalogData);
     return true;
   } catch {
     return false;
@@ -405,12 +398,18 @@ export function validateStructuredOutputThinkingLevel(
   providerName: string,
   modelName: string,
   requestedLevel: ThinkingLevel,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): UnifiedReasoning | undefined {
-  const thinkingLevel = requireApiThinkingLevel(requestedLevel, providerName, modelName);
+  const thinkingLevel = requireApiThinkingLevel(
+    requestedLevel,
+    providerName,
+    modelName,
+    catalogData,
+  );
   if (providerName === "qwen") {
     return undefined;
   }
-  return resolveStructuredOutputReasoning(providerName, modelName, thinkingLevel);
+  return resolveStructuredOutputReasoning(providerName, modelName, thinkingLevel, catalogData);
 }
 
 export function resolveChatOrSamplingProviderOptions(
@@ -418,9 +417,20 @@ export function resolveChatOrSamplingProviderOptions(
   modelName: string,
   baseURL: string | undefined,
   requestedLevel: ThinkingLevel,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): SharedV4ProviderOptions | undefined {
-  const thinkingLevel = requireApiThinkingLevel(requestedLevel, providerName, modelName);
-  const providerOptions = thinkingProviderOptions(providerName, modelName, thinkingLevel);
+  const thinkingLevel = requireApiThinkingLevel(
+    requestedLevel,
+    providerName,
+    modelName,
+    catalogData,
+  );
+  const providerOptions = thinkingProviderOptions(
+    providerName,
+    modelName,
+    thinkingLevel,
+    catalogData,
+  );
   if (providerName === "openai" && baseURL) {
     return {
       ...(providerOptions ?? {}),
@@ -611,15 +621,16 @@ function resolveStructuredOutputReasoning(
   providerName: string,
   modelName: string,
   level: ApiThinkingLevel,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): UnifiedReasoning | undefined {
   if (providerName === "openai") {
-    if (!isOpenAIReasoningModel(modelName)) {
+    if (!isOpenAIReasoningModel(modelName, catalogData)) {
       return undefined;
     }
     if (level !== "off") {
       return unifiedReasoningForThinkingLevel(level);
     }
-    if (supportsOpenAINoneReasoningEffort(modelName)) {
+    if (supportsOpenAINoneReasoningEffort(modelName, catalogData)) {
       return "none";
     }
     throw new Error(
@@ -627,15 +638,15 @@ function resolveStructuredOutputReasoning(
     );
   }
   if (providerName === "xai") {
-    if (isXaiNonReasoningModel(modelName)) {
+    if (isXaiNonReasoningModel(modelName, catalogData)) {
       return undefined;
     }
-    if (level === "off" && isXaiRequiredReasoningModel(modelName)) {
+    if (level === "off" && isXaiRequiredReasoningModel(modelName, catalogData)) {
       throw new UnsupportedThinkingLevelError(
         `模型 ${modelName} 不支持关闭思考。请将 runtime.compaction.thinking-level 设为 low 或更高。`,
       );
     }
-    if (isXaiFixedGrok420Model(modelName)) return undefined;
+    if (isXaiFixedReasoningModel(modelName, catalogData)) return undefined;
   }
   if (providerName === "google" && level === "off" && isGemini25Pro(modelName)) {
     throw new Error(
@@ -681,22 +692,32 @@ export function resolveLLMCall(
   purpose: LLMCallPurpose,
   baseURL?: string,
   requestedLevel?: ThinkingLevel,
+  catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): ResolvedLLMCall {
   const thinkingLevel = requireApiThinkingLevel(
-    requestedLevel ?? defaultApiThinkingLevel(providerName, modelName),
+    requestedLevel ?? defaultApiThinkingLevel(providerName, modelName, catalogData),
     providerName,
     modelName,
+    catalogData,
   );
   const model = createProviderModel(providerName, modelName, apiKey, baseURL);
 
   if (purpose === "structured-output") {
     if (providerName === "qwen") {
+      if (isQwenNonReasoningModel(modelName, catalogData)) {
+        return { model };
+      }
       return {
         model,
         providerOptions: { alibaba: { enableThinking: false } },
       };
     }
-    const reasoning = resolveStructuredOutputReasoning(providerName, modelName, thinkingLevel);
+    const reasoning = resolveStructuredOutputReasoning(
+      providerName,
+      modelName,
+      thinkingLevel,
+      catalogData,
+    );
     return reasoning ? { model, reasoning } : { model };
   }
 
@@ -706,6 +727,7 @@ export function resolveLLMCall(
       modelName,
       baseURL,
       thinkingLevel,
+      catalogData,
     );
     return providerOptions ? { model, providerOptions } : { model };
   }

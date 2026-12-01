@@ -2,7 +2,7 @@
 
 `@roll-agent/runtime` 实现 Roll 的通用对话执行内核，涵盖 `ConversationEngine`、`AgentSession`、`ThreadStore`、上下文压缩、权限审批、并发资源锁、定时调度账本（Scheduler）以及 `RuntimeService` 事件投影。
 
-- **第一方宿主接线**：`@roll-agent/core` 通过 `./host-contracts`、`./tool-contracts`、`./skills` 等中立契约子路径注入配置、模型与 MCP 宿主能力；`Runtime` 不反向依赖 `Core`。
+- **第一方宿主接线**：`@roll-agent/core` 通过 `./host-contracts`、`./tool-contracts`、`./skills`、`./model-catalog` 等中立契约子路径注入配置、模型规格与 MCP 宿主能力；`Runtime` 不反向依赖 `Core`。
 - **第三方客户端接入**：桌面端与外部应用应通过 [`@roll-agent/client-node`](../client-node/README.md) 或版本化 Runtime Protocol 接入，不应直接实例化 `RuntimeService` 或 `ThreadStore` 等内部类。
 
 ## 支持的协议版本

@@ -11,8 +11,10 @@ import {
 } from "@roll-agent/runtime";
 import {
   createProviderModel,
+  isOpenAIReasoningModel,
   providerAcceptsToolSchemaIssues,
   resolveLLMCall,
+  resolveThreadEffortCapability,
   shouldRetainEmptyReasoningPart,
   thinkingProviderOptions,
   UnsupportedThinkingLevelError,
@@ -1819,19 +1821,20 @@ describe("apiSamplingThinkingLevel xAI boundary", () => {
       );
     }
 
-    const sameEffectiveLevel = apiSamplingThinkingLevel(
-      { provider: "xai", model: " GROK-4.5 ", thinkingLevel: "off" },
-      "xai",
-      () => {
-        throw new Error("same effective xAI model must not warn");
-      },
-      "grok-4.5",
-    );
-    assert.equal(sameEffectiveLevel, "off");
     assert.throws(
       () =>
-        resolveLLMCall("xai", "grok-4.5", "test-key", "sampling", undefined, sameEffectiveLevel),
-      UnsupportedThinkingLevelError,
+        apiSamplingThinkingLevel(
+          { provider: "xai", model: " GROK-4.5 ", thinkingLevel: "off" },
+          "xai",
+          () => {
+            throw new Error("same effective xAI model must not warn");
+          },
+          "grok-4.5",
+        ),
+      (error: unknown) =>
+        error instanceof UnsupportedThinkingLevelError &&
+        error.message.includes("不支持关闭思考") &&
+        error.message.includes("runtime.thinking-level"),
     );
   });
 
@@ -2043,6 +2046,178 @@ describe("OpenAI Pro reasoning effort intersections and pre-request rejection", 
         assert.ok(body && isRecord(body.reasoning));
         assert.equal(body.reasoning.effort, allowed);
       }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("case and whitespace normalization between capability and request options", () => {
+  it("normalizes uppercase and padded model IDs consistently across capability, request options and structured-output guards", () => {
+    assert.deepEqual(resolveThreadEffortCapability("xai", " GROK-3 "), { kind: "fixed" });
+    assert.equal(thinkingProviderOptions("xai", " GROK-3 ", "medium"), undefined);
+
+    assert.deepEqual(resolveThreadEffortCapability("xai", "Grok-4.20-Reasoning"), {
+      kind: "fixed",
+    });
+    assert.equal(thinkingProviderOptions("xai", "Grok-4.20-Reasoning", "medium"), undefined);
+    assert.throws(
+      () =>
+        resolveLLMCall(
+          "xai",
+          "Grok-4.20-Reasoning",
+          "test-key",
+          "structured-output",
+          undefined,
+          "off",
+        ),
+      UnsupportedThinkingLevelError,
+    );
+
+    assert.deepEqual(resolveThreadEffortCapability("openai", " O1-MINI "), {
+      kind: "levels",
+      levels: ["low", "medium", "high"],
+    });
+    assert.equal(isOpenAIReasoningModel(" O1-MINI "), true);
+    assert.throws(
+      () =>
+        resolveLLMCall("openai", " O1-MINI ", "test-key", "structured-output", undefined, "off"),
+      /cannot disable reasoning for structured output/u,
+    );
+
+    assert.deepEqual(resolveThreadEffortCapability("anthropic", " Claude-Sonnet-4-6 "), {
+      kind: "levels",
+      levels: ["off", "low", "medium", "high"],
+    });
+    assert.deepEqual(thinkingProviderOptions("anthropic", " Claude-Sonnet-4-6 ", "low"), {
+      anthropic: {
+        thinking: { type: "adaptive", display: "summarized" },
+        effort: "low",
+      },
+    });
+  });
+});
+
+describe("snapshot restricted effort and non-reasoning wire contracts", () => {
+  it("rejects unsupported medium/off on gemini-3-pro-image before HTTP and omits enable_thinking on non-reasoning qwen-max", async () => {
+    assert.deepEqual(apiThinkingLevels("google", "gemini-3-pro-image"), ["low", "high"]);
+    for (const unsupported of ["off", "medium", "xhigh", "max"] as const) {
+      assert.throws(
+        () => thinkingProviderOptions("google", "gemini-3-pro-image", unsupported),
+        UnsupportedThinkingLevelError,
+        `gemini-3-pro-image must reject ${unsupported}`,
+      );
+      assert.throws(
+        () =>
+          resolveLLMCall(
+            "google",
+            "gemini-3-pro-image",
+            "test-key",
+            "chat",
+            undefined,
+            unsupported,
+          ),
+        UnsupportedThinkingLevelError,
+      );
+    }
+    assert.equal(thinkingProviderOptions("qwen", "qwen-max", "medium"), undefined);
+    assert.equal(thinkingProviderOptions("qwen", "qwen-max", "off"), undefined);
+    assert.throws(
+      () => thinkingProviderOptions("qwen", "qwen-max", "xhigh"),
+      UnsupportedThinkingLevelError,
+    );
+
+    const originalFetch = globalThis.fetch;
+    const requests: { readonly url: string; readonly body: Record<string, unknown> }[] = [];
+    globalThis.fetch = (async (input, init) => {
+      const body: unknown = JSON.parse(typeof init?.body === "string" ? init.body : "{}");
+      assert.ok(isRecord(body));
+      requests.push({ url: String(input), body });
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+
+    const sendProbe = async (call: ReturnType<typeof resolveLLMCall>): Promise<void> => {
+      try {
+        await call.model.doGenerate({
+          prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          ...(call.providerOptions ? { providerOptions: call.providerOptions } : {}),
+        });
+      } catch {
+        // Empty mock response fails response schema parsing after request body capture.
+      }
+    };
+
+    try {
+      // 1. Default omitted level on gemini-3-pro-image selects supported "low", never invalid "medium".
+      const geminiDefaultCall = resolveLLMCall("google", "gemini-3-pro-image", "test-key", "chat");
+      await sendProbe(geminiDefaultCall);
+      const geminiWire = requests.at(-1)?.body;
+      assert.ok(
+        geminiWire &&
+          isRecord(geminiWire.generationConfig) &&
+          isRecord(geminiWire.generationConfig.thinkingConfig),
+      );
+      assert.deepEqual(geminiWire.generationConfig.thinkingConfig, {
+        includeThoughts: true,
+        thinkingLevel: "low",
+      });
+
+      // 2. Non-reasoning qwen-max with default medium omits enable_thinking and thinking_budget in wire JSON.
+      for (const purpose of ["chat", "structured-output"] as const) {
+        const qwenMaxCall = resolveLLMCall(
+          "qwen",
+          "qwen-max",
+          "test-key",
+          purpose,
+          undefined,
+          "medium",
+        );
+        await sendProbe(qwenMaxCall);
+        const qwenMaxWire = requests.at(-1)?.body;
+        assert.ok(qwenMaxWire);
+        assert.equal(qwenMaxWire.model, "qwen-max");
+        assert.equal("enable_thinking" in qwenMaxWire, false);
+        assert.equal("thinking_budget" in qwenMaxWire, false);
+      }
+
+      // 3. Toggle-only qwen3-omni-flash sends only enable_thinking boolean without thinking_budget.
+      for (const [level, expectedEnable] of [
+        ["medium", true],
+        ["off", false],
+      ] as const) {
+        assert.deepEqual(thinkingProviderOptions("qwen", "qwen3-omni-flash", level), {
+          alibaba: { enableThinking: expectedEnable },
+        });
+        const omniCall = resolveLLMCall(
+          "qwen",
+          "qwen3-omni-flash",
+          "test-key",
+          "chat",
+          undefined,
+          level,
+        );
+        await sendProbe(omniCall);
+        const omniWire = requests.at(-1)?.body;
+        assert.ok(omniWire);
+        assert.equal(omniWire.model, "qwen3-omni-flash");
+        assert.equal(omniWire.enable_thinking, expectedEnable);
+        assert.equal("thinking_budget" in omniWire, false);
+      }
+
+      // 4. Reasoning qwen4-max continues sending enable_thinking + thinking_budget on chat.
+      const qwen4Call = resolveLLMCall(
+        "qwen",
+        "qwen4-max",
+        "test-key",
+        "chat",
+        undefined,
+        "medium",
+      );
+      await sendProbe(qwen4Call);
+      const qwen4Wire = requests.at(-1)?.body;
+      assert.ok(qwen4Wire);
+      assert.equal(qwen4Wire.enable_thinking, true);
+      assert.equal(qwen4Wire.thinking_budget, 8192);
     } finally {
       globalThis.fetch = originalFetch;
     }

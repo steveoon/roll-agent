@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { MODEL_CATALOG_SCHEMA_VERSION } from "@roll-agent/runtime/model-catalog";
 import {
   ConfigApplicationService,
   ConfigApplicationValidationError,
 } from "../config/application-service.ts";
 import { validateConfigText } from "../config/loader.ts";
+import { rollConfigSchema } from "../config/schema.ts";
+import { resolveInteractiveChatLlm } from "../runtime-host/chatgpt-resolution.ts";
 import { createRollUiRuntimeController } from "./runtime-controller.ts";
+import { validateUiThinkingConfig } from "./thinking-validation.ts";
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "roll-ui-thinking-"));
@@ -480,5 +484,115 @@ test("UI defers only unresolved identity placeholders across structured and YAML
   } finally {
     if (previousValue === undefined) delete process.env[placeholderVar];
     else process.env[placeholderVar] = previousValue;
+  }
+});
+
+test("disk v2 ModelCatalog cache drives resolveInteractiveChatLlm and UI thinking validation while restricted snapshot models enforce exact levels", async () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "roll-disk-catalog-home-"));
+  const previousHome = process.env.HOME;
+  process.env.HOME = tempHome;
+  const f = fixture();
+
+  try {
+    const cacheDir = join(tempHome, ".roll-agent", "cache");
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(
+      join(cacheDir, "model-catalog.json"),
+      JSON.stringify({
+        version: MODEL_CATALOG_SCHEMA_VERSION,
+        fetchedAt: new Date(Date.now() - 1_000).toISOString(),
+        providers: {
+          google: {
+            "gemini-5-helium": {
+              context: 2_097_152,
+              reasoning: true,
+              reasoningOptions: [{ type: "effort", values: ["low", "medium", "high", "xhigh"] }],
+            },
+            "gemini-3-pro-image": {
+              context: 65_536,
+              reasoning: true,
+              reasoningOptions: [{ type: "effort", values: ["low", "high"] }],
+            },
+          },
+          "alibaba-cn": {
+            "qwen-max": {
+              context: 32_768,
+              reasoning: false,
+            },
+          },
+        },
+      }),
+    );
+
+    // 1. Disk v2 cache enables xhigh on `gemini-5-helium` in both `resolveInteractiveChatLlm` and `validateUiThinkingConfig`.
+    const heliumConfig = rollConfigSchema.parse({
+      ask: {},
+      agents: { dataDir: join(tempHome, "agents") },
+      llm: {
+        defaultProvider: "google",
+        defaultModel: "gemini-5-helium",
+        providers: { google: { apiKey: "k-google", models: ["gemini-5-helium"] } },
+      },
+      runtime: {
+        provider: "google",
+        model: "gemini-5-helium",
+        thinkingLevel: "xhigh",
+      },
+    });
+    assert.doesNotThrow(() => validateUiThinkingConfig(heliumConfig, () => []));
+    const interactiveResolved = await resolveInteractiveChatLlm(heliumConfig);
+    assert.deepEqual(interactiveResolved.providerOptions, {
+      google: { thinkingConfig: { thinkingLevel: "xhigh", includeThoughts: true } },
+    });
+
+    const controller = createRollUiRuntimeController({
+      configPath: f.configPath,
+      getChatGptModels: () => [],
+    });
+    await controller.previewConfig({
+      mode: "structured",
+      persisted: {
+        ...f.initial,
+        llm: { defaultProvider: "google", defaultModel: "gemini-5-helium", providers: {} },
+        runtime: { thinkingLevel: "xhigh" },
+      },
+    });
+
+    // 2. Restricted `gemini-3-pro-image` (low/high) rejects default `medium` and `off` in UI validation, accepting `low`/`high`.
+    assert.throws(
+      () =>
+        controller.previewConfig({
+          mode: "structured",
+          persisted: {
+            ...f.initial,
+            llm: { defaultProvider: "google", defaultModel: "gemini-3-pro-image", providers: {} },
+            runtime: { thinkingLevel: "medium" },
+          },
+        }),
+      /不支持推理强度 "medium"/u,
+    );
+    await controller.previewConfig({
+      mode: "structured",
+      persisted: {
+        ...f.initial,
+        llm: { defaultProvider: "google", defaultModel: "gemini-3-pro-image", providers: {} },
+        runtime: { thinkingLevel: "low" },
+      },
+    });
+
+    // 3. Non-reasoning `qwen-max` keeps config compatibility under default `medium`.
+    await controller.previewConfig({
+      mode: "structured",
+      persisted: {
+        ...f.initial,
+        llm: { defaultProvider: "qwen", defaultModel: "qwen-max", providers: {} },
+        runtime: { thinkingLevel: "medium" },
+      },
+    });
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    f.close();
+    rmSync(tempHome, { recursive: true, force: true });
   }
 });

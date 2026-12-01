@@ -100,6 +100,7 @@ export function createChatEngine(input: CreateChatEngineInput) {
 export function createRuntimeChatEngine(input: CreateChatEngineInput) {
   const provider = input.config.runtime.provider ?? input.config.llm.defaultProvider;
   const modelName = input.config.runtime.model ?? input.config.llm.defaultModel;
+  const catalogData = input.modelCatalog?.data();
   const initial: PreparedThreadModel = withThreadModelReasoning(
     {
       provider,
@@ -119,12 +120,12 @@ export function createRuntimeChatEngine(input: CreateChatEngineInput) {
       effortCapability:
         provider === "chatgpt"
           ? { kind: "unknown" }
-          : resolveThreadEffortCapability(provider, modelName),
+          : resolveThreadEffortCapability(provider, modelName, catalogData),
     },
   );
   return new input.runtime.ThreadModelEngine({
     initial,
-    host: createThreadModelHost(input.config, initial),
+    host: createThreadModelHost(input.config, initial, input.modelCatalog),
     createEngine: (selection, lifecycle) => {
       const {
         modelRecovery: _modelRecovery,

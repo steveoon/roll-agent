@@ -6,10 +6,12 @@ import {
   type ConfigActivationEffect,
   type ConfigApplicationSaveResult,
 } from "../config/application-service.ts";
+import type { ModelCatalogData } from "@roll-agent/runtime/model-catalog";
 import { buildRollConfigCatalog } from "../config/catalog.ts";
 import { DEFAULT_CONFIG } from "../config/defaults.ts";
 import { expandTilde, loadAgentsConfig, loadConfig, validateConfigText } from "../config/loader.ts";
 import type { RollConfig } from "../config/schema.ts";
+import { readDiskModelCatalogData } from "../llm/disk-model-catalog.ts";
 import {
   AgentLifecycleService,
   type AgentActivationResult,
@@ -41,6 +43,7 @@ export interface RollUiRuntimeControllerOptions {
   readonly createLifecycle?: (dataDir: string) => AgentLifecyclePort;
   readonly now?: () => Date;
   readonly getChatGptModels?: Parameters<typeof validateUiThinkingConfig>[1];
+  readonly getModelCatalogData?: () => ModelCatalogData;
 }
 
 export class RollUiActivationInProgressError extends Error {
@@ -93,6 +96,7 @@ export function createRollUiRuntimeController(
   let pendingActivation: PendingActivation | null = null;
   let activationInFlight: PendingActivation | null = null;
 
+  const readModelCatalogData = options.getModelCatalogData ?? (() => readDiskModelCatalogData());
   const readAgentContext = (): AgentContext => loadAgentContext(options.configPath);
 
   const createConfig = (): ConfigApplicationService => {
@@ -102,7 +106,7 @@ export function createRollUiRuntimeController(
       agentEnvFields: collectAgentEnvFieldPolicies(agents),
       redactUnknownAgentEnv: true,
       validateEffectiveConfig: (config) =>
-        validateUiThinkingConfig(config, options.getChatGptModels),
+        validateUiThinkingConfig(config, options.getChatGptModels, readModelCatalogData()),
     });
   };
 
@@ -117,7 +121,7 @@ export function createRollUiRuntimeController(
 
   return {
     getConfig: () => readConfigForUi(createConfig()),
-    getCatalog: () => buildRollConfigCatalog(readAgentContext().agents),
+    getCatalog: () => buildRollConfigCatalog(readAgentContext().agents, readModelCatalogData()),
     getAgentStatus,
     previewConfig: (request) => {
       const result = previewConfig(createConfig(), request);

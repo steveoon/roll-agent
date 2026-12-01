@@ -1,3 +1,4 @@
+import type { ModelCatalogData } from "@roll-agent/runtime/model-catalog";
 import type { EnvironmentDiagnostics } from "../../src/config/environment-diagnostic-schema.ts";
 export type JsonObject = Record<string, unknown>;
 export type ConfigPathSegment = string | number;
@@ -128,6 +129,7 @@ export interface RollConfigCatalog {
   readonly schemaVersion: 1;
   readonly root: ConfigObjectCatalogNode;
   readonly agents: readonly AgentConfigCatalog[];
+  readonly modelCatalog?: ModelCatalogData;
 }
 
 export interface ConfigApplicationSnapshot {

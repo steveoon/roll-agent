@@ -79,13 +79,18 @@ export {
   ModelCatalog,
   defaultModelCatalogCachePath,
   lookupCatalogContextWindow,
+  lookupCatalogModelEntry,
   trimModelCatalog,
   MODEL_CATALOG_REFRESH_RESULTS,
+  MODEL_CATALOG_SCHEMA_VERSION,
+  MODEL_CATALOG_SNAPSHOT,
 } from "./engine/model-catalog.ts";
 export type {
   ModelCatalogData,
+  ModelCatalogEntry,
   ModelCatalogLimit,
   ModelCatalogOptions,
+  ModelCatalogReasoningOption,
   ModelCatalogRefreshResult,
 } from "./engine/model-catalog.ts";
 export {
