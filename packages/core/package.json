@@ -144,7 +144,7 @@
     "chalk": "^5.4.0",
     "citty": "^0.1.6",
     "cli-table3": "^0.6.5",
-    "cross-spawn": "7.0.6",
+    "cross-spawn": "7.1.2",
     "gray-matter": "^4.0.3",
     "ink": "7.0.1",
     "is-unicode-supported": "2.1.0",
