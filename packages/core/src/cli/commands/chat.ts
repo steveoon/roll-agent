@@ -225,6 +225,7 @@ export async function runServer(
     RuntimeServer,
     createStdioConnection,
   } = runtime;
+  const modelCatalog = runtime.createDefaultModelCatalog(runtime.defaultModelCatalogCachePath());
   let calls: ReturnType<typeof resolveChatLlmCalls>;
   try {
     calls = resolveChatLlmCalls(
@@ -235,6 +236,7 @@ export async function runServer(
       config.runtime.thinkingLevel,
       config.runtime.compaction.thinkingLevel,
       config.runtime.compaction.strategy === "summarize",
+      modelCatalog.data(),
     );
   } catch (error) {
     if (!(error instanceof UnsupportedThinkingLevelError)) throw error;
@@ -247,6 +249,7 @@ export async function runServer(
   const display = resolveReasoningPresentation(model, providerOptions);
   const store = createOwnedThreadStore(runtime, config.runtime.threadsDir, "runtime");
   const chatCliScope = createChatCliScope();
+  const catalogRefreshController = new AbortController();
   let engine: ReturnType<typeof createRuntimeChatEngine> | undefined;
   let signalScope: ChatEngineSignalScope | undefined;
   try {
@@ -257,6 +260,7 @@ export async function runServer(
       model,
       store,
       surface: CHAT_ENGINE_SURFACES.server,
+      modelCatalog,
       ...(configContext === undefined ? {} : { configContext }),
       ...(display || readBoundConfig !== undefined ? { resolveReasoningPresentation } : {}),
       shellEnv: chatCliScope.env,
@@ -278,6 +282,7 @@ export async function runServer(
               { provider, model: modelName },
               readBoundConfig,
               activeEngine,
+              { modelCatalog },
             ),
           }),
       attachmentStore: new AttachmentStore({
@@ -294,7 +299,17 @@ export async function runServer(
       runtimeClientRequests,
     });
 
+    modelCatalog
+      .refreshIfStale(catalogRefreshController.signal)
+      .then((result) => {
+        log.debug(`model catalog refresh: ${result}`);
+      })
+      .catch((error: unknown) => {
+        log.debug(`model catalog refresh failed: ${String(error)}`);
+      });
+
     connection.onClose(() => {
+      catalogRefreshController.abort();
       server
         .abortAll()
         .then(() => activeEngine.dispose())
@@ -320,6 +335,7 @@ export async function runServer(
     });
     signalScope.setEngine(activeEngine);
   } catch (error) {
+    catalogRefreshController.abort();
     signalScope?.dispose();
     await engine?.dispose().catch(() => {});
     chatCliScope.dispose();
@@ -1206,6 +1222,7 @@ export default defineCommand({
               },
               refreshSubscriptionModels,
               connection: chatConnection,
+              modelCatalog,
             });
             await runInkRepl(session, store, isNewSession, {
               terminalAgentStatus,

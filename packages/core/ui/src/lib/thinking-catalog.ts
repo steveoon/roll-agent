@@ -1,3 +1,4 @@
+import type { ModelCatalogData } from "@roll-agent/runtime/model-catalog";
 import {
   hasUnresolvedEnvPlaceholder,
   hasUnresolvedThinkingIdentity,
@@ -65,19 +66,24 @@ export function thinkingCatalogForDraft(
   node: ConfigCatalogNode,
   draft: JsonObject,
   catalog: ChatGptModelCatalog,
+  modelCatalog?: ModelCatalogData,
 ): ConfigCatalogNode {
   const { provider, modelName, model, status } = selectedCapability(draft, catalog);
-  return thinkingCatalog(node, provider, model, status, modelName);
+  return thinkingCatalog(node, provider, model, status, modelName, modelCatalog);
 }
 
 /** Validate even hidden modules, so model/catalog changes cannot leave stale field issues. */
-export function thinkingFieldValidity(draft: JsonObject, catalog: ChatGptModelCatalog) {
+export function thinkingFieldValidity(
+  draft: JsonObject,
+  catalog: ChatGptModelCatalog,
+  modelCatalog?: ModelCatalogData,
+) {
   const { provider, modelName, model, status } = selectedCapability(draft, catalog);
   const options =
     provider === "chatgpt"
       ? chatGptThinkingLevels(model)
       : typeof provider === "string"
-        ? apiThinkingLevels(provider, modelName)
+        ? apiThinkingLevels(provider, modelName, modelCatalog)
         : legacyThinkingLevels;
   return THINKING_PATHS.map((path) => ({
     path,
@@ -95,6 +101,7 @@ export function thinkingCatalog(
   model?: { readonly reasoningEfforts?: readonly string[] | undefined },
   status: ConfigEnumOptionsStatus = "ready",
   modelName?: string,
+  modelCatalog?: ModelCatalogData,
 ): ConfigCatalogNode {
   if (node.kind === "object") {
     return {
@@ -102,7 +109,7 @@ export function thinkingCatalog(
       fields: Object.fromEntries(
         Object.entries(node.fields).map(([key, child]) => [
           key,
-          thinkingCatalog(child, provider, model, status, modelName),
+          thinkingCatalog(child, provider, model, status, modelName, modelCatalog),
         ]),
       ),
     };
@@ -123,7 +130,7 @@ export function thinkingCatalog(
       : provider === "chatgpt"
         ? chatGptThinkingLevels(model)
         : typeof provider === "string"
-          ? apiThinkingLevels(provider, modelName)
+          ? apiThinkingLevels(provider, modelName, modelCatalog)
           : legacyThinkingLevels;
   return {
     ...node,

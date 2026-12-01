@@ -149,6 +149,7 @@ test("thread effort capabilities match exact model families, aliases and valid d
   const noOff = { kind: "levels", levels: ["low", "medium", "high"] };
   const withOff = { kind: "levels", levels: ["off", ...noOff.levels] };
   const withXhigh = { kind: "levels", levels: [...noOff.levels, "xhigh"] };
+  const lowHigh = { kind: "levels", levels: ["low", "high"] };
   const mediumHigh = { kind: "levels", levels: ["medium", "high"] };
   const toggle = { kind: "toggle", offLevel: "off", onLevel: "medium" };
   const fixed = { kind: "fixed" };
@@ -163,13 +164,34 @@ test("thread effort capabilities match exact model families, aliases and valid d
       [vertex("gemini-4-neon-prod", "gemini-4-carbon"), "gemini-4-argon", "gemini-2.5-pro"],
       noOff,
     ],
+    ["google", ["gemini-3-pro-image"], lowHigh],
     ["google", ["gemini-2.5-flash", "gemini-3.8-flash"], withOff],
     ["deepseek", ["deepseek-v4-flash", "deepseek-chat"], toggle],
-    ["xai", ["grok-4.20-reasoning", "grok-3"], fixed],
-    ["xai", ["grok-4.7"], noOff],
+    [
+      "xai",
+      ["grok-4.20-reasoning", "grok-4.20-0309-reasoning", "grok-4.20-0309-non-reasoning", "grok-3"],
+      fixed,
+    ],
+    ["xai", ["grok-4.5", "grok-4.6", "grok-4.7", "grok-4.20-multi-agent-0309"], noOff],
+    ["xai", ["grok-4.3"], withOff],
     ["openai", ["gpt-5.5", "gpt-5.4-2026-03-05"], withOff],
-    ["openai", ["o3", "o3-pro-2025-06-10"], noOff],
+    ["openai", ["o3", "o3-pro-2025-06-10", "gpt-6.1-sol"], noOff],
     ["openai", ["gpt-4.1", "gpt-5-pro", "gpt-5-pro-2025-10-06"], fixed],
+    ["anthropic", ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"], withOff],
+    [
+      "qwen",
+      [
+        "qwen4-max",
+        "qwen4-max-2026-11-16",
+        "qwen3.8-max",
+        "qwen3.6-plus",
+        "qwen-plus",
+        "qwen-flash",
+      ],
+      withOff,
+    ],
+    ["qwen", ["qwen-max", "qwen3-coder-flash"], fixed],
+    ["qwen", ["qwen3-omni-flash"], toggle],
     [
       "openai",
       [
@@ -196,7 +218,7 @@ test("thread effort capabilities match exact model families, aliases and valid d
       unknown,
     ],
     ["google", ["gemini-review-unrecognized"], unknown],
-    ["xai", ["grok-review-unrecognized"], unknown],
+    ["xai", ["grok-review-unrecognized", "grok-4.20-review-unrecognized"], unknown],
     ["deepseek", ["review-unrecognized", "deepseek-review-unrecognized"], unknown],
     ["anthropic", ["claude-review-unrecognized"], unknown],
     ["qwen", ["qwen-review-unrecognized"], unknown],
@@ -665,4 +687,296 @@ test("fixed and unknown models remain switchable with mode:default under xhigh o
       effortCapability: { kind: "fixed" },
     },
   );
+});
+
+test("ModelCatalog dynamically drives future models' effort capabilities while keeping configRevision and pending switches stable", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-thread-model-dynamic-catalog-"));
+  const store = new runtime.ThreadStore(dir);
+  const config = rollConfigSchema.parse({
+    ask: {},
+    agents: { dataDir: dir },
+    llm: {
+      defaultProvider: "qwen",
+      defaultModel: "qwen5-max",
+      providers: {
+        qwen: {
+          apiKey: "k-qwen",
+          models: ["qwen5-max", "qwen5-toggle-upgraded", "qwen-private-alias"],
+        },
+        google: { apiKey: "k-google", models: ["gemini-5-helium"] },
+        openai: { apiKey: "k-openai", models: ["gpt-7-pro"] },
+      },
+    },
+    runtime: {
+      provider: "qwen",
+      model: "qwen5-max",
+      thinkingLevel: "medium",
+      shell: { enabled: false },
+    },
+  });
+
+  const cachePath = join(dir, "model-catalog.json");
+  const initialSnapshot: runtime.ModelCatalogData = {
+    version: runtime.MODEL_CATALOG_SCHEMA_VERSION,
+    fetchedAt: "2026-11-01T00:00:00.000Z",
+    providers: {
+      "alibaba-cn": {
+        "qwen3.6-plus": {
+          context: 1_000_000,
+          reasoning: true,
+          reasoningOptions: [{ type: "toggle" }, { type: "budget_tokens", max: 81_920 }],
+        },
+        "qwen5-toggle-upgraded": {
+          context: 500_000,
+          reasoning: true,
+          reasoningOptions: [{ type: "toggle" }],
+        },
+      },
+    },
+  };
+  const refreshedRaw = {
+    "alibaba-cn": {
+      models: {
+        "qwen5-max": {
+          limit: { context: 2_000_000 },
+          reasoning: true,
+          reasoning_options: [
+            { type: "effort", values: ["none", "low", "high", "xhigh"] },
+            { type: "budget_tokens", min: 1, max: 262_144 },
+          ],
+        },
+        "qwen5-toggle-upgraded": {
+          limit: { context: 1_000_000 },
+          reasoning: true,
+          reasoning_options: [{ type: "toggle" }, { type: "budget_tokens", max: 131_072 }],
+        },
+      },
+    },
+    google: {
+      models: {
+        "gemini-5-helium": {
+          limit: { context: 2_097_152 },
+          reasoning: true,
+          reasoning_options: [{ type: "effort", values: ["low", "medium", "high", "xhigh"] }],
+        },
+      },
+    },
+    openai: {
+      models: {
+        "gpt-7-pro": {
+          limit: { context: 1_050_000, input: 922_000 },
+          reasoning: true,
+          reasoning_options: [{ type: "effort", values: ["high"] }],
+        },
+      },
+    },
+  };
+
+  const modelCatalog = new runtime.ModelCatalog({
+    snapshot: initialSnapshot,
+    cachePath,
+    ttlMs: 0,
+    now: () => Date.parse("2026-12-01T00:00:00.000Z"),
+    fetchImpl: async () => new Response(JSON.stringify(refreshedRaw)),
+  });
+
+  const engine = createRuntimeChatEngine({
+    runtime,
+    config,
+    store,
+    surface: "server",
+    modelCatalog,
+    model: new MockLanguageModelV4({ provider: "alibaba.chat", modelId: "qwen5-max" }),
+  });
+
+  try {
+    const before = engine.getModelCatalog();
+    assert.ok(runtime.isEffortAwareModelCatalog(before));
+    assert.deepEqual(before.items.find((item) => item.model === "qwen5-max")?.effortCapability, {
+      kind: "unknown",
+    });
+    assert.deepEqual(
+      before.items.find((item) => item.model === "qwen-private-alias")?.effortCapability,
+      { kind: "unknown" },
+    );
+
+    // 1. Open an applied session on unknown `qwen5-max` BEFORE refresh completes.
+    const openBeforeRefresh = await engine.createSession();
+    const openBeforeStatus = threadModelStatusSchema.parse(
+      engine.getThreadModel(openBeforeRefresh.id),
+    );
+    assert.equal(openBeforeStatus.status, "applied");
+    assert.deepEqual(openBeforeStatus.target.effortCapability, { kind: "unknown" });
+    assert.deepEqual(openBeforeStatus.active.effortCapability, { kind: "unknown" });
+    assert.equal(openBeforeStatus.active.contextWindow, 131_072);
+
+    // 1b. Open another session on `qwen5-toggle-upgraded` (initially `toggle`, explicit effort `off`) BEFORE refresh.
+    const toggleSession = await engine.createSession();
+    const toggleInitial = engine.getThreadModel(toggleSession.id);
+    const toggleAppliedBefore = threadModelStatusSchema.parse(
+      await engine.setThreadModel(
+        threadModelSetParamsSchema.parse({
+          requestId: randomUUID(),
+          threadId: toggleSession.id,
+          expectedRevision: toggleInitial.revision,
+          configRevision: before.configRevision,
+          selection: { mode: "explicit", provider: "qwen", model: "qwen5-toggle-upgraded" },
+          effort: { mode: "explicit", level: "off" },
+        }),
+      ),
+    );
+    assert.equal(toggleAppliedBefore.status, "applied");
+    assert.deepEqual(toggleAppliedBefore.target.effortCapability, {
+      kind: "toggle",
+      offLevel: "off",
+      onLevel: "medium",
+    });
+    assert.deepEqual(toggleAppliedBefore.active.effortCapability, {
+      kind: "toggle",
+      offLevel: "off",
+      onLevel: "medium",
+    });
+    assert.equal(toggleAppliedBefore.active.effort, "off");
+    assert.equal(toggleAppliedBefore.active.contextWindow, 500_000);
+
+    // 2. Queue an in-flight pending switch on a third busy session before background catalog refresh.
+    const session = await engine.createSession();
+    let busy = true;
+    engine.setModelBusyCheck((id) => id === session.id && busy);
+    const initialStatus = engine.getThreadModel(session.id);
+    const pendingSwitch = threadModelStatusSchema.parse(
+      await engine.setThreadModel(
+        threadModelSetParamsSchema.parse({
+          requestId: randomUUID(),
+          threadId: session.id,
+          expectedRevision: initialStatus.revision,
+          configRevision: before.configRevision,
+          selection: { mode: "explicit", provider: "qwen", model: "qwen-private-alias" },
+        }),
+      ),
+    );
+    assert.equal(pendingSwitch.status, "pending");
+
+    // Background refresh updates ModelCatalog data (toggle + budget_tokens -> 4 levels).
+    assert.equal(
+      await modelCatalog.refreshIfStale(),
+      runtime.MODEL_CATALOG_REFRESH_RESULTS.refreshed,
+    );
+
+    const after = engine.getModelCatalog();
+    assert.ok(runtime.isEffortAwareModelCatalog(after));
+    assert.equal(after.configRevision, before.configRevision);
+    assert.deepEqual(after.items.find((item) => item.model === "qwen5-max")?.effortCapability, {
+      kind: "levels",
+      levels: ["off", "low", "medium", "high"],
+    });
+    assert.deepEqual(
+      after.items.find((item) => item.model === "gemini-5-helium")?.effortCapability,
+      { kind: "levels", levels: ["low", "medium", "high", "xhigh"] },
+    );
+    assert.deepEqual(after.items.find((item) => item.model === "gpt-7-pro")?.effortCapability, {
+      kind: "fixed",
+    });
+    // Unlisted private model stays conservative `unknown`.
+    assert.deepEqual(
+      after.items.find((item) => item.model === "qwen-private-alias")?.effortCapability,
+      { kind: "unknown" },
+    );
+
+    // Already-open session immediately exposes upgraded target/active capabilities on thread.model.get
+    // without triggering a switch, mutating revision, or resetting user selection/effort.
+    const openAfterStatus = threadModelStatusSchema.parse(
+      engine.getThreadModel(openBeforeRefresh.id),
+    );
+    assert.equal(openAfterStatus.revision, openBeforeStatus.revision);
+    assert.deepEqual(openAfterStatus.selection, { mode: "default" });
+    assert.deepEqual(openAfterStatus.effort, { mode: "default" });
+    assert.deepEqual(openAfterStatus.target.effortCapability, {
+      kind: "levels",
+      levels: ["off", "low", "medium", "high"],
+    });
+    assert.equal(openAfterStatus.status, "applied");
+    assert.deepEqual(openAfterStatus.active.effortCapability, {
+      kind: "levels",
+      levels: ["off", "low", "medium", "high"],
+    });
+    assert.equal(openAfterStatus.active.contextWindow, 131_072);
+
+    // Desktop client can now select an explicit effort on the already-open session using its unchanged revision.
+    const switchedOnOpen = threadModelStatusSchema.parse(
+      await engine.setThreadModel(
+        threadModelSetParamsSchema.parse({
+          requestId: randomUUID(),
+          threadId: openBeforeRefresh.id,
+          expectedRevision: openBeforeStatus.revision,
+          configRevision: before.configRevision,
+          effort: { mode: "explicit", level: "high" },
+        }),
+      ),
+    );
+    assert.equal(switchedOnOpen.status, "applied");
+    assert.equal(switchedOnOpen.active.effort, "high");
+
+    // Already-open `toggle` session also follows catalog upgrade (`toggle` -> 4 `levels`)
+    // without triggering a switch or resetting active effort (`off`) or revision.
+    const toggleAfterStatus = threadModelStatusSchema.parse(
+      engine.getThreadModel(toggleSession.id),
+    );
+    assert.equal(toggleAfterStatus.revision, toggleAppliedBefore.revision);
+    assert.equal(toggleAfterStatus.status, "applied");
+    assert.equal(toggleAfterStatus.active.effort, "off");
+    assert.equal(toggleAfterStatus.target.effectiveEffort, "off");
+    assert.deepEqual(toggleAfterStatus.target.effortCapability, {
+      kind: "levels",
+      levels: ["off", "low", "medium", "high"],
+    });
+    assert.deepEqual(toggleAfterStatus.active.effortCapability, {
+      kind: "levels",
+      levels: ["off", "low", "medium", "high"],
+    });
+    assert.equal(toggleAfterStatus.active.contextWindow, 500_000);
+
+    // Busy session preserves its pending switch target (`qwen-private-alias`) while upgrading its active `qwen5-max` capability.
+    const pendingAfterRefresh = threadModelStatusSchema.parse(engine.getThreadModel(session.id));
+    assert.equal(pendingAfterRefresh.status, "pending");
+    assert.equal(pendingAfterRefresh.revision, pendingSwitch.revision);
+    assert.deepEqual(pendingAfterRefresh.selection, pendingSwitch.selection);
+    assert.equal(pendingAfterRefresh.target.model, "qwen-private-alias");
+    assert.deepEqual(pendingAfterRefresh.target.effortCapability, { kind: "unknown" });
+    assert.deepEqual(pendingAfterRefresh.active?.effortCapability, {
+      kind: "levels",
+      levels: ["off", "low", "medium", "high"],
+    });
+
+    // In-flight pending switch settles cleanly without failing as "config-changed".
+    busy = false;
+    await engine.settleThreadModel(session.id);
+    const settled = threadModelStatusSchema.parse(engine.getThreadModel(session.id));
+    assert.equal(settled.status, "applied");
+    assert.equal(settled.active?.model, "qwen-private-alias");
+
+    // Subsequent explicit effort selection on newly recognized `qwen5-max` succeeds under the same configRevision.
+    const appliedHigh = threadModelStatusSchema.parse(
+      await engine.setThreadModel(
+        threadModelSetParamsSchema.parse({
+          requestId: randomUUID(),
+          threadId: session.id,
+          expectedRevision: settled.revision,
+          configRevision: before.configRevision,
+          selection: { mode: "explicit", provider: "qwen", model: "qwen5-max" },
+          effort: { mode: "explicit", level: "high" },
+        }),
+      ),
+    );
+    assert.equal(appliedHigh.status, "applied");
+    assert.equal(appliedHigh.active?.effort, "high");
+    assert.deepEqual(appliedHigh.active?.effortCapability, {
+      kind: "levels",
+      levels: ["off", "low", "medium", "high"],
+    });
+  } finally {
+    await engine.dispose();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

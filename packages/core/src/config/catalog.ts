@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ModelCatalogData } from "@roll-agent/runtime/model-catalog";
 import { listConfigGuidanceEntries, type ConfigGuidanceEntry } from "./guidance.ts";
 import type { RegisteredAgent } from "../types/agent.ts";
 import {
@@ -134,6 +135,7 @@ export interface RollConfigCatalog {
   readonly schemaVersion: 1;
   readonly root: ConfigObjectCatalogNode;
   readonly agents: readonly AgentConfigCatalog[];
+  readonly modelCatalog?: ModelCatalogData;
 }
 
 const LLM_PROVIDER_KEY_OPTIONS: readonly ConfigRecordKeyOption[] = LLM_PROVIDER_OPTIONS.map(
@@ -153,7 +155,10 @@ const PROVIDER_SELECT_PATHS: ReadonlySet<string> = new Set([
   "runtime.provider",
 ]);
 
-export function buildRollConfigCatalog(agents: readonly RegisteredAgent[] = []): RollConfigCatalog {
+export function buildRollConfigCatalog(
+  agents: readonly RegisteredAgent[] = [],
+  modelCatalog?: ModelCatalogData,
+): RollConfigCatalog {
   const root = buildCatalogNode(rollConfigSchema, [], DEFAULT_CONFIG);
   if (root.kind !== "object") {
     throw new Error("rollConfigSchema root must be an object");
@@ -162,6 +167,7 @@ export function buildRollConfigCatalog(agents: readonly RegisteredAgent[] = []):
     schemaVersion: 1,
     root,
     agents: agents.map(buildAgentConfigCatalog),
+    ...(modelCatalog === undefined ? {} : { modelCatalog }),
   };
 }
 

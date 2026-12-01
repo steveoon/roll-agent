@@ -1,4 +1,4 @@
-import type { AgentSession, EngineModelSwitch } from "@roll-agent/runtime";
+import type { AgentSession, EngineModelSwitch, ModelCatalog } from "@roll-agent/runtime";
 import type { RollConfig } from "../../config/schema.ts";
 import { withChatGptFastMode } from "../../llm/chatgpt-fast-mode.ts";
 import { findLlmModelChoice, listLlmModelChoices } from "../../llm/model-choices.ts";
@@ -65,6 +65,7 @@ export interface InteractiveChatModelControlOptions {
     readonly accountId: string | undefined;
   }>;
   readonly connection?: ChatGptConnection;
+  readonly modelCatalog?: Pick<ModelCatalog, "data">;
 }
 
 /** Shared `/effort`, `/think` and `/model` control wiring used by fullscreen `roll chat`. */
@@ -80,7 +81,7 @@ export function createInteractiveChatModelControls(options: InteractiveChatModel
       const state = options.getState();
       return state.provider === "chatgpt"
         ? chatGptThinkingLevels(getCurrentSubscriptionModel())
-        : apiThinkingLevels(state.provider, state.model);
+        : apiThinkingLevels(state.provider, state.model, options.modelCatalog?.data());
     },
     onThinkingChange: (level: ThinkingLevel): void => {
       const state = options.getState();
@@ -95,6 +96,7 @@ export function createInteractiveChatModelControls(options: InteractiveChatModel
               state.model,
               options.config.llm.providers[state.provider]?.baseUrl,
               level,
+              options.modelCatalog?.data(),
             );
       options.getSession().setProviderOptions(nextOptions);
       options.setSelection({ ...state.selection, providerOptions: nextOptions ?? {} });
@@ -110,7 +112,7 @@ export function createInteractiveChatModelControls(options: InteractiveChatModel
         if (!selected) {
           throw new Error(`未知模型 "${input}"，输入 /model 查看可选项`);
         }
-        return apiThinkingLevels(selected.provider, selected.model);
+        return apiThinkingLevels(selected.provider, selected.model, options.modelCatalog?.data());
       }
       const refreshed = await options.refreshSubscriptionModels?.();
       const models = refreshed?.models ?? options.getState().subscriptionModels;
@@ -144,6 +146,7 @@ export function createInteractiveChatModelControls(options: InteractiveChatModel
             state.subscriptionAccountId,
             undefined,
             options.connection,
+            options.modelCatalog?.data(),
           ),
         getFastMode: () => options.getState().fastMode,
         commit: (nextSelection) => {

@@ -1,6 +1,8 @@
+import type { ModelCatalogData } from "@roll-agent/runtime/model-catalog";
 import { getChatGptAuthService, type ChatGptAuthService } from "../auth/chatgpt/service.ts";
 import { hasUnresolvedEnvPlaceholder, hasUnresolvedThinkingIdentity } from "../config/helpers.ts";
 import type { RollConfig } from "../config/schema.ts";
+import { readDiskModelCatalogData } from "../llm/disk-model-catalog.ts";
 import { apiThinkingLevels, chatGptThinkingLevels } from "../llm/thinking-levels.ts";
 
 /** UI validation uses available capability data; inference still validates against live models. */
@@ -8,6 +10,7 @@ export function validateUiThinkingConfig(
   config: RollConfig,
   getModels: ChatGptAuthService["cachedModels"] = (accountId) =>
     getChatGptAuthService().cachedModels(accountId),
+  catalogData: ModelCatalogData = readDiskModelCatalogData(),
 ): void {
   const provider = config.runtime.provider ?? config.llm.defaultProvider;
   const providerResolved = !hasUnresolvedEnvPlaceholder(provider);
@@ -43,7 +46,7 @@ export function validateUiThinkingConfig(
   const options =
     provider === "chatgpt"
       ? chatGptThinkingLevels(model)
-      : apiThinkingLevels(provider, effectiveModel);
+      : apiThinkingLevels(provider, effectiveModel, catalogData);
   const levels = [
     ["runtime.thinkingLevel", config.runtime.thinkingLevel],
     [

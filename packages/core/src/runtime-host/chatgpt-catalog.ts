@@ -14,6 +14,9 @@ export function createChatGptCatalog(
         ? getModels().find(({ slug }) => slug === modelName)?.contextWindow
         : apiCatalog.lookup(provider, modelName);
     }
+    override lookupEntry(provider: string, modelName: string) {
+      return provider === "chatgpt" ? undefined : apiCatalog.lookupEntry(provider, modelName);
+    }
     override refreshIfStale(signal?: AbortSignal) {
       return apiCatalog.refreshIfStale(signal);
     }

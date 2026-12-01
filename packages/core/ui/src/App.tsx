@@ -127,10 +127,14 @@ export function App() {
 
   useEffect(() => {
     if (mode !== "form" || loadState.status !== "ready") return;
-    for (const { path, message } of thinkingFieldValidity(persistedDraft, subscriptionCatalog)) {
+    for (const { path, message } of thinkingFieldValidity(
+      persistedDraft,
+      subscriptionCatalog,
+      loadState.catalog.modelCatalog,
+    )) {
       handleValidityChange(path, message);
     }
-  }, [mode, loadState.status, persistedDraft, subscriptionCatalog, handleValidityChange]);
+  }, [mode, loadState, persistedDraft, subscriptionCatalog, handleValidityChange]);
 
   const handleInvalidJsonDraftChange = useCallback((path: ConfigPath, draft?: string): void => {
     const key = JSON.stringify(path);
@@ -704,6 +708,7 @@ export function App() {
                       selectedRollNode,
                       persistedDraft,
                       subscriptionCatalog,
+                      catalog.modelCatalog,
                     )}
                     path={[visibleActive.key]}
                     persisted={persistedDraft}

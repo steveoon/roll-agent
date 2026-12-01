@@ -96,7 +96,7 @@ Runtime→Client NDJSON 帧。若本地入站帧预算低于 `17 MiB`，客户�
 
 `selection` 取值为 `{ mode: "default" }` 或 `{ mode: "explicit", provider, model }`；`1.7` 的 `effort` 取值为 `{ mode: "default" }` 或 `{ mode: "explicit", level }`（`level` 为 `"off"` / `"low"` / `"medium"` / `"high"` / `"xhigh"` / `"max"`）。模型与推理强度共享同一个会话 `revision`：省略 `selection` 仅调整当前会话强度（保留“模型跟随默认”或既有显式模型、保留已初始化的压缩参数与请求预算）；省略 `effort` 则保留已有强度意图并在目标模型上原子校验（含继承默认值的实际解析档位及跨模型压缩兼容性）。非法组合在接纳前拒绝，不会消耗 `revision`，也不会替换已受理的 `pending` 状态。
 
-`effortCapability` 按实际已确认的 Provider/模型系列正向公告四类能力：`{ kind: "levels", levels }`（无重复有序档位）、`{ kind: "toggle", offLevel, onLevel }`（互斥开关档位；读取到任何非 `offLevel` 的有效档位均视为开启，可用 `isThreadEffortToggleEnabled()` 判断）、`{ kind: "fixed" }` 或 `{ kind: "unknown" }`。`active.effort` 表示当前已生效档位，`target.effectiveEffort` 表示服务端解析后的目标生效档位（含 `mode: "default"`）。协商到 `"1.6"` 时，服务端出站严格剥离全部 `1.7` 字段，且 `@roll-agent/client-node` 会在本地直接拒绝携带 `effort` 的 `setThreadModel()` 请求。
+`effortCapability` 由动态 `ModelCatalog`（`models.dev` 磁盘缓存与随包快照）中的推理规格与 Core 当前 Provider 适配器可发送档位求交集正向公告四类能力（未收录的自定义/私有模型返回 `unknown`）：`{ kind: "levels", levels }`（无重复有序档位）、`{ kind: "toggle", offLevel, onLevel }`（互斥开关档位；读取到任何非 `offLevel` 的有效档位均视为开启，可用 `isThreadEffortToggleEnabled()` 判断）、`{ kind: "fixed" }` 或 `{ kind: "unknown" }`。`active.effort` 表示当前已生效档位，`target.effectiveEffort` 表示服务端解析后的目标生效档位（含 `mode: "default"`）。协商到 `"1.6"` 时，服务端出站严格剥离全部 `1.7` 字段，且 `@roll-agent/client-node` 会在本地直接拒绝携带 `effort` 的 `setThreadModel()` 请求。
 
 会话级模型与推理强度覆盖仅驻留在当前 Runtime 进程内存中，执行 `thread.detach`、关闭连接或重启 Runtime 后即自动丢弃，不会写回配置文件或会话数据库，也不会引入新的数据库迁移。应用可在本地自行持久化偏好，并在重新打开会话后先拉取最新候选/能力与 `revision`，再显式调用 `thread.model.set` 恢复；CLI 不会自动继承该内存覆盖。
 
