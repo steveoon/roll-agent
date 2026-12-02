@@ -153,6 +153,12 @@ Runtime 生成的 Approval 截止时间为 `min(now + 5 minutes, Turn 剩余期�
 写入 Runtime Event 日志、诊断信息或遥测数据。Runtime 会对照原始表单定义做二次校验并按控件顺序规范化。
 当前仅允许 `sensitivity: "normal"`，不得用该表单采集密码、令牌、密钥、身份凭据或本地文件路径。
 
+### Client UI 与自由工作台控制路径（1.8）
+
+`clientUi.request` 是 `1.8` 新增的本机桌面界面交互请求（仅限本地连接，不进入远程 Relay 或 `pendingInteractions` 恢复投影）。客户端完成该 method 的 capability ACK 后，Runtime 会向模型注入 `roll__client_ui_inspect` 与 `roll__client_ui_update` 工具，默认单次截止时间为 `min(now + 15s, Turn 剩余期限)`。
+
+桌面宿主通过 `snapshot` 向模型下发白名单主题变量、声明式组件目录（`catalog`）、多命名工作台摘要（`savedWorkbenches`）与实时组件状态树（`stateTree`）；模型随后通过 `patch`（支持 `create` / `upsert` / `switch` / `delete` 意图与 `expectedRevision` 乐观并发保护）更新受控壳层或右侧自由工作台，或通过 `act` 代操作已挂载控件。完整的双空间架构、版本冲突拦截与防串台实现见[构建客户端受控界面与自定义自由工作台](./how-to-build-client-ui-workbench.md)。
+
 ### 连接失败后的 UI 收敛
 
 `onTurnOutcomeUnknown` 与 `onExit` 分别处理不同层面的状态收敛：

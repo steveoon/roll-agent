@@ -630,7 +630,11 @@ Runtime 必须结合原始 Params 二次校验必填项、类型、未知/重复
 - `{ "status": "rejected", "reason": "...", "issues"?: [{ "path": "...", "message": "..." }] }`（如未知字段、非法组件引用或 `expectedRevision` 版本冲突）
 - `{ "status": "unavailable", "reason": "..." }`
 
-批准与拒绝都是成功的业务结果：
+桌面端落地双空间隔离、组件 `catalog` 与防串台的具体步骤见[构建客户端受控界面与自定义自由工作台](./how-to-build-client-ui-workbench.md)。
+
+### Server Request 响应与错误边界
+
+对于 `approval.request`，批准与拒绝都是成功的业务结果：
 
 ```json
 { "jsonrpc": "2.0", "id": "runtime:uuid", "result": { "decision": "approve" } }
