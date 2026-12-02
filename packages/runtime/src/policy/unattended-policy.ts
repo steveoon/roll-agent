@@ -5,7 +5,16 @@ export const UNATTENDED_CONFIRMATION_DENIED_REASON = "无人值守运行不支�
 export interface UnattendedDeniedConfirmation {
   readonly agentName: string;
   readonly toolName: string;
+  readonly input: Readonly<Record<string, unknown>>;
   readonly reason: string | undefined;
+}
+
+function cloneDeniedInput(input: Record<string, unknown>): Readonly<Record<string, unknown>> {
+  try {
+    return structuredClone(input);
+  } catch {
+    return { ...input };
+  }
 }
 
 export class UnattendedToolPolicy implements ToolPolicy {
@@ -16,6 +25,10 @@ export class UnattendedToolPolicy implements ToolPolicy {
     this.inner = inner;
   }
 
+  get innerPolicy(): ToolPolicy {
+    return this.inner;
+  }
+
   check(context: ToolPolicyContext): PolicyDecision {
     const decision = this.inner.check(context);
     if (decision.action !== "confirm") {
@@ -24,6 +37,7 @@ export class UnattendedToolPolicy implements ToolPolicy {
     this.denied.push({
       agentName: context.agentName,
       toolName: context.toolName,
+      input: cloneDeniedInput(context.input),
       reason: decision.reason,
     });
     return { action: "deny", reason: UNATTENDED_CONFIRMATION_DENIED_REASON };

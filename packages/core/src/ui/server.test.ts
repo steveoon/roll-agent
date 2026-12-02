@@ -1008,6 +1008,10 @@ function createFakeScheduleController(
       requests.push(request);
       return record("listRuns", []);
     },
+    listApprovals: (request) => {
+      requests.push(request);
+      return record("listApprovals", []);
+    },
     installService: () => record("installService", { ok: true }),
     restartService: () => record("restartService", { ok: true }),
     uninstallService: () => record("uninstallService", { ok: true }),
@@ -1026,6 +1030,14 @@ function createFakeScheduleController(
     cancelInvocation: (request) => {
       requests.push(request);
       return record("cancelInvocation", { ok: true });
+    },
+    approveApproval: (request) => {
+      requests.push(request);
+      return record("approveApproval", { ok: true, outcome: "completed" });
+    },
+    rejectApproval: (request) => {
+      requests.push(request);
+      return record("rejectApproval", { ok: true, outcome: "rejected" });
     },
   };
   return { controller: { ...base, ...overrides }, calls, requests };

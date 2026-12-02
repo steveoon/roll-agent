@@ -109,6 +109,7 @@ export interface ScheduleRunDetail {
   readonly statusUnavailableReason?: StatusUnavailableReason;
   readonly summary?: string;
   readonly error?: string;
+  readonly pendingActions?: readonly string[];
   readonly sessionId?: string;
   readonly unavailableReason?: string;
   readonly canContinue: boolean;
@@ -138,6 +139,9 @@ export function scheduleDetailText(detail: ScheduleRunDetail, currentCwd?: strin
     ...(currentCwd === undefined ? [] : [`继续讨论使用的目录：${currentCwd}`]),
     ...(detail.sessionId === undefined ? [] : [`执行会话：${detail.sessionId}`]),
     ...(detail.summary === undefined ? [] : [`结果：${detail.summary}`]),
+    ...(detail.pendingActions !== undefined && detail.pendingActions.length > 0
+      ? [`待确认操作：\n${detail.pendingActions.map((item) => `  - ${item}`).join("\n")}`]
+      : []),
     ...(detail.error === undefined ? [] : [`错误：${detail.error}`]),
     ...(detail.unavailableReason === undefined ? [] : [detail.unavailableReason]),
   ].join("\n");

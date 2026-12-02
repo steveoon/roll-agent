@@ -1,14 +1,20 @@
-import { SCHEDULE_STATUSES } from "@roll-agent/runtime";
+import { REJECT_APPROVAL_OUTCOMES, SCHEDULE_STATUSES } from "@roll-agent/runtime";
 import type { ScheduleStore, ScheduleRecord } from "@roll-agent/runtime";
 import {
+  serializeApproval,
   serializeInvocation,
   serializeSchedule,
+  type SerializedApproval,
   type SerializedInvocation,
   type ScheduleReaderInstance,
 } from "../cli/commands/schedule-command-utils.ts";
 import type { SchedulerServiceProbe } from "../cli/commands/schedule-service-utils.ts";
 import { cancelScheduledInvocation } from "../scheduler-host/cancel-invocation.ts";
 import type { DaemonLiveness } from "../scheduler-host/daemon-record.ts";
+import {
+  EXECUTE_APPROVAL_OUTCOMES,
+  type ExecuteScheduledApprovalResult,
+} from "../scheduler-host/execute-approval.ts";
 import type { RollUiScheduleController } from "./contracts.ts";
 
 export class RollUiScheduleBusyError extends Error {
@@ -35,6 +41,11 @@ export type ScheduleLedger = Pick<
   | "listInvocations"
   | "getInvocation"
   | "getSchedule"
+  | "listApprovals"
+  | "getApproval"
+  | "countPendingApprovals"
+  | "reconcileStaleRunningApprovals"
+  | "rejectApproval"
   | "setScheduleStatus"
   | "resumeSchedule"
   | "extendSchedule"
@@ -75,6 +86,10 @@ export interface RollUiScheduleControllerOptions {
   readonly host: ScheduleHostPort;
   readonly authorityDigestFor: (cwd: string, schedule: ScheduleRecord) => string;
   readonly cancel?: typeof cancelScheduledInvocation;
+  readonly approve?: (input: {
+    readonly id: string;
+    readonly skipContinuation?: boolean;
+  }) => Promise<ExecuteScheduledApprovalResult>;
 }
 
 const MAX_ID_LENGTH = 128;
@@ -167,7 +182,69 @@ function parseExtendRequest(request: unknown) {
   return { id, requestId, rounds, expectedMaxRounds };
 }
 
+interface ListApprovalsRequest {
+  readonly scheduleId?: string;
+  readonly includeResolved: boolean;
+  readonly limit: number;
+}
+
+function parseApprovalsRequest(request: unknown): ListApprovalsRequest {
+  if (request === undefined || request === null) {
+    return { includeResolved: false, limit: 50 };
+  }
+  if (!isRecord(request)) {
+    throw new RollUiScheduleRequestError("请求参数必须是 JSON 对象。");
+  }
+  const limit = request.limit ?? 50;
+  if (
+    typeof limit !== "number" ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > MAX_RUNS_LIMIT
+  ) {
+    throw new RollUiScheduleRequestError(`limit 必须是 1..${String(MAX_RUNS_LIMIT)} 的整数。`);
+  }
+  const includeResolved = request.includeResolved ?? false;
+  if (typeof includeResolved !== "boolean") {
+    throw new RollUiScheduleRequestError("includeResolved 必须是布尔值。");
+  }
+  if (request.scheduleId === undefined) {
+    return { includeResolved, limit };
+  }
+  return { scheduleId: parseId(request.scheduleId, "scheduleId"), includeResolved, limit };
+}
+
+function parseApproveRequest(request: unknown): {
+  readonly id: string;
+  readonly skipContinuation: boolean;
+} {
+  if (!isRecord(request)) {
+    throw new RollUiScheduleRequestError("请求需要包含审批 id 的 JSON 对象。");
+  }
+  const id = parseId(request.id, "审批 id");
+  const skipContinuation = request.skipContinuation ?? false;
+  if (typeof skipContinuation !== "boolean") {
+    throw new RollUiScheduleRequestError("skipContinuation 必须是布尔值。");
+  }
+  return { id, skipContinuation };
+}
+
+function parseRejectRequest(request: unknown): { readonly id: string; readonly reason?: string } {
+  if (!isRecord(request)) {
+    throw new RollUiScheduleRequestError("请求需要包含审批 id 的 JSON 对象。");
+  }
+  const id = parseId(request.id, "审批 id");
+  if (request.reason === undefined) {
+    return { id };
+  }
+  if (typeof request.reason !== "string" || request.reason.length > 500) {
+    throw new RollUiScheduleRequestError("reason 必须是长度不超过 500 的字符串。");
+  }
+  return { id, reason: request.reason.trim() };
+}
+
 export type SerializedScheduleRun = SerializedInvocation & { readonly scheduleName: string };
+export type SerializedScheduleApproval = SerializedApproval;
 
 export function createRollUiScheduleController(
   options: RollUiScheduleControllerOptions,
@@ -221,6 +298,7 @@ export function createRollUiScheduleController(
             paused: schedules.filter((s) => s.status === SCHEDULE_STATUSES.paused).length,
             completed: schedules.filter((s) => s.status === SCHEDULE_STATUSES.completed).length,
           },
+          pendingApprovals: ledger.countPendingApprovals(),
           nextWakeAt: nextWakeAtMs === undefined ? undefined : new Date(nextWakeAtMs).toISOString(),
         };
       });
@@ -261,6 +339,24 @@ export function createRollUiScheduleController(
         );
         merged.sort((a, b) => b.scheduledFor.localeCompare(a.scheduledFor));
         return withName(merged.slice(0, parsed.limit));
+      });
+    },
+    listApprovals: async (request) => {
+      const parsed = parseApprovalsRequest(request);
+      return withReader((ledger) => {
+        const rows = ledger.listApprovals({
+          ...(parsed.scheduleId !== undefined ? { scheduleId: parsed.scheduleId } : {}),
+          limit: parsed.limit,
+        });
+        const filtered = parsed.includeResolved
+          ? rows
+          : rows.filter(
+              (item) =>
+                item.decision === "pending" ||
+                item.executionStatus === "running" ||
+                item.executionStatus === "uncertain",
+            );
+        return filtered.map(serializeApproval);
       });
     },
     installService: () => mutate(() => options.host.installService()),
@@ -337,6 +433,51 @@ export function createRollUiScheduleController(
             unverifiedDescendants: result.unverifiedDescendants,
             previousStatus: result.previousStatus,
             invocation: serializeInvocation(result.invocation),
+          };
+        }),
+      );
+    },
+    approveApproval: async (request) => {
+      const parsed = parseApproveRequest(request);
+      const approve = options.approve;
+      if (approve === undefined) {
+        throw new Error("当前配置台未配置审批执行处理器");
+      }
+      return mutate(async () => {
+        const result = await approve(parsed);
+        if (result.outcome === EXECUTE_APPROVAL_OUTCOMES.notFound) {
+          throw new Error(`审批记录 ${parsed.id} 不存在；刷新列表后重试`);
+        }
+        return {
+          ok:
+            result.outcome === EXECUTE_APPROVAL_OUTCOMES.completed ||
+            result.outcome === EXECUTE_APPROVAL_OUTCOMES.needsConfirmation,
+          outcome: result.outcome,
+          approval: serializeApproval(result.approval),
+          ...(result.followUpApprovals !== undefined
+            ? { followUpApprovals: result.followUpApprovals.map(serializeApproval) }
+            : {}),
+          ...(result.error !== undefined ? { error: result.error } : {}),
+        };
+      });
+    },
+    rejectApproval: async (request) => {
+      const parsed = parseRejectRequest(request);
+      return mutate(() =>
+        withLedger((ledger) => {
+          const result = ledger.rejectApproval({
+            id: parsed.id,
+            ...(parsed.reason !== undefined && parsed.reason.length > 0
+              ? { note: parsed.reason }
+              : {}),
+          });
+          if (result.outcome === REJECT_APPROVAL_OUTCOMES.notFound) {
+            throw new Error(`审批记录 ${parsed.id} 不存在；刷新列表后重试`);
+          }
+          return {
+            ok: result.outcome === REJECT_APPROVAL_OUTCOMES.rejected,
+            outcome: result.outcome,
+            approval: serializeApproval(result.record),
           };
         }),
       );

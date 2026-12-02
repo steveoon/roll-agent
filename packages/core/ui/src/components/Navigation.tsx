@@ -11,6 +11,7 @@ interface NavigationProps {
   readonly companionActive: boolean;
   readonly scheduleAvailable: boolean;
   readonly scheduleActive: boolean;
+  readonly pendingScheduleApprovals?: number;
   readonly onQueryChange: (query: string) => void;
   readonly onNavigate: (target: NavigationTarget, focusPath?: readonly string[]) => void;
   readonly onOpenCompanion: () => void;
@@ -26,6 +27,7 @@ export function Navigation({
   companionActive,
   scheduleAvailable,
   scheduleActive,
+  pendingScheduleApprovals = 0,
   onQueryChange,
   onNavigate,
   onOpenCompanion,
@@ -181,11 +183,24 @@ export function Navigation({
                     <span className="nav-index">S1</span>
                     <span>
                       <strong>定时任务管理</strong>
-                      <small>任务 / 运行 / 服务</small>
+                      <small>
+                        {pendingScheduleApprovals > 0
+                          ? `${String(pendingScheduleApprovals)} 项待确认 · 任务 / 运行`
+                          : "任务 / 运行 / 服务"}
+                      </small>
                     </span>
-                    <span className="nav-arrow" aria-hidden="true">
-                      →
-                    </span>
+                    {pendingScheduleApprovals > 0 ? (
+                      <span
+                        className="schedule-pill warn nav-approval-badge"
+                        aria-label={`${String(pendingScheduleApprovals)} 项待确认`}
+                      >
+                        {String(pendingScheduleApprovals)}
+                      </span>
+                    ) : (
+                      <span className="nav-arrow" aria-hidden="true">
+                        →
+                      </span>
+                    )}
                   </button>
                 </div>
               </>

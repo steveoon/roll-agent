@@ -73,6 +73,7 @@ export interface CreateChatEngineInput {
   >;
   readonly structuredOutputReasoning?: NonNullable<ChatEngineOptions["structuredOutputReasoning"]>;
   readonly modelCatalog?: NonNullable<ChatEngineOptions["modelCatalog"]>;
+  readonly workdir?: string;
   readonly shellEnv?: NodeJS.ProcessEnv;
   readonly onShellCommandSpawn?: (child: ChildProcess) => void;
 }
@@ -157,7 +158,8 @@ function chatEngineOptions(input: CreateChatEngineInput): ChatEngineOptions {
       onSkillLibraryIssue: reportSkillLibraryIssue,
     }),
     store: input.store,
-    workspace: resolveChatWorkspace(),
+    workspace: resolveChatWorkspace(input.workdir),
+    ...(input.workdir !== undefined ? { workdir: input.workdir } : {}),
     hostMode: chatHostModeForSurface(input.surface),
     ...(input.resolveReasoningPresentation
       ? { resolveReasoningPresentation: input.resolveReasoningPresentation }

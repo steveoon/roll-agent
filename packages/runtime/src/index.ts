@@ -36,7 +36,12 @@ export type {
   CreateSessionInput,
   ForkSessionInput,
 } from "./engine/conversation-engine.ts";
-export { AgentSession } from "./engine/agent-session.ts";
+export { APPROVED_TOOL_EXECUTION_STATUSES, AgentSession } from "./engine/agent-session.ts";
+export type {
+  ApprovedToolExecutionResult,
+  ApprovedToolExecutionStatus,
+  ExecuteApprovedToolInput,
+} from "./engine/agent-session.ts";
 export type { ModelTurnRecovery } from "./engine/model-recovery.ts";
 export type {
   RetainEmptyReasoningPartPolicy,
@@ -208,6 +213,20 @@ export type {
 export { SCHEDULER_LIMITS } from "./scheduler/limits.ts";
 export { SCHEDULER_SCHEMA_VERSION } from "./scheduler/database-version.ts";
 export {
+  DEFAULT_APPROVAL_TTL_MS,
+  MAX_APPROVAL_SUMMARY_CHARS,
+  NON_REPLAYABLE_TOOL_KEYS,
+  TOOL_REQUESTED_CONFIRMATION_REASON,
+  canonicalizeApprovalInput,
+  prepareScheduleApprovalActions,
+  summarizeApprovalAction,
+} from "./scheduler/approval-utils.ts";
+export type {
+  CanonicalApprovalInputResult,
+  PreparedScheduleApprovalAction,
+  RawPendingApprovalAction,
+} from "./scheduler/approval-utils.ts";
+export {
   TRIGGER_KINDS,
   ScheduleTriggerError,
   computeNextRunAtMs,
@@ -231,6 +250,7 @@ export {
 } from "./scheduler/calendar.ts";
 export type { CalendarSchedule, CalendarScheduleInput } from "./scheduler/calendar.ts";
 export {
+  BEGIN_APPROVAL_EXECUTION_OUTCOMES,
   CANCEL_INVOCATION_OUTCOMES,
   COMPLETE_INVOCATION_OUTCOMES,
   EXECUTOR_LIVENESS,
@@ -240,21 +260,38 @@ export {
   INVOCATION_STATUSES,
   INVOCATION_TERMINAL_STATUSES,
   INVOCATION_TREE_LIVENESS,
+  REJECT_APPROVAL_OUTCOMES,
+  SCHEDULE_APPROVAL_CONTINUATION_STATUSES,
+  SCHEDULE_APPROVAL_DECISIONS,
+  SCHEDULE_APPROVAL_EXECUTION_STATUSES,
   TRACKED_LEADER_STATES,
   SCHEDULE_STATUSES,
   SCHEDULE_STORE_ERROR_CODES,
   ScheduleStoreError,
 } from "./scheduler/types.ts";
 export type {
+  BeginApprovalExecutionOutcome,
+  BeginApprovalExecutionResult,
   CancelInvocationOptions,
   CancelInvocationOutcome,
   ClaimedInvocation,
   CompleteInvocationInput,
   CompleteInvocationOutcome,
   CompleteInvocationStatus,
+  CreateFollowUpApprovalsInput,
+  CreateScheduleApprovalActionInput,
   CreateScheduleInput,
   EnqueueManualInvocationOptions,
   ExtendScheduleInput,
+  FinishApprovalContinuationInput,
+  FinishApprovalExecutionInput,
+  ListScheduleApprovalsOptions,
+  RejectApprovalOutcome,
+  RejectApprovalResult,
+  ScheduleApprovalContinuationStatus,
+  ScheduleApprovalDecision,
+  ScheduleApprovalExecutionStatus,
+  ScheduleApprovalRecord,
   ScheduleExtensionRecord,
   ScheduleExtensionResult,
   ExecutorIdentity,

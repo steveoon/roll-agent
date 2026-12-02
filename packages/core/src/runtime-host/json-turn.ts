@@ -8,6 +8,10 @@ import type {
   ChatTokenUsage,
 } from "../types/chat.ts";
 
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export async function runJsonTurn(
   session: AgentSession,
   message: string,
@@ -57,6 +61,8 @@ export async function runJsonTurn(
             summary: `${event.agentName}.${event.toolName}`,
             agentName: event.agentName,
             toolName: event.toolName,
+            ...(isRecord(event.input) ? { input: event.input } : {}),
+            ...(event.reason !== undefined ? { reason: event.reason } : {}),
           });
           session.reject(event.approvalId, "json 模式不支持交互确认");
           break;

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { SCHEDULER_SCHEMA_VERSION } from "./database-version.ts";
 import { ScheduleStore, readScheduleLedger } from "./schedule-store.ts";
 import { createIntervalTrigger } from "./trigger.ts";
 import { scheduleHostContextSchema } from "../host-contracts/schedule-context.ts";
@@ -64,7 +65,9 @@ test("schema 9 migration keeps legacy rows and rejects corrupt durable context",
     store = new ScheduleStore(dir);
     assert.equal(store.getSchedule(record.id)?.hostContext, undefined);
     const corrupt = new DatabaseSync(join(dir, "schedules.db"));
-    corrupt.exec("ATTACH DATABASE ':memory:' AS roll_scheduler_writer_v10");
+    corrupt.exec(
+      `ATTACH DATABASE ':memory:' AS roll_scheduler_writer_v${String(SCHEDULER_SCHEMA_VERSION)}`,
+    );
     corrupt.prepare("UPDATE schedules SET host_context='' WHERE id=?").run(record.id);
     corrupt.close();
     assert.throws(() => store.getSchedule(record.id), /context|上下文/);

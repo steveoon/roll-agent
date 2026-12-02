@@ -783,7 +783,16 @@ test(
       assert.equal(blockedBg.isError, true);
       assert.equal(bgManager.size(), 0);
       assert.deepEqual(unattendedPolicy.deniedConfirmations, [
-        { agentName: "roll", toolName: "exec_command", reason: "访问工作目录以外的路径" },
+        {
+          agentName: "roll",
+          toolName: "exec_command",
+          input: {
+            command: `grep fixture-marker ${outsideMarker}`,
+            workdir: root,
+            yield_time_ms: 250,
+          },
+          reason: "访问工作目录以外的路径",
+        },
       ]);
     } finally {
       await bgManager.terminateAll();

@@ -290,6 +290,7 @@ export interface ScheduleStatusSummary {
     readonly paused: number;
     readonly completed: number;
   };
+  readonly pendingApprovals?: number;
   readonly nextWakeAt?: string;
 }
 
@@ -324,8 +325,45 @@ export interface ScheduleRunRow {
   readonly maxAttempts: number;
   readonly error?: string;
   readonly outputExcerpt?: string;
+  readonly pendingActions?: readonly string[];
   readonly startedAt?: string;
   readonly finishedAt?: string;
+}
+
+export interface ScheduleApprovalRow {
+  readonly id: string;
+  readonly scheduleId: string;
+  readonly scheduleName: string;
+  readonly invocationId: string;
+  readonly attempt: number;
+  readonly actionIndex: number;
+  readonly threadId?: string;
+  readonly cwd: string;
+  readonly agentName: string;
+  readonly toolName: string;
+  readonly tool: string;
+  readonly summary: string;
+  readonly inputJson?: string;
+  readonly inputHash: string;
+  readonly reason?: string;
+  readonly replayable: boolean;
+  readonly nonReplayableReason?: string;
+  readonly decision: string;
+  readonly decidedAt?: string;
+  readonly decisionNote?: string;
+  readonly executionStatus: string;
+  readonly executionStartedAt?: string;
+  readonly executionFinishedAt?: string;
+  readonly executionExitCode?: number;
+  readonly executionOutputExcerpt?: string;
+  readonly executionError?: string;
+  readonly continuationStatus: string;
+  readonly continuationThreadId?: string;
+  readonly continuationOutputExcerpt?: string;
+  readonly continuationError?: string;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly updatedAt: string;
 }
 
 export type EditorMode = "form" | "yaml";

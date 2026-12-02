@@ -6,6 +6,7 @@ import {
   SCHEDULE_ADD_EXAMPLE,
   SCHEDULE_KILL_CONFIRM,
   deriveScheduleWarnings,
+  describeApprovalStatus,
   describeRunStatus,
   describeScheduleAction,
   describeScheduleActionResult,
@@ -62,9 +63,11 @@ describe("schedule-state", () => {
   it("keeps one HTTP path per action", () => {
     const actions = Object.keys(SCHEDULE_ACTION_PATHS) as ScheduleAction[];
     assert.deepEqual(actions.sort(), [
+      "approve",
       "cancel",
       "extend",
       "pause",
+      "reject",
       "resume",
       "service-install",
       "service-restart",
@@ -195,6 +198,28 @@ describe("schedule-state", () => {
       tone: "success",
       message: "安装服务已完成。",
     });
+    assert.equal(describeScheduleActionResult("approve", { outcome: "completed" }).tone, "success");
+    assert.equal(describeScheduleActionResult("approve", { outcome: "uncertain" }).tone, "warning");
+    assert.match(
+      describeScheduleActionResult("approve", { outcome: "policy-denied" }).message,
+      /拒绝/u,
+    );
+    assert.deepEqual(
+      describeApprovalStatus({
+        decision: "approved",
+        executionStatus: "uncertain",
+        continuationStatus: "skipped",
+      }),
+      { label: "结果待核实", tone: "error" },
+    );
+    assert.deepEqual(
+      describeApprovalStatus({
+        decision: "approved",
+        executionStatus: "succeeded",
+        continuationStatus: "completed",
+      }),
+      { label: "已放行并完成", tone: "ok" },
+    );
   });
 
   it("shows a runnable schedule add example (prompt is positional, no --prompt flag)", () => {

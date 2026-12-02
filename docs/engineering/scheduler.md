@@ -18,6 +18,12 @@
   replacement 以 `installing + replacementFrom + generation` 持久化恢复身份。
 - `roll schedule add --max-run` 是每任务上限（60s–24h，缺省 1h）；timeout 终态重分类必须使用
   original attempt + `timedOutAtMs` CAS，避免覆盖时限内成功或后续 attempt。
+- 待确认审批表 `schedule_approvals`（`schedules.db` v11，只读查询保持兼容 v5–v11 且不写文件）将
+  `decision`、`executionStatus`、`continuationStatus` 三段独立记账；放行前先实时复核显式 `deny`
+  红线并原子 CAS 写 `approved + running`，再直接通过工具桥确定性执行被批动作，随后基于原执行
+  线程快照 `forkSession` 续跑收尾。执行中途崩溃且探活 `dead` 时 fail-closed 标为 `uncertain`，
+  绝不自动重试；桌面/Webhook 通知仅发送任务名、工具名、原因、审批 ID 与处理入口，严禁外发命令
+  原文或敏感参数。
 
 ## 使用与排查
 

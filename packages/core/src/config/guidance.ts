@@ -267,6 +267,48 @@ export const CONFIG_GUIDANCE_ENTRIES = [
     example: "scheduler:\n  env:\n    HTTP_PROXY: http://127.0.0.1:7890",
   },
   {
+    path: "scheduler.notifications",
+    title: "定时任务待确认通知",
+    purpose:
+      "控制后台定时任务触发人工确认（needs_confirmation）时的主动推送行为。推送内容仅包含任务名、工具名、拦截原因与审批 ID，不外发完整命令或敏感入参。",
+    defaultBehavior:
+      "默认开启本机系统桌面通知并启用 30 分钟同动作冷却去重；外部 Webhook 默认不启用。",
+    example: "scheduler:\n  notifications:\n    desktop: true\n    cooldown-ms: 1800000",
+  },
+  {
+    path: "scheduler.notifications.desktop",
+    title: "本机系统桌面通知",
+    purpose:
+      "控制定时任务需要人工放行时是否发送系统原生桌面通知（macOS 通知中心 / Windows Toast / Linux notify-send）。",
+    defaultBehavior:
+      "默认值为 `true`；设为 `false` 可关闭桌面弹窗，仍可在 CLI 与 Roll UI 查看待确认操作。",
+    example: "scheduler:\n  notifications:\n    desktop: true",
+  },
+  {
+    path: "scheduler.notifications.cooldown-ms",
+    title: "相同拦截动作通知冷却时间（毫秒）",
+    purpose:
+      "限制同一任务连续多轮命中完全相同拦截动作且旧审批仍待处理时的重复推送频率，避免高频定时任务刷屏。",
+    defaultBehavior: "默认值为 `1800000`（30 分钟）；设为 `0` 表示每次产生新待确认项都推送。",
+    example: "scheduler:\n  notifications:\n    cooldown-ms: 1800000",
+  },
+  {
+    path: "scheduler.notifications.webhook-url",
+    title: "外部通知 Webhook 地址",
+    purpose: `配置可选的外部推送 Webhook URL（如飞书自定义机器人或通用 HTTP 接收端），用于离开电脑时及时收到待放行提醒。支持 \`\${ENV_VAR}\` 占位符与 secrets.env。`,
+    defaultBehavior:
+      "默认不配置；配置后在产生新待确认项时以 5 秒超时尽力发送脱敏摘要，不影响任务结账。",
+    example: `scheduler:\n  notifications:\n    webhook-url: \${FEISHU_BOT_WEBHOOK}`,
+  },
+  {
+    path: "scheduler.notifications.webhook-format",
+    title: "外部通知 Webhook 格式",
+    purpose:
+      "指定 Webhook 请求体格式：`json` 发送标准结构化事件负载，`feishu` 发送飞书自定义机器人纯文本消息。",
+    defaultBehavior: "默认值为 `json`；仅在配置了 `scheduler.notifications.webhook-url` 时生效。",
+    example: "scheduler:\n  notifications:\n    webhook-format: feishu",
+  },
+  {
     path: "runtime.context-window",
     title: "上下文窗口",
     purpose: "手动声明当前 Chat 模型的上下文 token 容量，用于计算自动压缩触发点。",

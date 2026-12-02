@@ -99,6 +99,10 @@ import {
 } from "../types/cancellation.ts";
 import { ToolRegistry } from "../tool-bridge/naming.ts";
 import {
+  TOOL_REQUESTED_CONFIRMATION_REASON,
+  canonicalizeApprovalInput,
+} from "../scheduler/approval-utils.ts";
+import {
   TOOL_CANCELLATION_EXECUTION_STATES,
   TOOL_OUTCOME_KINDS,
   createToolResult,
@@ -1039,6 +1043,90 @@ function markSessionExecRoles(
   }
 }
 
+export const APPROVED_TOOL_EXECUTION_STATUSES = {
+  succeeded: "succeeded",
+  failed: "failed",
+  denied: "denied",
+} as const;
+export type ApprovedToolExecutionStatus =
+  (typeof APPROVED_TOOL_EXECUTION_STATUSES)[keyof typeof APPROVED_TOOL_EXECUTION_STATUSES];
+
+export interface ExecuteApprovedToolInput {
+  readonly agentName: string;
+  readonly toolName: string;
+  readonly input: Readonly<Record<string, unknown>>;
+  readonly signal?: AbortSignal;
+}
+
+export interface ApprovedToolExecutionResult {
+  readonly status: ApprovedToolExecutionStatus;
+  readonly output: string;
+  readonly exitCode?: number;
+  readonly error?: string;
+}
+
+interface DirectApprovedToolGrant {
+  readonly agentName: string;
+  readonly toolName: string;
+  readonly inputHash: string;
+  readonly shellCommand?: string;
+  readonly shellWorkdir?: string;
+}
+
+function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Symbol.asyncIterator in value &&
+    typeof (value as { readonly [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] ===
+      "function"
+  );
+}
+
+function extractExitCode(raw: unknown): number | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const candidate = (raw as { readonly exitCode?: unknown }).exitCode;
+  return typeof candidate === "number" && Number.isInteger(candidate) ? candidate : undefined;
+}
+
+function formatApprovedToolOutput(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value === undefined || value === null) return "";
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function matchesDirectApprovedGrant(
+  grant: DirectApprovedToolGrant,
+  request: ApprovalRequest,
+): boolean {
+  if (request.reason === TOOL_REQUESTED_CONFIRMATION_REASON) {
+    return false;
+  }
+  if (request.agentName !== grant.agentName || request.toolName !== grant.toolName) {
+    return false;
+  }
+  const canonical = canonicalizeApprovalInput(request.input);
+  if (canonical.ok && canonical.inputHash === grant.inputHash) {
+    return true;
+  }
+  if (
+    grant.agentName === "roll" &&
+    (grant.toolName === "bash" ||
+      grant.toolName === "powershell" ||
+      grant.toolName === "exec_command") &&
+    grant.shellCommand !== undefined &&
+    request.input.command === grant.shellCommand &&
+    (grant.shellWorkdir === undefined || request.input.workdir === grant.shellWorkdir)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export class AgentSession {
   readonly id: string;
   private model: LanguageModelV4;
@@ -1112,6 +1200,7 @@ export class AgentSession {
   private readonly agentToolSchemaIssues = new Map<string, readonly JsonSchemaRefIssue[]>();
   private excludedToolIds: ReadonlySet<string> = new Set();
   private readonly gate = new ApprovalGate();
+  private directApprovedToolGrant: DirectApprovedToolGrant | undefined;
   private readonly userInputInteractions = new UserInputInteractionManager();
   private readonly onAcceptInput: AgentSessionOptions["onAcceptInput"];
   private readonly onRecordInputSkillCheckpoint: AgentSessionOptions["onRecordInputSkillCheckpoint"];
@@ -3538,6 +3627,15 @@ export class AgentSession {
   }
 
   private requestApproval(request: ApprovalRequest): Promise<ApprovalDecision> {
+    if (this.directApprovedToolGrant !== undefined) {
+      if (matchesDirectApprovedGrant(this.directApprovedToolGrant, request)) {
+        return Promise.resolve({ approved: true, scope: "once" });
+      }
+      return Promise.resolve({
+        approved: false,
+        reason: "本次预批准仅适用于完全匹配的已批准操作",
+      });
+    }
     const approvalId = randomUUID();
     const decision = this.gate.request(approvalId);
     if (this.emit === undefined) {
@@ -3575,6 +3673,106 @@ export class AgentSession {
       approved: true,
       ...(scope !== undefined ? { scope } : {}),
     });
+  }
+
+  /**
+   * Deterministically executes one explicitly approved tool call directly through this session's
+   * tool bridge and live policy (still honoring explicit `deny` overrides).
+   */
+  async executeApprovedTool(
+    options: ExecuteApprovedToolInput,
+  ): Promise<ApprovedToolExecutionResult> {
+    if (this.closed) {
+      throw new Error("会话已关闭，无法执行已批准的工具操作");
+    }
+    if (this.activeTurn !== undefined) {
+      throw new Error("会话正在执行其他轮次，无法并发执行已批准的工具操作");
+    }
+    if (this.directApprovedToolGrant !== undefined) {
+      throw new Error("已有预批准工具调用正在执行");
+    }
+    const toolId = this.registry.findId(options.agentName, options.toolName);
+    const targetTool = toolId === undefined ? undefined : this.tools[toolId];
+    if (targetTool === undefined || typeof targetTool.execute !== "function") {
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output: "",
+        error: `工具 ${options.agentName}.${options.toolName} 当前不可用（可能已停用或未注册）`,
+      };
+    }
+    const canonical = canonicalizeApprovalInput(options.input);
+    if (!canonical.ok) {
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output: "",
+        error: canonical.reason,
+      };
+    }
+    const clonedInput = structuredClone(options.input) as Record<string, unknown>;
+    this.directApprovedToolGrant = {
+      agentName: options.agentName,
+      toolName: options.toolName,
+      inputHash: canonical.inputHash,
+      ...(typeof clonedInput.command === "string" ? { shellCommand: clonedInput.command } : {}),
+      ...(typeof clonedInput.workdir === "string" ? { shellWorkdir: clonedInput.workdir } : {}),
+    };
+    try {
+      const invoked = targetTool.execute(clonedInput, {
+        toolCallId: `approved_${randomUUID()}`,
+        messages: [],
+        context: undefined,
+        ...(options.signal !== undefined ? { abortSignal: options.signal } : {}),
+      });
+      let resolved: unknown;
+      if (isAsyncIterable(invoked)) {
+        for await (const chunk of invoked) {
+          resolved = chunk;
+        }
+      } else {
+        resolved = await invoked;
+      }
+      if (!isNormalizedToolResult(resolved)) {
+        const text = formatApprovedToolOutput(resolved);
+        return {
+          status: APPROVED_TOOL_EXECUTION_STATUSES.succeeded,
+          output: text,
+        };
+      }
+      const outcome = readToolOutcome(resolved);
+      const output = formatApprovedToolOutput(readDisplayOutput(resolved));
+      const exitCode = extractExitCode(resolved.raw);
+      if (
+        outcome.kind === TOOL_OUTCOME_KINDS.policyDenied ||
+        outcome.kind === TOOL_OUTCOME_KINDS.userRejected
+      ) {
+        return {
+          status: APPROVED_TOOL_EXECUTION_STATUSES.denied,
+          output,
+          error: outcome.reason ?? (output.length > 0 ? output : "当前策略拒绝执行该操作"),
+        };
+      }
+      if (outcome.kind === TOOL_OUTCOME_KINDS.success) {
+        return {
+          status: APPROVED_TOOL_EXECUTION_STATUSES.succeeded,
+          output,
+          ...(exitCode !== undefined ? { exitCode } : {}),
+        };
+      }
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output,
+        ...(exitCode !== undefined ? { exitCode } : {}),
+        error: outcome.reason ?? (output.length > 0 ? output : "工具执行失败"),
+      };
+    } catch (error) {
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output: "",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      this.directApprovedToolGrant = undefined;
+    }
   }
 
   reject(approvalId: string, reason?: string): boolean {

@@ -215,6 +215,9 @@ roll chat --from-run <invocation-id> --attempt 2
 | 前台执行并等待结果                       | `roll schedule run-now <schedule-id> --inline`           |
 | 查看任务的运行记录列表                   | `roll schedule runs <schedule-id>`                       |
 | 查看单次运行详情与归档对话               | `roll schedule inspect <invocation-id>`                  |
+| 查看待确认与历史审批记录                 | `roll schedule approvals [--all]`                        |
+| 放行被拦截操作并在原目录续跑             | `roll schedule approve [approval-id]`                    |
+| 拒绝待确认操作并消除提醒                 | `roll schedule reject <approval-id>`                     |
 | 暂停任务                                 | `roll schedule pause <schedule-id>`                      |
 | 恢复并重新授权                           | `roll schedule resume <schedule-id>`                     |
 | 为已结束任务追加自动轮数                 | `roll schedule extend <schedule-id> --rounds <n>`        |
@@ -244,13 +247,17 @@ roll chat --from-run <invocation-id> --attempt 2
 
 每次 invocation 都会创建一个标题为 `[定时] <任务名>` 的新 Chat 线程，不会自动继承上一轮的上下文。
 
-## 无人值守策略
+## 无人值守策略与待确认放行
 
-定时任务使用与普通 `roll chat` 相同的 Agent 和工具，但不会等待人工输入：
+定时任务使用与普通 `roll chat` 相同的 Agent 和工具，但不会阻塞后台进程等待人工输入：
 
 - 原策略为 `allow` 或 `deny` 的工具调用保持不变。
-- 原策略需要 `confirm` 的调用会直接改为 `deny`。
-- 只要本轮出现这类拒绝，结果就会记录为 `needs_confirmation`，不会因此重试或暂停任务。
+- 原策略需要 `confirm` 的调用会直接改为 `deny`，并将结构化的待确认操作（含工具名、完整参数、工作目录与拦截原因）落盘到 `schedules.db` 的 `schedule_approvals` 表中，同时将本轮结果记为 `needs_confirmation`（不重试、不暂停任务）。
+- 落账后会尽力发送**脱敏通知**（默认开启本机系统桌面通知，可选配置 `scheduler.notifications.webhook-url` 推送至飞书或通用 Webhook）。通知只包含任务名、工具名、拦截原因、审批 ID 与处理入口，**不外发完整命令或敏感入参**；同一任务连续多轮命中相同拦截指纹时受冷却窗口节流防刷屏。
+- 人工审核与放行：
+  - **CLI**：运行 `roll schedule approvals` 查看完整参数与原任务目录；运行 `roll schedule approve [approval-id]` 一键放行（加 `--skip-continuation` 仅执行被批准操作不续跑），或运行 `roll schedule reject <approval-id>` 拒绝。
+  - **Roll UI**：打开 `roll ui` 左侧「定时任务管理」顶部的「待确认操作」收件箱，查看参数并一键点击「放行并续跑」或「拒绝」。
+- **确定性执行与 fail-closed 保障**：放行时会实时复核当前权限策略（显式 `deny` 仍阻止执行），在原任务 `cwd` 直接通过工具层执行已批准操作并独立记录退出码与输出，再基于原执行快照 fork 续跑剩余步骤（之前已完成步骤绝不重复）；若执行中途进程崩溃退出，恢复后自动标记为「结果待核实（`uncertain`）」，绝不自动重试有副作用操作。
 - 如果模型明确需要用户输入才能继续，本次尝试按普通失败处理，并进入下文所述的重试流程。
 
 ## 重试、补跑和单例
@@ -426,13 +433,22 @@ scheduler:
   data-dir: ~/.roll-agent/scheduler
   max-schedules: 50
   max-concurrent-runs: 2
+  notifications:
+    desktop: true
+    cooldown-ms: 1800000
+    webhook-url: ${FEISHU_BOT_WEBHOOK}
+    webhook-format: feishu
 ```
 
-| 配置项                          | 默认值                    | 有效范围 | 说明                                                  |
-| ------------------------------- | ------------------------- | -------- | ----------------------------------------------------- |
-| `scheduler.data-dir`            | `~/.roll-agent/scheduler` | 路径     | 存放 `schedules.db`、`scheduler.log` 和 `daemon.json` |
-| `scheduler.max-schedules`       | `50`                      | 1–500    | 可登记的任务数上限                                    |
-| `scheduler.max-concurrent-runs` | `2`                       | 1–8      | daemon 可同时运行的不同任务数量                       |
+| 配置项                                    | 默认值                    | 有效范围          | 说明                                                        |
+| ----------------------------------------- | ------------------------- | ----------------- | ----------------------------------------------------------- |
+| `scheduler.data-dir`                      | `~/.roll-agent/scheduler` | 路径              | 存放 `schedules.db`、`scheduler.log` 和 `daemon.json`       |
+| `scheduler.max-schedules`                 | `50`                      | 1–500             | 可登记的任务数上限                                          |
+| `scheduler.max-concurrent-runs`           | `2`                       | 1–8               | daemon 可同时运行的不同任务数量                             |
+| `scheduler.notifications.desktop`         | `true`                    | 布尔值            | 待确认时是否发送本机原生桌面通知（仅脱敏摘要，不含命令原文） |
+| `scheduler.notifications.cooldown-ms`     | `1800000`                 | 0–86400000        | 同一任务命中相同拦截动作时的通知冷却时间（默认 30 分钟）     |
+| `scheduler.notifications.webhook-url`     | 未配置                    | URL（支持占位符） | 可选外部 Webhook 地址（支持 `${ENV_VAR}` 与 `secrets.env`） |
+| `scheduler.notifications.webhook-format`  | `json`                    | `json` / `feishu` | Webhook 请求体格式                                          |
 
 相对 `data-dir` 以配置文件所在目录为基准；如果没有配置文件，则以当前工作目录为基准。
 
@@ -464,12 +480,12 @@ daemon 会自动清理终态 invocation：
 - `roll schedule service restart`：卸载后按当前 roll 与配置重装（`--json` 输出 `action` / `liveInvocations` / `reason`，供脚本判断）。有占用中的 invocation 时拒绝（退出码 1）；`--force` 会中断 daemon 托管的 invocation，但 `run-now --inline` 不受影响。未安装服务时同样退出 1；上次重装停在 `installing` 时可用同一命令继续恢复。若同一 `data-dir` 仍有前台 daemon，请先在对应终端按 Ctrl+C 停止后再重试。
 - 用 nvm 等工具切换或删除 Node 版本后，固化的 node 路径会失效，LaunchAgent / Scheduled Task 无法拉起 daemon。此时 `roll schedule service status` 会报「服务定义指向的 node 已不存在」，`roll doctor` 的「Scheduler service」检查会记为失败并提示执行 `roll schedule service restart`；`roll schedule status` 在「已装服务但 daemon 未运行」时也会引导查看 `service status`。若 metadata 由早期版本生成且缺少 `binary` 字段，重装一次服务即可启用路径检测。
 
-### 账本自动迁移与跨版本兼容（`v10`）
+### 账本自动迁移与跨版本兼容（`v11`）
 
-当前 scheduler 账本 schema 版本为 **`v10`**：
+当前 scheduler 账本 schema 版本为 **`v11`**：
 
-- **写入口自动迁移与旧进程隔离**：升级后首次通过新版 `roll schedule` 写入口操作或启动新版 daemon 时，受支持的旧版账本会在事务内自动迁移至 `v10`，完整保留原有任务规则、累计轮数、追加凭据、运行历史与会话关联（升级前无轮数上限的任务仍保持不限轮数，不会根据可能已清理的历史反推计数）。若检测到旧版或身份不可确认的 daemon 仍在运行，CLI 与聊天写入口会拒绝写入并提示先重启服务，数据库触发器也会阻止旧连接继续写入。不降级高于当前版本的未知账本。
-- **只读诊断跨版本兼容（`v5–v10`）**：`list`、`show`、`status`、`runs`、`inspect`、聊天 `/schedule` 历史视图以及 `roll ui` 任务面板均使用只读查询连接，兼容读取 `v5–v10` 账本，不会创建空账本、修改文件权限或触发迁移。即使旧版 daemon 尚未重启，`roll ui` 和 CLI 查询命令仍可正常展示任务与状态（`roll ui` 在读取失败时会保留上次结果并禁用写操作，点击刷新即可重试）。
+- **写入口自动迁移与旧进程隔离**：升级后首次通过新版 `roll schedule` 写入口操作或启动新版 daemon 时，受支持的旧版账本会在事务内自动迁移至 `v11`，完整保留原有任务规则、累计轮数、追加凭据、运行历史与会话关联，并初始化 `schedule_approvals` 审批表（升级前无轮数上限的任务仍保持不限轮数，不会根据可能已清理的历史反推计数）。若检测到旧版或身份不可确认的 daemon 仍在运行，CLI 与聊天写入口会拒绝写入并提示先重启服务，数据库触发器也会阻止旧连接继续写入。不降级高于当前版本的未知账本。
+- **只读诊断跨版本兼容（`v5–v11`）**：`list`、`show`、`status`、`runs`、`inspect`、`approvals`、聊天 `/schedule` 历史视图以及 `roll ui` 任务面板均使用只读查询连接，兼容读取 `v5–v11` 账本，不会创建空账本、修改文件权限或触发迁移。即使旧版 daemon 尚未重启，`roll ui` 和 CLI 查询命令仍可正常展示任务与状态（`roll ui` 在读取失败时会保留上次结果并禁用写操作，点击刷新即可重试）。
 
 ## 当前限制
 

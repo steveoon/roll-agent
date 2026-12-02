@@ -1,9 +1,10 @@
 import { scheduleHostContextSchema } from "../host-contracts/schedule-context.ts";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { expandTilde } from "../store/thread-store.ts";
+import { DEFAULT_APPROVAL_TTL_MS } from "./approval-utils.ts";
 import { SCHEDULER_LIMITS } from "./limits.ts";
 import { openReadOnlySchedulerDatabase, enableSchedulerQueryOnly } from "./read-only-sqlite.ts";
 import {
@@ -20,6 +21,7 @@ import {
   type TriggerSpec,
 } from "./trigger.ts";
 import {
+  BEGIN_APPROVAL_EXECUTION_OUTCOMES,
   CANCEL_INVOCATION_OUTCOMES,
   COMPLETE_INVOCATION_OUTCOMES,
   EXECUTOR_LIVENESS,
@@ -29,19 +31,33 @@ import {
   INVOCATION_STATUSES,
   INVOCATION_TERMINAL_STATUSES,
   INVOCATION_TREE_LIVENESS,
+  REJECT_APPROVAL_OUTCOMES,
+  SCHEDULE_APPROVAL_CONTINUATION_STATUSES,
+  SCHEDULE_APPROVAL_DECISIONS,
+  SCHEDULE_APPROVAL_EXECUTION_STATUSES,
   TRACKED_LEADER_STATES,
   SCHEDULE_STATUSES,
   SCHEDULE_STORE_ERROR_CODES,
   ScheduleStoreError,
   type BackfillThreadReferenceInput,
+  type BeginApprovalExecutionResult,
   type CancelInvocationOptions,
   type CancelInvocationOutcome,
   type ClaimedInvocation,
   type CompleteInvocationInput,
   type CompleteInvocationOutcome,
+  type CreateFollowUpApprovalsInput,
   type CreateScheduleInput,
   type EnqueueManualInvocationOptions,
   type ExtendScheduleInput,
+  type FinishApprovalContinuationInput,
+  type FinishApprovalExecutionInput,
+  type ListScheduleApprovalsOptions,
+  type RejectApprovalResult,
+  type ScheduleApprovalContinuationStatus,
+  type ScheduleApprovalDecision,
+  type ScheduleApprovalExecutionStatus,
+  type ScheduleApprovalRecord,
   type ScheduleExtensionRecord,
   type ScheduleExtensionResult,
   type ExecutorIdentity,
@@ -66,6 +82,7 @@ import {
 } from "./types.ts";
 
 const BUSY_TIMEOUT_MS = 15_000;
+const READABLE_SCHEMA_VERSIONS: readonly number[] = [5, 6, 7, 8, 9, 10, SCHEMA_VERSION];
 const TERMINAL_STATUS_PLACEHOLDERS = INVOCATION_TERMINAL_STATUSES.map(() => "?").join(", ");
 
 const LIVENESS_PROBE_RESULTS = {
@@ -181,6 +198,135 @@ interface ScheduleThreadReferenceRow {
   readonly scheduled_for: number;
   readonly mode: string;
   readonly created_at: number;
+}
+
+interface ScheduleApprovalRow {
+  readonly id: string;
+  readonly schedule_id: string;
+  readonly schedule_name: string;
+  readonly invocation_id: string;
+  readonly attempt: number;
+  readonly action_index: number;
+  readonly thread_id: string | null;
+  readonly threads_dir: string | null;
+  readonly cwd: string;
+  readonly agent_name: string;
+  readonly tool_name: string;
+  readonly summary: string;
+  readonly input_json: string | null;
+  readonly input_hash: string;
+  readonly reason: string | null;
+  readonly replayable: number;
+  readonly non_replayable_reason: string | null;
+  readonly decision: string;
+  readonly decided_at: number | null;
+  readonly decision_note: string | null;
+  readonly execution_status: string;
+  readonly executor_pid: number | null;
+  readonly executor_start_token: string | null;
+  readonly execution_started_at: number | null;
+  readonly execution_finished_at: number | null;
+  readonly execution_exit_code: number | null;
+  readonly execution_output_excerpt: string | null;
+  readonly execution_error: string | null;
+  readonly continuation_status: string;
+  readonly continuation_thread_id: string | null;
+  readonly continuation_output_excerpt: string | null;
+  readonly continuation_error: string | null;
+  readonly notified_at: number | null;
+  readonly created_at: number;
+  readonly expires_at: number;
+  readonly updated_at: number;
+}
+
+const APPROVAL_DECISION_SET = new Set<string>(Object.values(SCHEDULE_APPROVAL_DECISIONS));
+const APPROVAL_EXECUTION_SET = new Set<string>(Object.values(SCHEDULE_APPROVAL_EXECUTION_STATUSES));
+const APPROVAL_CONTINUATION_SET = new Set<string>(
+  Object.values(SCHEDULE_APPROVAL_CONTINUATION_STATUSES),
+);
+
+function isApprovalDecision(value: string): value is ScheduleApprovalDecision {
+  return APPROVAL_DECISION_SET.has(value);
+}
+
+function isApprovalExecutionStatus(value: string): value is ScheduleApprovalExecutionStatus {
+  return APPROVAL_EXECUTION_SET.has(value);
+}
+
+function isApprovalContinuationStatus(value: string): value is ScheduleApprovalContinuationStatus {
+  return APPROVAL_CONTINUATION_SET.has(value);
+}
+
+function generateApprovalId(): string {
+  return `apr_${randomBytes(6).toString("hex")}`;
+}
+
+function toApprovalRecord(row: ScheduleApprovalRow, nowMs?: number): ScheduleApprovalRecord {
+  if (!isApprovalDecision(row.decision)) {
+    throw new ScheduleStoreError(
+      SCHEDULE_STORE_ERROR_CODES.invalid,
+      `Invalid approval decision: ${row.decision}`,
+    );
+  }
+  if (!isApprovalExecutionStatus(row.execution_status)) {
+    throw new ScheduleStoreError(
+      SCHEDULE_STORE_ERROR_CODES.invalid,
+      `Invalid approval execution_status: ${row.execution_status}`,
+    );
+  }
+  if (!isApprovalContinuationStatus(row.continuation_status)) {
+    throw new ScheduleStoreError(
+      SCHEDULE_STORE_ERROR_CODES.invalid,
+      `Invalid approval continuation_status: ${row.continuation_status}`,
+    );
+  }
+  const effectiveDecision =
+    row.decision === SCHEDULE_APPROVAL_DECISIONS.pending &&
+    nowMs !== undefined &&
+    nowMs >= row.expires_at
+      ? SCHEDULE_APPROVAL_DECISIONS.expired
+      : row.decision;
+  const executor =
+    row.executor_pid !== null && row.executor_start_token !== null
+      ? { pid: row.executor_pid, startToken: row.executor_start_token }
+      : undefined;
+  return {
+    id: row.id,
+    scheduleId: row.schedule_id,
+    scheduleName: row.schedule_name,
+    invocationId: row.invocation_id,
+    attempt: row.attempt,
+    actionIndex: row.action_index,
+    threadId: row.thread_id ?? undefined,
+    threadsDir: row.threads_dir ?? undefined,
+    cwd: row.cwd,
+    agentName: row.agent_name,
+    toolName: row.tool_name,
+    summary: row.summary,
+    inputJson: row.input_json ?? undefined,
+    inputHash: row.input_hash,
+    reason: row.reason ?? undefined,
+    replayable: row.replayable === 1,
+    nonReplayableReason: row.non_replayable_reason ?? undefined,
+    decision: effectiveDecision,
+    decidedAtMs: row.decided_at ?? undefined,
+    decisionNote: row.decision_note ?? undefined,
+    executionStatus: row.execution_status,
+    executor,
+    executionStartedAtMs: row.execution_started_at ?? undefined,
+    executionFinishedAtMs: row.execution_finished_at ?? undefined,
+    executionExitCode: row.execution_exit_code ?? undefined,
+    executionOutputExcerpt: row.execution_output_excerpt ?? undefined,
+    executionError: row.execution_error ?? undefined,
+    continuationStatus: row.continuation_status,
+    continuationThreadId: row.continuation_thread_id ?? undefined,
+    continuationOutputExcerpt: row.continuation_output_excerpt ?? undefined,
+    continuationError: row.continuation_error ?? undefined,
+    notifiedAtMs: row.notified_at ?? undefined,
+    createdAtMs: row.created_at,
+    expiresAtMs: row.expires_at,
+    updatedAtMs: row.updated_at,
+  };
 }
 
 function toThreadReference(row: ScheduleThreadReferenceRow): ScheduleThreadReference {
@@ -582,7 +728,7 @@ export class ScheduleStore {
       try {
         if (existing) {
           const version = this.db.prepare("PRAGMA user_version").get()?.user_version;
-          if (![5, 6, 7, 8, 9, SCHEMA_VERSION].includes(Number(version))) {
+          if (!READABLE_SCHEMA_VERSIONS.includes(Number(version))) {
             throw new Error(
               `scheduler schema v${String(version)} 不支持只读查询；请停止旧 daemon 后由新版 daemon 初始化迁移`,
             );
@@ -741,7 +887,52 @@ export class ScheduleStore {
           authority_digest TEXT NOT NULL,
           created_at INTEGER NOT NULL,
           UNIQUE (schedule_id, expected_max_rounds)
-        );`);
+        );
+        CREATE TABLE IF NOT EXISTS schedule_approvals (
+          id TEXT PRIMARY KEY,
+          schedule_id TEXT NOT NULL,
+          schedule_name TEXT NOT NULL,
+          invocation_id TEXT NOT NULL,
+          attempt INTEGER NOT NULL CHECK (attempt > 0),
+          action_index INTEGER NOT NULL CHECK (action_index >= 0),
+          thread_id TEXT,
+          threads_dir TEXT,
+          cwd TEXT NOT NULL,
+          agent_name TEXT NOT NULL,
+          tool_name TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          input_json TEXT,
+          input_hash TEXT NOT NULL,
+          reason TEXT,
+          replayable INTEGER NOT NULL CHECK (replayable IN (0, 1)),
+          non_replayable_reason TEXT,
+          decision TEXT NOT NULL CHECK (decision IN ('pending', 'approved', 'rejected', 'expired')),
+          decided_at INTEGER,
+          decision_note TEXT,
+          execution_status TEXT NOT NULL CHECK (execution_status IN ('not_started', 'running', 'succeeded', 'failed', 'uncertain')),
+          executor_pid INTEGER,
+          executor_start_token TEXT,
+          execution_started_at INTEGER,
+          execution_finished_at INTEGER,
+          execution_exit_code INTEGER,
+          execution_output_excerpt TEXT,
+          execution_error TEXT,
+          continuation_status TEXT NOT NULL CHECK (continuation_status IN ('not_started', 'running', 'completed', 'needs_confirmation', 'failed', 'skipped')),
+          continuation_thread_id TEXT,
+          continuation_output_excerpt TEXT,
+          continuation_error TEXT,
+          notified_at INTEGER,
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          UNIQUE (invocation_id, attempt, action_index)
+        );
+        CREATE INDEX IF NOT EXISTS idx_schedule_approvals_pending
+          ON schedule_approvals (decision, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_schedule_approvals_schedule_hash
+          ON schedule_approvals (schedule_id, input_hash, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_schedule_approvals_invocation
+          ON schedule_approvals (invocation_id, attempt, action_index ASC);`);
         if (rebuildSchedules && this.db.prepare("PRAGMA foreign_key_check").all().length !== 0) {
           throw new ScheduleStoreError(
             SCHEDULE_STORE_ERROR_CODES.invalid,
@@ -1298,6 +1489,26 @@ export class ScheduleStore {
             `定时任务 ${id} 仍有未结束的运行（invocation ${occupying.id}，${occupying.status}）；先 cancel --kill 清场，或显式 --abandon 放弃追踪`,
           );
         }
+        if (this.hasApprovalsTable()) {
+          const runningApproval = this.db
+            .prepare(
+              `SELECT id FROM schedule_approvals
+                WHERE schedule_id = ? AND execution_status = ?
+                LIMIT 1`,
+            )
+            .get(id, SCHEDULE_APPROVAL_EXECUTION_STATUSES.running) as
+            | { readonly id: string }
+            | undefined;
+          if (runningApproval !== undefined) {
+            throw new ScheduleStoreError(
+              SCHEDULE_STORE_ERROR_CODES.invalid,
+              `定时任务 ${id} 仍有正在执行的审批操作（${runningApproval.id}），请等待其结束或核实后再删除`,
+            );
+          }
+        }
+      }
+      if (this.hasApprovalsTable()) {
+        this.db.prepare("DELETE FROM schedule_approvals WHERE schedule_id = ?").run(id);
       }
       const result = this.db.prepare("DELETE FROM schedules WHERE id = ?").run(id);
       return result.changes === 1;
@@ -1911,6 +2122,39 @@ export class ScheduleStore {
       if (row.mode === INVOCATION_MODES.scheduled) {
         this.reconcileRoundsInTransaction(row.schedule_id, input.nowMs);
       }
+      if (
+        input.status === INVOCATION_STATUSES.needsConfirmation &&
+        input.pendingApprovalActions !== undefined &&
+        input.pendingApprovalActions.length > 0 &&
+        this.hasApprovalsTable()
+      ) {
+        const scheduleRow = this.db
+          .prepare("SELECT name, cwd FROM schedules WHERE id = ?")
+          .get(row.schedule_id) as { readonly name: string; readonly cwd: string } | undefined;
+        if (scheduleRow !== undefined) {
+          const refRow = this.db
+            .prepare(
+              "SELECT threads_dir FROM schedule_thread_refs WHERE invocation_id = ? AND attempt = ?",
+            )
+            .get(row.id, row.attempt) as { readonly threads_dir: string } | undefined;
+          this.insertApprovalActionsInTransaction({
+            scheduleId: row.schedule_id,
+            scheduleName: scheduleRow.name,
+            invocationId: row.id,
+            attempt: row.attempt,
+            ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+            ...(input.threadsDir !== undefined
+              ? { threadsDir: input.threadsDir }
+              : refRow?.threads_dir !== undefined
+                ? { threadsDir: refRow.threads_dir }
+                : {}),
+            cwd: scheduleRow.cwd,
+            actions: input.pendingApprovalActions,
+            nowMs: input.nowMs,
+            ...(input.approvalTtlMs !== undefined ? { ttlMs: input.approvalTtlMs } : {}),
+          });
+        }
+      }
       return COMPLETE_INVOCATION_OUTCOMES.written;
     });
   }
@@ -1954,6 +2198,12 @@ export class ScheduleStore {
         if (cleared.changes !== 1) {
           return INVOCATION_FAILURE_OUTCOMES.lostClaim;
         }
+        this.expirePendingApprovalsForAttemptInTransaction(
+          input.id,
+          input.expectedAttempt,
+          "所属定时运行已超时重分类为失败",
+          input.nowMs,
+        );
         this.markTerminalFailureInTransaction(row, input.error, input.nowMs);
         return row.mode === INVOCATION_MODES.scheduled &&
           this.getSchedule(row.schedule_id)?.status === SCHEDULE_STATUSES.paused
@@ -1980,6 +2230,12 @@ export class ScheduleStore {
       if (result.changes !== 1) {
         return INVOCATION_FAILURE_OUTCOMES.lostClaim;
       }
+      this.expirePendingApprovalsForAttemptInTransaction(
+        input.id,
+        input.expectedAttempt,
+        "所属定时运行已超时重分类为重试",
+        input.nowMs,
+      );
       this.db
         .prepare("UPDATE schedules SET last_error = ?, updated_at = ? WHERE id = ?")
         .run(input.error, input.nowMs, row.schedule_id);
@@ -2223,6 +2479,37 @@ export class ScheduleStore {
               WHERE rn > ?)`,
         )
         .run(...INVOCATION_TERMINAL_STATUSES, this.invocationRetentionPerSchedule);
+      if (this.hasApprovalsTable()) {
+        this.db
+          .prepare(
+            `UPDATE schedule_approvals
+                SET decision = ?, decision_note = COALESCE(decision_note, '已过期'),
+                    continuation_status = CASE WHEN continuation_status = 'not_started' THEN 'skipped' ELSE continuation_status END,
+                    updated_at = ?
+              WHERE decision = ? AND expires_at <= ?`,
+          )
+          .run(
+            SCHEDULE_APPROVAL_DECISIONS.expired,
+            nowMs,
+            SCHEDULE_APPROVAL_DECISIONS.pending,
+            nowMs,
+          );
+        this.db
+          .prepare(
+            `DELETE FROM schedule_approvals
+              WHERE decision IN (?, ?, ?)
+                AND execution_status NOT IN (?, ?)
+                AND updated_at < ?`,
+          )
+          .run(
+            SCHEDULE_APPROVAL_DECISIONS.approved,
+            SCHEDULE_APPROVAL_DECISIONS.rejected,
+            SCHEDULE_APPROVAL_DECISIONS.expired,
+            SCHEDULE_APPROVAL_EXECUTION_STATUSES.running,
+            SCHEDULE_APPROVAL_EXECUTION_STATUSES.uncertain,
+            nowMs - this.invocationRetentionMs,
+          );
+      }
       return Number(aged.changes) + Number(excess.changes);
     });
   }
@@ -2347,6 +2634,510 @@ export class ScheduleStore {
     return record;
   }
 
+  private hasApprovalsTable(): boolean {
+    return (
+      this.db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schedule_approvals'")
+        .get() !== undefined
+    );
+  }
+
+  private expirePendingApprovalsForAttemptInTransaction(
+    invocationId: string,
+    attempt: number,
+    note: string,
+    nowMs: number,
+  ): void {
+    if (!this.hasApprovalsTable()) return;
+    this.db
+      .prepare(
+        `UPDATE schedule_approvals
+            SET decision = ?, decision_note = ?,
+                continuation_status = CASE WHEN continuation_status = 'not_started' THEN 'skipped' ELSE continuation_status END,
+                updated_at = ?
+          WHERE invocation_id = ? AND attempt = ? AND decision = ?`,
+      )
+      .run(
+        SCHEDULE_APPROVAL_DECISIONS.expired,
+        note,
+        nowMs,
+        invocationId,
+        attempt,
+        SCHEDULE_APPROVAL_DECISIONS.pending,
+      );
+  }
+
+  private insertApprovalActionsInTransaction(
+    input: CreateFollowUpApprovalsInput,
+  ): readonly ScheduleApprovalRecord[] {
+    const ttlMs = input.ttlMs ?? DEFAULT_APPROVAL_TTL_MS;
+    const expiresAtMs = input.nowMs + Math.max(1_000, ttlMs);
+    const maxRow = this.db
+      .prepare(
+        `SELECT MAX(action_index) AS max_index
+           FROM schedule_approvals
+          WHERE invocation_id = ? AND attempt = ?`,
+      )
+      .get(input.invocationId, input.attempt) as { readonly max_index: number | null };
+    let nextIndex = maxRow.max_index === null ? 0 : maxRow.max_index + 1;
+    const insertedIds: string[] = [];
+    const stmt = this.db.prepare(
+      `INSERT INTO schedule_approvals (
+         id, schedule_id, schedule_name, invocation_id, attempt, action_index,
+         thread_id, threads_dir, cwd, agent_name, tool_name, summary,
+         input_json, input_hash, reason, replayable, non_replayable_reason,
+         decision, execution_status, continuation_status,
+         created_at, expires_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const action of input.actions) {
+      const id = generateApprovalId();
+      stmt.run(
+        id,
+        input.scheduleId,
+        input.scheduleName,
+        input.invocationId,
+        input.attempt,
+        nextIndex,
+        input.threadId ?? null,
+        input.threadsDir ?? null,
+        input.cwd,
+        action.agentName,
+        action.toolName,
+        action.summary,
+        action.inputJson ?? null,
+        action.inputHash,
+        action.reason ?? null,
+        action.replayable ? 1 : 0,
+        action.nonReplayableReason ?? null,
+        SCHEDULE_APPROVAL_DECISIONS.pending,
+        SCHEDULE_APPROVAL_EXECUTION_STATUSES.notStarted,
+        SCHEDULE_APPROVAL_CONTINUATION_STATUSES.notStarted,
+        input.nowMs,
+        expiresAtMs,
+        input.nowMs,
+      );
+      insertedIds.push(id);
+      nextIndex += 1;
+    }
+    const records: ScheduleApprovalRecord[] = [];
+    for (const id of insertedIds) {
+      const row = this.db.prepare("SELECT * FROM schedule_approvals WHERE id = ?").get(id) as
+        | ScheduleApprovalRow
+        | undefined;
+      if (row !== undefined) {
+        records.push(toApprovalRecord(row, input.nowMs));
+      }
+    }
+    return records;
+  }
+
+  createFollowUpApprovals(input: CreateFollowUpApprovalsInput): readonly ScheduleApprovalRecord[] {
+    if (input.actions.length === 0) return [];
+    return this.transaction(() => this.insertApprovalActionsInTransaction(input));
+  }
+
+  getApproval(id: string, nowMs: number = Date.now()): ScheduleApprovalRecord | undefined {
+    if (!this.hasApprovalsTable()) return undefined;
+    const row = this.db.prepare("SELECT * FROM schedule_approvals WHERE id = ?").get(id) as
+      | ScheduleApprovalRow
+      | undefined;
+    return row === undefined ? undefined : toApprovalRecord(row, nowMs);
+  }
+
+  listApprovals(options: ListScheduleApprovalsOptions = {}): readonly ScheduleApprovalRecord[] {
+    if (!this.hasApprovalsTable()) return [];
+    const nowMs = options.nowMs ?? Date.now();
+    const limit = Math.max(1, Math.min(options.limit ?? 50, 200));
+    const where: string[] = [];
+    const params: (string | number)[] = [];
+    if (options.scheduleId !== undefined) {
+      where.push("schedule_id = ?");
+      params.push(options.scheduleId);
+    }
+    if (options.invocationId !== undefined) {
+      where.push("invocation_id = ?");
+      params.push(options.invocationId);
+    }
+    if (options.decision !== undefined) {
+      if (options.decision === SCHEDULE_APPROVAL_DECISIONS.pending) {
+        where.push("decision = ? AND expires_at > ?");
+        params.push(SCHEDULE_APPROVAL_DECISIONS.pending, nowMs);
+      } else if (options.decision === SCHEDULE_APPROVAL_DECISIONS.expired) {
+        where.push("(decision = ? OR (decision = ? AND expires_at <= ?))");
+        params.push(
+          SCHEDULE_APPROVAL_DECISIONS.expired,
+          SCHEDULE_APPROVAL_DECISIONS.pending,
+          nowMs,
+        );
+      } else {
+        where.push("decision = ?");
+        params.push(options.decision);
+      }
+    }
+    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM schedule_approvals
+         ${whereSql}
+         ORDER BY
+           CASE WHEN decision = 'pending' AND expires_at > ? THEN 0
+                WHEN execution_status = 'uncertain' THEN 1
+                WHEN execution_status = 'running' THEN 2
+                ELSE 3 END ASC,
+           created_at DESC, action_index ASC
+         LIMIT ?`,
+      )
+      .all(...params, nowMs, limit) as unknown as ScheduleApprovalRow[];
+    return rows.map((row) => toApprovalRecord(row, nowMs));
+  }
+
+  countPendingApprovals(nowMs: number = Date.now()): number {
+    if (!this.hasApprovalsTable()) return 0;
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM schedule_approvals
+          WHERE decision = ? AND expires_at > ?`,
+      )
+      .get(SCHEDULE_APPROVAL_DECISIONS.pending, nowMs) as { readonly count: number };
+    return Number(row.count);
+  }
+
+  listApprovalsByInvocation(
+    invocationId: string,
+    attempt?: number,
+    nowMs: number = Date.now(),
+  ): readonly ScheduleApprovalRecord[] {
+    if (!this.hasApprovalsTable()) return [];
+    const rows =
+      attempt === undefined
+        ? (this.db
+            .prepare(
+              `SELECT * FROM schedule_approvals
+                WHERE invocation_id = ?
+                ORDER BY attempt DESC, action_index ASC`,
+            )
+            .all(invocationId) as unknown as ScheduleApprovalRow[])
+        : (this.db
+            .prepare(
+              `SELECT * FROM schedule_approvals
+                WHERE invocation_id = ? AND attempt = ?
+                ORDER BY action_index ASC`,
+            )
+            .all(invocationId, attempt) as unknown as ScheduleApprovalRow[]);
+    return rows.map((row) => toApprovalRecord(row, nowMs));
+  }
+
+  /**
+   * Fail-closed crash recovery for approvals that were running when their executor exited.
+   * Never retries side-effectful actions automatically; marks dead runs as `uncertain`.
+   */
+  reconcileStaleRunningApprovals(nowMs: number = Date.now()): readonly ScheduleApprovalRecord[] {
+    if (!this.hasApprovalsTable()) return [];
+    const runningRows = this.db
+      .prepare("SELECT * FROM schedule_approvals WHERE execution_status = ?")
+      .all(SCHEDULE_APPROVAL_EXECUTION_STATUSES.running) as unknown as ScheduleApprovalRow[];
+    if (runningRows.length === 0) return [];
+    const uncertainIds: string[] = [];
+    for (const row of runningRows) {
+      if (row.executor_pid === null || row.executor_start_token === null) {
+        uncertainIds.push(row.id);
+        continue;
+      }
+      const liveness = this.executorLiveness({
+        pid: row.executor_pid,
+        startToken: row.executor_start_token,
+      });
+      if (liveness === EXECUTOR_LIVENESS.dead) {
+        uncertainIds.push(row.id);
+      }
+    }
+    if (uncertainIds.length === 0) return [];
+    return this.transaction(() => {
+      const updated: ScheduleApprovalRecord[] = [];
+      const stmt = this.db.prepare(
+        `UPDATE schedule_approvals
+            SET execution_status = ?,
+                execution_finished_at = COALESCE(execution_finished_at, ?),
+                execution_error = COALESCE(execution_error, '执行进程在中途异常退出，结果无法确认，请人工核实该操作是否已生效'),
+                continuation_status = CASE WHEN continuation_status IN ('not_started', 'running') THEN 'skipped' ELSE continuation_status END,
+                updated_at = ?
+          WHERE id = ? AND execution_status = ?`,
+      );
+      for (const id of uncertainIds) {
+        const res = stmt.run(
+          SCHEDULE_APPROVAL_EXECUTION_STATUSES.uncertain,
+          nowMs,
+          nowMs,
+          id,
+          SCHEDULE_APPROVAL_EXECUTION_STATUSES.running,
+        );
+        if (res.changes === 1) {
+          const row = this.db.prepare("SELECT * FROM schedule_approvals WHERE id = ?").get(id) as
+            | ScheduleApprovalRow
+            | undefined;
+          if (row !== undefined) updated.push(toApprovalRecord(row, nowMs));
+        }
+      }
+      return updated;
+    });
+  }
+
+  beginApprovalExecution(input: {
+    readonly id: string;
+    readonly executor: ExecutorIdentity;
+    readonly nowMs?: number;
+  }): BeginApprovalExecutionResult {
+    const nowMs = input.nowMs ?? Date.now();
+    return this.transaction(() => {
+      const row = this.db.prepare("SELECT * FROM schedule_approvals WHERE id = ?").get(input.id) as
+        | ScheduleApprovalRow
+        | undefined;
+      if (row === undefined) {
+        return { outcome: BEGIN_APPROVAL_EXECUTION_OUTCOMES.notFound };
+      }
+      if (row.decision !== SCHEDULE_APPROVAL_DECISIONS.pending) {
+        return {
+          outcome: BEGIN_APPROVAL_EXECUTION_OUTCOMES.alreadyDecided,
+          record: toApprovalRecord(row, nowMs),
+        };
+      }
+      if (nowMs >= row.expires_at) {
+        this.db
+          .prepare(
+            `UPDATE schedule_approvals
+                SET decision = ?, decision_note = COALESCE(decision_note, '已过期'),
+                    continuation_status = 'skipped', updated_at = ?
+              WHERE id = ? AND decision = ?`,
+          )
+          .run(
+            SCHEDULE_APPROVAL_DECISIONS.expired,
+            nowMs,
+            input.id,
+            SCHEDULE_APPROVAL_DECISIONS.pending,
+          );
+        const expired = this.db
+          .prepare("SELECT * FROM schedule_approvals WHERE id = ?")
+          .get(input.id) as unknown as ScheduleApprovalRow;
+        return {
+          outcome: BEGIN_APPROVAL_EXECUTION_OUTCOMES.expired,
+          record: toApprovalRecord(expired, nowMs),
+        };
+      }
+      if (row.replayable !== 1 || row.input_json === null) {
+        return {
+          outcome: BEGIN_APPROVAL_EXECUTION_OUTCOMES.notReplayable,
+          record: toApprovalRecord(row, nowMs),
+        };
+      }
+      const updated = this.db
+        .prepare(
+          `UPDATE schedule_approvals
+              SET decision = ?, decided_at = ?,
+                  execution_status = ?, executor_pid = ?, executor_start_token = ?,
+                  execution_started_at = ?, updated_at = ?
+            WHERE id = ? AND decision = ? AND execution_status = ?`,
+        )
+        .run(
+          SCHEDULE_APPROVAL_DECISIONS.approved,
+          nowMs,
+          SCHEDULE_APPROVAL_EXECUTION_STATUSES.running,
+          input.executor.pid,
+          input.executor.startToken,
+          nowMs,
+          nowMs,
+          input.id,
+          SCHEDULE_APPROVAL_DECISIONS.pending,
+          SCHEDULE_APPROVAL_EXECUTION_STATUSES.notStarted,
+        );
+      const current = this.db
+        .prepare("SELECT * FROM schedule_approvals WHERE id = ?")
+        .get(input.id) as unknown as ScheduleApprovalRow;
+      if (updated.changes !== 1) {
+        return {
+          outcome: BEGIN_APPROVAL_EXECUTION_OUTCOMES.alreadyDecided,
+          record: toApprovalRecord(current, nowMs),
+        };
+      }
+      return {
+        outcome: BEGIN_APPROVAL_EXECUTION_OUTCOMES.started,
+        record: toApprovalRecord(current, nowMs),
+      };
+    });
+  }
+
+  finishApprovalExecution(input: FinishApprovalExecutionInput): ScheduleApprovalRecord | undefined {
+    return this.transaction(() => {
+      const nextContinuation =
+        input.continuationStatus ??
+        (input.status === SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded
+          ? SCHEDULE_APPROVAL_CONTINUATION_STATUSES.notStarted
+          : SCHEDULE_APPROVAL_CONTINUATION_STATUSES.skipped);
+      const result = this.db
+        .prepare(
+          `UPDATE schedule_approvals
+              SET execution_status = ?,
+                  execution_finished_at = ?,
+                  execution_exit_code = ?,
+                  execution_output_excerpt = ?,
+                  execution_error = ?,
+                  continuation_status = ?,
+                  updated_at = ?
+            WHERE id = ? AND execution_status = ?`,
+        )
+        .run(
+          input.status,
+          input.nowMs,
+          input.exitCode ?? null,
+          input.outputExcerpt ?? null,
+          input.error ?? null,
+          nextContinuation,
+          input.nowMs,
+          input.id,
+          SCHEDULE_APPROVAL_EXECUTION_STATUSES.running,
+        );
+      if (result.changes !== 1) return undefined;
+      const row = this.db.prepare("SELECT * FROM schedule_approvals WHERE id = ?").get(input.id) as
+        | ScheduleApprovalRow
+        | undefined;
+      return row === undefined ? undefined : toApprovalRecord(row, input.nowMs);
+    });
+  }
+
+  finishApprovalContinuation(
+    input: FinishApprovalContinuationInput,
+  ): ScheduleApprovalRecord | undefined {
+    return this.transaction(() => {
+      const result = this.db
+        .prepare(
+          `UPDATE schedule_approvals
+              SET continuation_status = ?,
+                  continuation_thread_id = COALESCE(?, continuation_thread_id),
+                  continuation_output_excerpt = ?,
+                  continuation_error = ?,
+                  updated_at = ?
+            WHERE id = ?`,
+        )
+        .run(
+          input.status,
+          input.threadId ?? null,
+          input.outputExcerpt ?? null,
+          input.error ?? null,
+          input.nowMs,
+          input.id,
+        );
+      if (result.changes !== 1) return undefined;
+      const row = this.db.prepare("SELECT * FROM schedule_approvals WHERE id = ?").get(input.id) as
+        | ScheduleApprovalRow
+        | undefined;
+      return row === undefined ? undefined : toApprovalRecord(row, input.nowMs);
+    });
+  }
+
+  rejectApproval(input: {
+    readonly id: string;
+    readonly note?: string;
+    readonly nowMs?: number;
+  }): RejectApprovalResult {
+    const nowMs = input.nowMs ?? Date.now();
+    return this.transaction(() => {
+      const row = this.db.prepare("SELECT * FROM schedule_approvals WHERE id = ?").get(input.id) as
+        | ScheduleApprovalRow
+        | undefined;
+      if (row === undefined) {
+        return { outcome: REJECT_APPROVAL_OUTCOMES.notFound };
+      }
+      if (row.decision !== SCHEDULE_APPROVAL_DECISIONS.pending) {
+        return {
+          outcome: REJECT_APPROVAL_OUTCOMES.alreadyDecided,
+          record: toApprovalRecord(row, nowMs),
+        };
+      }
+      if (nowMs >= row.expires_at) {
+        this.db
+          .prepare(
+            `UPDATE schedule_approvals
+                SET decision = ?, decision_note = COALESCE(decision_note, '已过期'),
+                    continuation_status = 'skipped', updated_at = ?
+              WHERE id = ? AND decision = ?`,
+          )
+          .run(
+            SCHEDULE_APPROVAL_DECISIONS.expired,
+            nowMs,
+            input.id,
+            SCHEDULE_APPROVAL_DECISIONS.pending,
+          );
+        const expired = this.db
+          .prepare("SELECT * FROM schedule_approvals WHERE id = ?")
+          .get(input.id) as unknown as ScheduleApprovalRow;
+        return {
+          outcome: REJECT_APPROVAL_OUTCOMES.expired,
+          record: toApprovalRecord(expired, nowMs),
+        };
+      }
+      const updated = this.db
+        .prepare(
+          `UPDATE schedule_approvals
+              SET decision = ?, decided_at = ?, decision_note = ?,
+                  continuation_status = ?, updated_at = ?
+            WHERE id = ? AND decision = ?`,
+        )
+        .run(
+          SCHEDULE_APPROVAL_DECISIONS.rejected,
+          nowMs,
+          input.note ?? null,
+          SCHEDULE_APPROVAL_CONTINUATION_STATUSES.skipped,
+          nowMs,
+          input.id,
+          SCHEDULE_APPROVAL_DECISIONS.pending,
+        );
+      const current = this.db
+        .prepare("SELECT * FROM schedule_approvals WHERE id = ?")
+        .get(input.id) as unknown as ScheduleApprovalRow;
+      if (updated.changes !== 1) {
+        return {
+          outcome: REJECT_APPROVAL_OUTCOMES.alreadyDecided,
+          record: toApprovalRecord(current, nowMs),
+        };
+      }
+      return {
+        outcome: REJECT_APPROVAL_OUTCOMES.rejected,
+        record: toApprovalRecord(current, nowMs),
+      };
+    });
+  }
+
+  hasRecentApprovalNotification(scheduleId: string, inputHash: string, sinceMs: number): boolean {
+    if (!this.hasApprovalsTable()) return false;
+    const row = this.db
+      .prepare(
+        `SELECT 1 FROM schedule_approvals
+          WHERE schedule_id = ?
+            AND input_hash = ?
+            AND decision = ?
+            AND notified_at IS NOT NULL
+            AND notified_at >= ?
+          LIMIT 1`,
+      )
+      .get(scheduleId, inputHash, SCHEDULE_APPROVAL_DECISIONS.pending, sinceMs);
+    return row !== undefined;
+  }
+
+  markApprovalsNotified(ids: readonly string[], nowMs: number = Date.now()): number {
+    if (ids.length === 0 || !this.hasApprovalsTable()) return 0;
+    return this.transaction(() => {
+      let updated = 0;
+      const stmt = this.db.prepare(
+        "UPDATE schedule_approvals SET notified_at = ?, updated_at = ? WHERE id = ?",
+      );
+      for (const id of ids) {
+        const res = stmt.run(nowMs, nowMs, id);
+        updated += Number(res.changes);
+      }
+      return updated;
+    });
+  }
+
   close(): void {
     this.db.close();
   }
@@ -2390,7 +3181,7 @@ export function readScheduleLedger(dir: string): ScheduleLedgerReadResult {
     const versionRow = db.prepare("PRAGMA user_version").get() as {
       readonly user_version: number;
     };
-    if (![5, 6, 7, 8, 9, SCHEMA_VERSION].includes(versionRow.user_version)) {
+    if (!READABLE_SCHEMA_VERSIONS.includes(versionRow.user_version)) {
       return {
         status: SCHEDULE_LEDGER_READ_STATUSES.migrationRequired,
         schemaVersion: versionRow.user_version,
@@ -2453,7 +3244,7 @@ function readSchedulerSnapshot<T>(
     snapshotOpen = true;
     const version = db.prepare("PRAGMA user_version").get() as { readonly user_version: number };
     // v5 has all invocation columns used by the reader; its reference table is simply absent.
-    if (![5, 6, 7, 8, 9, SCHEMA_VERSION].includes(version.user_version)) {
+    if (!READABLE_SCHEMA_VERSIONS.includes(version.user_version)) {
       return {
         status: SCHEDULE_LEDGER_READ_STATUSES.migrationRequired,
         schemaVersion: version.user_version,

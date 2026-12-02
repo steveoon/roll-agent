@@ -11,15 +11,22 @@ function context(toolName: string, extra: Partial<ToolPolicyContext> = {}): Tool
   return { agentName: "browser-use-agent", toolName, input: {}, ...extra };
 }
 
-test("UnattendedToolPolicy 把 confirm 转成 deny 并记录", () => {
+test("UnattendedToolPolicy 把 confirm 转成 deny 并记录完整输入", () => {
   const policy = new UnattendedToolPolicy(new ConfigurableToolPolicy({ defaultMode: "auto" }));
+  const input = { ref: "e1", target: "delete" };
   const decision = policy.check(
-    context("browser_click", { annotations: { destructiveHint: true } }),
+    context("browser_click", { input, annotations: { destructiveHint: true } }),
   );
+  input.target = "mutated";
   assert.equal(decision.action, "deny");
   assert.equal(decision.reason, UNATTENDED_CONFIRMATION_DENIED_REASON);
   assert.deepEqual(policy.deniedConfirmations, [
-    { agentName: "browser-use-agent", toolName: "browser_click", reason: "破坏性操作" },
+    {
+      agentName: "browser-use-agent",
+      toolName: "browser_click",
+      input: { ref: "e1", target: "delete" },
+      reason: "破坏性操作",
+    },
   ]);
 });
 

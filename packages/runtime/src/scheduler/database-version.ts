@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-export const SCHEDULER_SCHEMA_VERSION = 10;
+export const SCHEDULER_SCHEMA_VERSION = 11;
 const WRITER_MARKER = `roll_scheduler_writer_v${String(SCHEDULER_SCHEMA_VERSION)}`;
 
 /** Connection-local compatibility marker, not an authorization or security boundary. */
@@ -12,7 +12,13 @@ export function registerSchedulerWriter(db: DatabaseSync): void {
 
 /** user_version cannot fence a pre-upgrade connection; persisted triggers can. */
 export function installSchedulerWriterGuards(db: DatabaseSync): void {
-  for (const table of ["schedules", "invocations", "schedule_thread_refs", "schedule_extensions"]) {
+  for (const table of [
+    "schedules",
+    "invocations",
+    "schedule_thread_refs",
+    "schedule_extensions",
+    "schedule_approvals",
+  ]) {
     for (const operation of ["INSERT", "UPDATE", "DELETE"]) {
       const name = `scheduler_writer_${table}_${operation.toLowerCase()}`;
       const sql =

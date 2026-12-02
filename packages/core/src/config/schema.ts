@@ -118,11 +118,29 @@ export const runtimeConfigSchema = z.object({
   shell: runtimeShellConfigSchema.prefault({}),
 });
 
+export const SCHEDULER_NOTIFICATION_WEBHOOK_FORMATS = ["json", "feishu"] as const;
+
+export const schedulerNotificationWebhookFormatSchema = z.enum(
+  SCHEDULER_NOTIFICATION_WEBHOOK_FORMATS,
+);
+
+export const schedulerNotificationsConfigSchema = z.object({
+  /** 本机系统原生桌面通知（macOS / Windows / Linux），默认开启。 */
+  desktop: z.boolean().default(true),
+  /** 同一任务命中相同待审批动作时的通知冷却时间（毫秒），默认 30 分钟。 */
+  cooldownMs: z.number().int().min(0).max(86_400_000).default(1_800_000),
+  /** 可选外部 Webhook 推送地址（支持 ${ENV_VAR}，仅发送脱敏摘要，不外发完整命令参数）。 */
+  webhookUrl: z.string().trim().url().optional(),
+  /** 外部 Webhook 消息格式：json（标准结构化负载）或 feishu（飞书机器人纯文本）。 */
+  webhookFormat: schedulerNotificationWebhookFormatSchema.default("json"),
+});
+
 export const schedulerConfigSchema = z.object({
   dataDir: z.string().default("~/.roll-agent/scheduler"),
   maxSchedules: z.number().int().min(1).max(500).default(50),
   maxConcurrentRuns: z.number().int().min(1).max(8).default(2),
   env: z.record(z.string(), z.string()).default({}),
+  notifications: schedulerNotificationsConfigSchema.prefault({}),
 });
 
 export const skillsConfigSchema = z.object({

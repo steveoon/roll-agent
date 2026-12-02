@@ -117,18 +117,19 @@ export function auditResolvedPath(
   workdir: string,
   rootWorkdir: string = workdir,
 ): PathAuditVerdict {
-  if (isEscapingPathArg(arg)) {
+  const syntacticEscape = isEscapingPathArg(arg);
+  if (arg.startsWith("~") || arg.startsWith("\\\\")) {
     return "outside-workspace";
   }
   if (workdir.length === 0 || rootWorkdir.length === 0) {
-    return "unverified";
+    return syntacticEscape ? "outside-workspace" : "unverified";
   }
 
   let canonicalRoot: string;
   try {
     canonicalRoot = realpathSync(rootWorkdir);
   } catch {
-    return "unverified";
+    return syntacticEscape ? "outside-workspace" : "unverified";
   }
 
   const target = resolve(workdir, arg);
@@ -143,7 +144,10 @@ export function auditResolvedPath(
   if (exists) {
     try {
       const canonicalCandidate = realpathSync(target);
-      return isWithinRoot(canonicalRoot, canonicalCandidate) ? "safe" : "outside-workspace";
+      if (!isWithinRoot(canonicalRoot, canonicalCandidate)) {
+        return "outside-workspace";
+      }
+      return syntacticEscape ? "unverified" : "safe";
     } catch {
       // A broken link is an unresolved filesystem indirection and cannot prove containment.
       return "outside-workspace";
@@ -170,7 +174,7 @@ export function auditResolvedPath(
       }
       const parent = dirname(ancestor);
       if (parent === ancestor) {
-        return "unverified";
+        return syntacticEscape ? "outside-workspace" : "unverified";
       }
       suffix.push(basename(ancestor));
       ancestor = parent;

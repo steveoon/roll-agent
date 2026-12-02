@@ -3727,6 +3727,42 @@ kbd,
   overflow-wrap: anywhere;
 }
 
+.schedule-approval-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+}
+
+.schedule-approval-summary {
+  display: block;
+  padding: 6px 10px;
+  color: var(--fg);
+  background: var(--bg-darker);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--mono);
+  font-size: var(--font-xs);
+  overflow-wrap: anywhere;
+}
+
+.schedule-approval-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-xs);
+}
+
+.schedule-approve-button {
+  min-height: 30px;
+  padding: 4px 12px;
+  font-size: var(--font-xs);
+  white-space: nowrap;
+}
+
+.nav-approval-badge {
+  margin-left: auto;
+}
+
 @media (max-width: 720px) {
   .schedule-service-actions button {
     flex: 1 1 46%;

@@ -1,4 +1,4 @@
-import type { InvocationRecord, ScheduleRecord } from "@roll-agent/runtime";
+import type { InvocationRecord, ScheduleApprovalRecord, ScheduleRecord } from "@roll-agent/runtime";
 import { describeTrigger, formatDuration } from "@roll-agent/runtime";
 import type { RollConfig } from "../../config/schema.ts";
 import { log } from "../utils/output.ts";
@@ -18,7 +18,16 @@ import { backfillScheduleThreadReferences } from "../../scheduler-host/schedule-
 export type ScheduleStoreInstance = InstanceType<RuntimeModule["ScheduleStore"]>;
 export type ScheduleReaderInstance = Pick<
   ScheduleStoreInstance,
-  "listSchedules" | "getSchedule" | "listInvocations" | "findLiveRun" | "nextWakeAtMs" | "close"
+  | "listSchedules"
+  | "getSchedule"
+  | "listInvocations"
+  | "listApprovals"
+  | "getApproval"
+  | "countPendingApprovals"
+  | "listApprovalsByInvocation"
+  | "findLiveRun"
+  | "nextWakeAtMs"
+  | "close"
 >;
 
 export function openScheduleReader(
@@ -138,8 +147,123 @@ export function serializeInvocation(record: InvocationRecord) {
   };
 }
 
+export function serializeApproval(record: ScheduleApprovalRecord) {
+  return {
+    id: record.id,
+    scheduleId: record.scheduleId,
+    scheduleName: record.scheduleName,
+    invocationId: record.invocationId,
+    attempt: record.attempt,
+    actionIndex: record.actionIndex,
+    threadId: record.threadId,
+    cwd: record.cwd,
+    agentName: record.agentName,
+    toolName: record.toolName,
+    tool: `${record.agentName}.${record.toolName}`,
+    summary: record.summary,
+    inputJson: record.inputJson,
+    inputHash: record.inputHash,
+    reason: record.reason,
+    replayable: record.replayable,
+    nonReplayableReason: record.nonReplayableReason,
+    decision: record.decision,
+    decidedAt: isoOrUndefined(record.decidedAtMs),
+    decisionNote: record.decisionNote,
+    executionStatus: record.executionStatus,
+    executionStartedAt: isoOrUndefined(record.executionStartedAtMs),
+    executionFinishedAt: isoOrUndefined(record.executionFinishedAtMs),
+    executionExitCode: record.executionExitCode,
+    executionOutputExcerpt: record.executionOutputExcerpt,
+    executionError: record.executionError,
+    continuationStatus: record.continuationStatus,
+    continuationThreadId: record.continuationThreadId,
+    continuationOutputExcerpt: record.continuationOutputExcerpt,
+    continuationError: record.continuationError,
+    notifiedAt: isoOrUndefined(record.notifiedAtMs),
+    createdAt: new Date(record.createdAtMs).toISOString(),
+    expiresAt: new Date(record.expiresAtMs).toISOString(),
+    updatedAt: new Date(record.updatedAtMs).toISOString(),
+  };
+}
+
 export type SerializedSchedule = ReturnType<typeof serializeSchedule>;
 export type SerializedInvocation = ReturnType<typeof serializeInvocation>;
+export type SerializedApproval = ReturnType<typeof serializeApproval>;
+
+const APPROVAL_DECISION_LABELS = {
+  pending: "待确认",
+  approved: "已批准",
+  rejected: "已拒绝",
+  expired: "已过期",
+} as const;
+
+const APPROVAL_EXECUTION_LABELS = {
+  not_started: "未执行",
+  running: "执行中",
+  succeeded: "已执行成功",
+  failed: "执行失败",
+  uncertain: "结果待核实",
+} as const;
+
+const APPROVAL_CONTINUATION_LABELS = {
+  not_started: "未续跑",
+  running: "续跑中",
+  completed: "续跑完成",
+  needs_confirmation: "续跑产生新待确认项",
+  failed: "续跑失败",
+  skipped: "已跳过续跑",
+} as const;
+
+export function formatApprovalStatusLabel(
+  row: Pick<SerializedApproval, "decision" | "executionStatus" | "continuationStatus">,
+): string {
+  if (row.decision !== "approved") {
+    return APPROVAL_DECISION_LABELS[row.decision];
+  }
+  const execLabel = APPROVAL_EXECUTION_LABELS[row.executionStatus];
+  if (row.executionStatus !== "succeeded") {
+    return `${APPROVAL_DECISION_LABELS.approved} · ${execLabel}`;
+  }
+  return `${APPROVAL_DECISION_LABELS.approved} · ${execLabel} · ${APPROVAL_CONTINUATION_LABELS[row.continuationStatus]}`;
+}
+
+export function formatApprovalBlock(row: SerializedApproval): string {
+  const lines = [
+    `${row.id}  [${formatApprovalStatusLabel(row)}]  ${row.scheduleName}`,
+    `  操作：${row.summary}${row.reason ? `（原因：${row.reason}）` : ""}`,
+    `  目录：${row.cwd}  ·  运行：${row.invocationId}（第 ${String(row.attempt)} 次尝试）`,
+  ];
+  if (!row.replayable) {
+    lines.push(`  说明：${row.nonReplayableReason ?? "不可直接重放，请手动处理或忽略"}`);
+  }
+  if (row.executionStatus === "uncertain") {
+    lines.push(
+      `  ⚠ ${row.executionError ?? "结果待核实：原执行进程在中途退出，请人工确认操作是否已生效"}`,
+    );
+  } else if (row.executionStatus === "succeeded") {
+    const exit =
+      row.executionExitCode === undefined ? "" : `（退出码 ${String(row.executionExitCode)}）`;
+    lines.push(`  执行结果：成功${exit}`);
+    if (row.executionOutputExcerpt) {
+      lines.push(`  执行输出：${row.executionOutputExcerpt.replace(/\s+/gu, " ").slice(0, 200)}`);
+    }
+  } else if (row.executionStatus === "failed" && row.executionError) {
+    lines.push(`  执行失败：${row.executionError}`);
+  }
+  if (row.continuationStatus === "completed" && row.continuationOutputExcerpt) {
+    lines.push(`  续跑摘要：${row.continuationOutputExcerpt.replace(/\s+/gu, " ").slice(0, 200)}`);
+  } else if (row.continuationStatus === "failed" && row.continuationError) {
+    lines.push(`  续跑失败：${row.continuationError}`);
+  }
+  if (row.decision === "pending") {
+    lines.push(
+      row.replayable
+        ? `  处理：roll schedule approve ${row.id}  或  roll schedule reject ${row.id}`
+        : `  处理：roll schedule reject ${row.id}`,
+    );
+  }
+  return lines.join("\n");
+}
 
 export function describeUnsettledTree(
   row: Pick<SerializedInvocation, "treeUnsettled" | "treeSurvivorPids">,
@@ -154,7 +278,11 @@ export function describeUnsettledTree(
 
 export function formatInvocationLine(row: SerializedInvocation): string {
   const tree = describeUnsettledTree(row);
-  return `${row.status.padEnd(19)} ${row.scheduledFor}  attempt=${String(row.attempt)}  thread=${row.threadId ?? "-"}${tree === undefined ? "" : `  ${tree}`}${row.error ? `  ${row.error}` : ""}`;
+  const pending =
+    row.status === "needs_confirmation" && row.pendingActions.length > 0
+      ? `  pending=${row.pendingActions.join(",")}`
+      : "";
+  return `${row.status.padEnd(19)} ${row.scheduledFor}  attempt=${String(row.attempt)}  thread=${row.threadId ?? "-"}${tree === undefined ? "" : `  ${tree}`}${pending}${row.error ? `  ${row.error}` : ""}`;
 }
 
 export type ScheduleLiveRunHint =

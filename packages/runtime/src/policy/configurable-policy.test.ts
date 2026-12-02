@@ -113,6 +113,6 @@ test("ConfigurableToolPolicy auto 默认对 escapesWorkspaceHint 要求确认，
     "deny",
   );
   assert.deepEqual(unattended.deniedConfirmations, [
-    { agentName: "roll", toolName: "bash", reason: "访问工作目录以外的路径" },
+    { agentName: "roll", toolName: "bash", input: {}, reason: "访问工作目录以外的路径" },
   ]);
 });

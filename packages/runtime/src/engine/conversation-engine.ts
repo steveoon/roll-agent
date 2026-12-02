@@ -75,6 +75,8 @@ export interface ConversationEngineOptions {
   readonly disposeHostOnSessionClose?: boolean;
   /** Host-resolved workspace identity; Runtime never discovers product paths. */
   readonly workspace?: string;
+  /** Optional explicit working directory for tools, shell, and instructions (defaults to process.cwd()). */
+  readonly workdir?: string;
   readonly settings: RuntimeSettings;
   readonly provider: string;
   readonly modelName: string;
@@ -115,11 +117,12 @@ export function buildSessionExecSettings(input: {
   readonly settings: RuntimeSettings;
   readonly profile: ShellProfile;
   readonly env: NodeJS.ProcessEnv;
+  readonly workdir?: string;
   readonly onCommandSpawn?: (child: ChildProcess) => void;
 }): AgentSessionBashSession {
   const shell = input.settings.shell;
   return {
-    workdir: process.cwd(),
+    workdir: input.workdir ?? process.cwd(),
     profile: input.profile,
     maxSessions: shell.session.maxSessions,
     defaultYieldMs: shell.session.defaultYieldMs,
@@ -134,11 +137,12 @@ export function buildSessionBashSettings(input: {
   readonly settings: RuntimeSettings;
   readonly profile: ShellProfile;
   readonly env: NodeJS.ProcessEnv;
+  readonly workdir?: string;
   readonly onCommandSpawn?: (child: ChildProcess) => void;
 }): SessionBashSettings {
   const shell = input.settings.shell;
   return {
-    workdir: process.cwd(),
+    workdir: input.workdir ?? process.cwd(),
     defaultTimeoutMs: shell.defaultTimeoutMs,
     maxTimeoutMs: shell.maxTimeoutMs,
     turnTimeoutMs: input.settings.turnTimeoutMs,
@@ -191,7 +195,7 @@ function resolveWorkspaceInstructionsSource(
   if (options.workspaceInstructions !== undefined) {
     return options.workspaceInstructions;
   }
-  const cwd = process.cwd();
+  const cwd = options.workdir ?? process.cwd();
   return createWorkspaceInstructionsSource({
     cwd,
     setting: parseWorkspaceInstructionsSetting(options.settings.instructions, cwd),
@@ -207,6 +211,7 @@ export class ConversationEngine {
     "onBeforeModelUse" | "onSessionCloseRequested" | "onSessionClosed" | "disposeHostOnSessionClose"
   >;
   private readonly workspace: string | undefined;
+  private readonly workdir: string | undefined;
   private readonly settings: RuntimeSettings;
   private readonly agentHost: AgentHost | undefined;
   private readonly store: ThreadStore | undefined;
@@ -267,6 +272,7 @@ export class ConversationEngine {
       ...(options.disposeHostOnSessionClose ? { disposeHostOnSessionClose: true } : {}),
     };
     this.workspace = options.workspace;
+    this.workdir = options.workdir;
     if (!options.model) throw new Error("ConversationEngine requires a model supplied by its host");
     if (options.agentHost !== undefined && options.sources !== undefined) {
       throw new Error("ConversationEngine accepts either sources or agentHost, not both");
@@ -441,6 +447,7 @@ export class ConversationEngine {
       settings: this.settings,
       profile,
       env: this.shellEnv,
+      ...(this.workdir !== undefined ? { workdir: this.workdir } : {}),
       ...(this.onShellCommandSpawn ? { onCommandSpawn: this.onShellCommandSpawn } : {}),
     });
   }
@@ -460,6 +467,7 @@ export class ConversationEngine {
       settings: this.settings,
       profile,
       env: this.shellEnv,
+      ...(this.workdir !== undefined ? { workdir: this.workdir } : {}),
       ...(this.onShellCommandSpawn ? { onCommandSpawn: this.onShellCommandSpawn } : {}),
     });
   }
@@ -492,7 +500,7 @@ export class ConversationEngine {
     const shellProfile = this.resolveRuntimeShellProfile();
     const bash = shellProfile ? this.resolveShellSettings(shellProfile) : undefined;
     const fileTools = this.fileToolsEnabled
-      ? { workdir: bash?.workdir ?? process.cwd() }
+      ? { workdir: bash?.workdir ?? this.workdir ?? process.cwd() }
       : undefined;
     const bashSession = shellProfile ? this.resolveSessionExecSettings(shellProfile) : undefined;
     const bashClassifier: CommandClassifier | undefined = shellProfile
@@ -784,7 +792,7 @@ export class ConversationEngine {
     return {
       profile: shellProfile?.toolName ?? "no-shell",
       hostMode: this.hostMode,
-      cwd: process.cwd(),
+      cwd: this.workdir ?? process.cwd(),
       platform: process.platform,
       ...(shellProfile
         ? {

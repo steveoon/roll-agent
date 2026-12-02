@@ -3,6 +3,7 @@ import { loadConfig } from "../../config/loader.ts";
 import { auditScheduledServicePlaceholders } from "../../config/placeholder-audit.ts";
 import { computeAuthorityDigest } from "../../scheduler-host/authority.ts";
 import { inspectDaemon } from "../../scheduler-host/daemon-record.ts";
+import { executeScheduledApproval } from "../../scheduler-host/execute-approval.ts";
 import { createSchedulerPaths } from "../../scheduler-host/paths.ts";
 import {
   SCHEDULER_SERVICE_RESTART_ACTIONS,
@@ -108,5 +109,20 @@ export async function createDefaultScheduleController(): Promise<RollUiScheduleC
     },
     authorityDigestFor: (_cwd, schedule) =>
       computeAuthorityDigest(loadScheduleConfig(schedule).config),
+    approve: async ({ id, skipContinuation }) => {
+      const { config } = loadConfig();
+      const runtime = await loadRuntime();
+      const store = openScheduleStore(config, runtime);
+      try {
+        return await executeScheduledApproval({
+          store,
+          runtime,
+          approvalId: id,
+          ...(skipContinuation !== undefined ? { skipContinuation } : {}),
+        });
+      } finally {
+        store.close();
+      }
+    },
   });
 }

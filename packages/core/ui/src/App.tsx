@@ -94,6 +94,7 @@ export function App() {
   const [view, setView] = useState<WorkspaceView>("config");
   const [companionAvailable, setCompanionAvailable] = useState(false);
   const [scheduleAvailable, setScheduleAvailable] = useState(false);
+  const [pendingScheduleApprovals, setPendingScheduleApprovals] = useState(0);
   const draftGenerationRef = useRef(0);
   const activeActionRef = useRef<BusyAction | null>(null);
 
@@ -195,15 +196,22 @@ export function App() {
               (error: unknown) => !isCompanionUnavailableError(error),
             ),
             api.getScheduleStatus().then(
-              () => true,
-              (error: unknown) => !isScheduleUnavailableError(error),
+              (scheduleStatus) => ({
+                available: true,
+                pendingApprovals: scheduleStatus.pendingApprovals ?? 0,
+              }),
+              (error: unknown) => ({
+                available: !isScheduleUnavailableError(error),
+                pendingApprovals: 0,
+              }),
             ),
           ]);
         if (!activeRequest) {
           return;
         }
         setCompanionAvailable(companionSupported);
-        setScheduleAvailable(scheduleSupported);
+        setScheduleAvailable(scheduleSupported.available);
+        setPendingScheduleApprovals(scheduleSupported.pendingApprovals);
         setPersistedDraft(cloneObject(loadedSnapshot.persisted));
         setYamlDraft(loadedSnapshot.yaml);
         if (loadedSnapshot.repairMode === true) {
@@ -637,6 +645,7 @@ export function App() {
         companionActive={companionView}
         scheduleAvailable={scheduleAvailable}
         scheduleActive={scheduleView}
+        pendingScheduleApprovals={pendingScheduleApprovals}
         onQueryChange={setQuery}
         onNavigate={navigateTo}
         onOpenCompanion={() => setView("companion")}
@@ -652,7 +661,12 @@ export function App() {
               onUnavailable={handleCompanionUnavailable}
             />
           ) : scheduleView ? (
-            <SchedulePanel api={api} onToast={setToast} onUnavailable={handleScheduleUnavailable} />
+            <SchedulePanel
+              api={api}
+              onToast={setToast}
+              onUnavailable={handleScheduleUnavailable}
+              onPendingApprovalsChange={setPendingScheduleApprovals}
+            />
           ) : (
             <>
               {currentSnapshot.repairMode === true && (

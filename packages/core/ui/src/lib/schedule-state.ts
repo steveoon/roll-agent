@@ -8,6 +8,8 @@ export const SCHEDULE_ACTION_PATHS = {
   resume: "/api/schedule/resume",
   extend: "/api/schedule/extend",
   cancel: "/api/schedule/cancel",
+  approve: "/api/schedule/approvals/approve",
+  reject: "/api/schedule/approvals/reject",
 } as const;
 
 export type ScheduleAction = keyof typeof SCHEDULE_ACTION_PATHS;
@@ -37,6 +39,8 @@ const SCHEDULE_ACTION_PRESENTATIONS: Readonly<Record<ScheduleAction, ScheduleAct
     resume: { label: "恢复", progress: "正在恢复任务并按当前配置重新授权…" },
     extend: { label: "追加轮数", progress: "正在追加轮数并按当前配置重新授权…" },
     cancel: { label: "取消", progress: "正在取消这次运行…" },
+    approve: { label: "放行并续跑", progress: "正在原任务目录精确执行已批准操作并续跑收尾…" },
+    reject: { label: "拒绝", progress: "正在拒绝该待确认操作…" },
   };
 
 export function describeScheduleAction(action: ScheduleAction): ScheduleActionPresentation {
@@ -56,6 +60,59 @@ export function describeScheduleActionResult(
   result: Readonly<Record<string, unknown>> | undefined,
 ): ScheduleActionResultPresentation {
   const label = describeScheduleAction(action).label;
+  if (action === "approve") {
+    const outcome = typeof result?.outcome === "string" ? result.outcome : undefined;
+    const error = typeof result?.error === "string" ? result.error : undefined;
+    if (outcome === "completed") {
+      return { tone: "success", message: "已批准操作已成功执行并完成续跑收尾。" };
+    }
+    if (outcome === "needs_confirmation") {
+      return {
+        tone: "warning",
+        message: "已批准操作已成功执行，续跑过程中又遇到新的待确认操作，请继续处理。",
+      };
+    }
+    if (outcome === "continuation-failed") {
+      return {
+        tone: "warning",
+        message: `已批准操作已成功执行，但模型续跑失败：${error ?? "请查看详情"}。`,
+      };
+    }
+    if (outcome === "policy-denied") {
+      return {
+        tone: "warning",
+        message: error ?? "当前配置策略显式拒绝执行该操作（deny）。",
+      };
+    }
+    if (outcome === "uncertain") {
+      return {
+        tone: "warning",
+        message: "执行中断，结果待核实：请人工核查该操作是否已生效。",
+      };
+    }
+    if (outcome === "already-decided") {
+      return { tone: "warning", message: "该待确认项已被处理，未重复执行。" };
+    }
+    if (outcome === "expired") {
+      return { tone: "warning", message: "该待确认项已过期，未执行。" };
+    }
+    if (outcome === "not-replayable") {
+      return { tone: "warning", message: error ?? "该操作不支持离线一键重放。" };
+    }
+    if (outcome === "execution-failed") {
+      return {
+        tone: "warning",
+        message: `操作执行失败：${error ?? "请查看输出详情"}。`,
+      };
+    }
+  }
+  if (action === "reject") {
+    const outcome = typeof result?.outcome === "string" ? result.outcome : undefined;
+    if (outcome === "rejected") {
+      return { tone: "success", message: "已拒绝该待确认操作。" };
+    }
+    return { tone: "warning", message: "该待确认项已非待处理状态，未重复修改。" };
+  }
   if (action === "extend" && result?.extended === false) {
     return { tone: "success", message: "这次追加轮数已处理，未重复增加额度。" };
   }
@@ -93,6 +150,32 @@ const RUN_STATUS_PRESENTATIONS: Readonly<Record<string, ScheduleRunPresentation>
 
 export function describeRunStatus(status: string): ScheduleRunPresentation {
   return RUN_STATUS_PRESENTATIONS[status] ?? { label: status, tone: "neutral" };
+}
+
+export function describeApprovalStatus(row: {
+  readonly decision: string;
+  readonly executionStatus: string;
+  readonly continuationStatus: string;
+}): ScheduleRunPresentation {
+  if (row.decision === "pending") return { label: "待确认", tone: "warn" };
+  if (row.decision === "rejected") return { label: "已拒绝", tone: "neutral" };
+  if (row.decision === "expired") return { label: "已过期", tone: "neutral" };
+  if (row.executionStatus === "running") return { label: "执行中", tone: "active" };
+  if (row.executionStatus === "uncertain") return { label: "结果待核实", tone: "error" };
+  if (row.executionStatus === "failed") return { label: "执行失败", tone: "error" };
+  if (row.executionStatus === "succeeded") {
+    if (row.continuationStatus === "needs_confirmation") {
+      return { label: "已执行 · 续跑待确认", tone: "warn" };
+    }
+    if (row.continuationStatus === "failed") {
+      return { label: "已执行 · 续跑失败", tone: "warn" };
+    }
+    if (row.continuationStatus === "running") {
+      return { label: "已执行 · 续跑中", tone: "active" };
+    }
+    return { label: "已放行并完成", tone: "ok" };
+  }
+  return { label: "已批准", tone: "ok" };
 }
 
 export type InvocationCancelMode = "cancel" | "kill";

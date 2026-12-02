@@ -141,6 +141,12 @@ export class SchedulerDaemon {
       if (pruned > 0) {
         this.logger.info(`已清理 ${String(pruned)} 条过期运行记录`);
       }
+      const uncertain = this.store.reconcileStaleRunningApprovals(this.now());
+      if (uncertain.length > 0) {
+        this.logger.error(
+          `发现 ${String(uncertain.length)} 条审批执行进程已退出且未落账，已标记为结果待核实：${uncertain.map((item) => item.id).join(", ")}`,
+        );
+      }
     } catch (error) {
       this.logger.error(`清理运行记录失败：${errorMessage(error)}`);
     }

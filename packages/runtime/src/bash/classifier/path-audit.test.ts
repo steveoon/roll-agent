@@ -126,6 +126,15 @@ test(
     symlinkSync("../outside", join(workdir, "escape"));
 
     assert.equal(auditPathArgs("cat", ["cat", "inside.txt"], workdir), "safe");
+    assert.equal(auditPathArgs("cat", ["cat", join(workdir, "inside.txt")], workdir), "unverified");
+    assert.equal(
+      containsEscapingRedirection(`printf 'A\\n' >> "${join(workdir, "new.log")}"`, workdir),
+      false,
+    );
+    assert.equal(
+      auditPathArgs("cat", ["cat", join(outsideDir, "secret.txt")], workdir),
+      "outside-workspace",
+    );
     assert.equal(auditPathArgs("cat", ["cat", "innocent.txt"], workdir), "outside-workspace");
     assert.equal(
       auditPathArgs("cat", ["cat", "escape/late-secret.txt"], workdir),

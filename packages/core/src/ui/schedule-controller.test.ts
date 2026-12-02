@@ -450,3 +450,82 @@ test("schedule-controller reauthorization receives the persisted schedule bindin
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("schedule-controller 暴露 pendingApprovals、listApprovals、approveApproval 与 rejectApproval", async () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "roll-ui-approvals-"));
+  const store = new ScheduleStore(dir);
+  try {
+    const now = Date.now();
+    const { prepareScheduleApprovalActions } = await import("@roll-agent/runtime");
+    const schedule = sampleSchedule(store, "清理构建产物");
+    const invocation = store.enqueueManualInvocation(schedule.id, now);
+    const [claim] = store.claimDue({ workerId: "w1", nowMs: now + 1, limit: 1 });
+    assert.ok(claim);
+    store.beginInvocation(claim.invocation.id, claim.ownershipToken, now + 2, {
+      pid: process.pid,
+      startToken: "tok",
+    });
+    store.completeInvocation({
+      id: claim.invocation.id,
+      ownershipToken: claim.ownershipToken,
+      status: "needs_confirmation",
+      nowMs: now + 10,
+      threadId: "t-ui-1",
+      threadsDir: dir,
+      pendingActions: ["roll.bash"],
+      pendingApprovalActions: prepareScheduleApprovalActions([
+        {
+          agentName: "roll",
+          toolName: "bash",
+          input: { command: "rm -rf ./dist-old", workdir: dir },
+          reason: "破坏性操作",
+        },
+      ]),
+    });
+    const [approval] = store.listApprovalsByInvocation(invocation.id, claim.invocation.attempt);
+    assert.ok(approval);
+
+    const approveCalls: Array<{ readonly id: string; readonly skipContinuation?: boolean }> = [];
+    const controller = createRollUiScheduleController({
+      ledger: {
+        openReader: async () => new ScheduleStore(dir, { readOnly: true }),
+        open: async () => new ScheduleStore(dir),
+      },
+      host: createFakeHost(),
+      authorityDigestFor: () => "digest-b",
+      approve: async (input) => {
+        approveCalls.push(input);
+        return { outcome: "completed", approval };
+      },
+    });
+
+    const status = (await controller.getStatus()) as { pendingApprovals: number };
+    assert.equal(status.pendingApprovals, 1);
+
+    const listed = (await controller.listApprovals({})) as Array<{ id: string; summary: string }>;
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0]?.id, approval.id);
+    assert.match(listed[0]?.summary ?? "", /rm -rf \.\/dist-old/u);
+
+    const approved = (await controller.approveApproval({ id: approval.id })) as {
+      ok: boolean;
+      outcome: string;
+    };
+    assert.equal(approved.ok, true);
+    assert.equal(approved.outcome, "completed");
+    assert.deepEqual(approveCalls, [{ id: approval.id, skipContinuation: false }]);
+
+    const rejected = (await controller.rejectApproval({
+      id: approval.id,
+      reason: "不需要",
+    })) as { ok: boolean; outcome: string };
+    assert.equal(rejected.ok, true);
+    assert.equal(rejected.outcome, "rejected");
+
+    const afterStatus = (await controller.getStatus()) as { pendingApprovals: number };
+    assert.equal(afterStatus.pendingApprovals, 0);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

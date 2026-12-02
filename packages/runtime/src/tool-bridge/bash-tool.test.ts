@@ -564,8 +564,18 @@ test("approval.default=auto 时路径审计拒绝的越界目标在前台要求�
     assert.equal(blockedLink.isError, true);
     assert.equal(unattendedExecuted.length, 1);
     assert.deepEqual(unattendedPolicy.deniedConfirmations, [
-      { agentName: "roll", toolName: "bash", reason: "访问工作目录以外的路径" },
-      { agentName: "roll", toolName: "bash", reason: "访问工作目录以外的路径" },
+      {
+        agentName: "roll",
+        toolName: "bash",
+        input: { command: `cat ${outsideMarker}`, workdir: root, timeout_ms: 10_000 },
+        reason: "访问工作目录以外的路径",
+      },
+      {
+        agentName: "roll",
+        toolName: "bash",
+        input: { command: "cat escape-link.txt", workdir: root, timeout_ms: 10_000 },
+        reason: "访问工作目录以外的路径",
+      },
     ]);
   }
 });
