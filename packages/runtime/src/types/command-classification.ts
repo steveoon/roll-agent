@@ -11,8 +11,16 @@ export const unknownCommandClassifier: CommandClassifier = {
   classify: () => "unknown",
 };
 
+export function withoutKnownSafeClassification(inner: CommandClassifier): CommandClassifier {
+  return {
+    classify(command: string, workdir: string): CommandClassification {
+      return inner.classify(command, workdir) === "dangerous" ? "dangerous" : "unknown";
+    },
+  };
+}
+
 export const CLASSIFICATION_ANNOTATIONS: Record<CommandClassification, ToolAnnotations> = {
   "known-safe": { readOnlyHint: true },
   dangerous: { destructiveHint: true },
-  unknown: { destructiveHint: true },
+  unknown: { readOnlyHint: false },
 };

@@ -55,6 +55,7 @@ export interface RunInkReplOptions {
   readonly banner?: BannerInfo;
   readonly initialThinkingLevel?: ThinkingLevel;
   readonly initialThinkingDisplay?: ChatThinkingDisplay;
+  readonly initialAutoApprove?: boolean;
   readonly onThinkingChange?: (level: ThinkingLevel) => void;
   readonly getThinkingLevels?: () => readonly ThinkingLevel[];
   readonly onStarted?: () => void;
@@ -181,6 +182,9 @@ export async function runInkRepl(
           : {}),
         ...(options.initialThinkingDisplay
           ? { initialThinkingDisplay: options.initialThinkingDisplay }
+          : {}),
+        ...(options.initialAutoApprove !== undefined
+          ? { initialAutoApprove: options.initialAutoApprove }
           : {}),
         ...(options.onThinkingChange ? { onThinkingChange: options.onThinkingChange } : {}),
         ...(options.getThinkingLevels ? { getThinkingLevels: options.getThinkingLevels } : {}),

@@ -48,9 +48,9 @@ Authenticode 签名的 x64 MSI 是 GA 门槛，当前仓库尚未产出该签名
   `winget install Microsoft.PowerShell`。设置
   `runtime.shell.session.enabled: true` 后，交互 REPL 与 `--server` 长驻模式还会注册
   `roll__exec_command`、`roll__exec_poll`、`roll__exec_list`；后台命令可跨聊天轮次继续运行。
-  PowerShell 命令当前全部按 unknown 处理，默认逐条确认；显式
-  `runtime.approval.overrides` 中的 `roll.powershell: auto` 或 `roll.exec_command: auto` 可覆盖对应
-  工具。PowerShell wrapper 会把 cmdlet 错误和 native `$LASTEXITCODE` 传播为进程退出码，避免
+  PowerShell 命令在默认 `guarded` 策略下逐条确认；设置 `runtime.approval.default: auto` 会自动放行工作区内的常规命令并对删除等破坏性操作要求确认，显式
+  `runtime.approval.overrides` 中的 `roll.powershell: auto` 或 `roll.exec_command: auto` 则可覆盖对应
+  工具（含破坏性命令）。PowerShell wrapper 会把 cmdlet 错误和 native `$LASTEXITCODE` 传播为进程退出码，避免
   明显失败被展示为成功
 - session exec 的用户 Esc 只中断当前轮创建或轮询过的会话；整轮 timeout 不终止后台进程，
   下一轮可先用 `roll__exec_list` 找回 session id，再用 `roll__exec_poll` 继续读取。显式取消、

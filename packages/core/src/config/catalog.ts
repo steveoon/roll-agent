@@ -80,6 +80,7 @@ export interface ConfigRecordCatalogNode extends ConfigCatalogNodeBase {
   readonly kind: "record";
   readonly value: ConfigCatalogNode;
   readonly keyOptions?: readonly ConfigRecordKeyOption[];
+  readonly keySuggestions?: readonly ConfigRecordKeyOption[];
 }
 
 export interface ConfigArrayCatalogNode extends ConfigCatalogNodeBase {
@@ -150,6 +151,21 @@ const RECORD_KEY_OPTIONS_BY_PATH: Readonly<Record<string, readonly ConfigRecordK
   "llm.providers": LLM_PROVIDER_KEY_OPTIONS,
 };
 
+const BUILTIN_APPROVAL_TOOL_SUGGESTIONS: readonly ConfigRecordKeyOption[] = [
+  { value: "roll.bash", label: "内建 POSIX Shell 命令", hint: "macOS / Linux" },
+  { value: "roll.powershell", label: "内建 PowerShell 命令", hint: "Windows PowerShell 7+" },
+  { value: "roll.exec_command", label: "内建后台命令会话", hint: "跨轮长命令启动" },
+  { value: "roll.edit_file", label: "内建文件局部编辑", hint: "工作区文件修改" },
+  { value: "roll.write_file", label: "内建文件写入", hint: "新建或覆盖文件" },
+  { value: "roll.verify_file", label: "内建文件校验", hint: "运行检查或验证命令" },
+  { value: "roll.schedule_create", label: "创建定时任务", hint: "登记新调度任务" },
+  { value: "roll.schedule_extend", label: "追加定时任务轮数", hint: "延长已结束任务额度" },
+];
+
+const RECORD_KEY_SUGGESTIONS_BY_PATH: Readonly<Record<string, readonly ConfigRecordKeyOption[]>> = {
+  "runtime.approval.overrides": BUILTIN_APPROVAL_TOOL_SUGGESTIONS,
+};
+
 const PROVIDER_SELECT_PATHS: ReadonlySet<string> = new Set([
   "llm.defaultProvider",
   "runtime.provider",
@@ -195,13 +211,16 @@ function buildCatalogNode(
   }
 
   if (unwrapped instanceof z.ZodRecord) {
-    const keyOptions = RECORD_KEY_OPTIONS_BY_PATH[path.join(".")];
+    const joinedPath = path.join(".");
+    const keyOptions = RECORD_KEY_OPTIONS_BY_PATH[joinedPath];
+    const keySuggestions = RECORD_KEY_SUGGESTIONS_BY_PATH[joinedPath];
     return {
       ...base,
       kind: "record",
       widget: "record",
       value: buildCatalogNode(unwrapped.valueType, [...path, "*"], undefined),
       ...(keyOptions ? { keyOptions } : {}),
+      ...(keySuggestions ? { keySuggestions } : {}),
     };
   }
 

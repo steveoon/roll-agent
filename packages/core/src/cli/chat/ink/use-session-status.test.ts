@@ -24,6 +24,7 @@ async function until(predicate: () => boolean) {
 function harness(
   events: (() => AsyncIterable<SessionEvent>) | AgentSession,
   beforeSend?: (signal: AbortSignal) => Promise<void>,
+  initialAutoApprove?: boolean,
 ) {
   const writes: string[] = [];
   const reporter = createTerminalAgentStatus({
@@ -52,6 +53,7 @@ function harness(
       contextWindow: undefined,
       terminalAgentStatus: reporter,
       ...(beforeSend ? { beforeSend } : {}),
+      ...(initialAutoApprove !== undefined ? { initialAutoApprove } : {}),
     });
     return null;
   }
@@ -140,6 +142,46 @@ test("Ink actual permission wait, rejection and continuation; auto approve never
     f.hook.submit("auto");
     await until(() => f.writes.at(-1) === "state=done:app=roll");
     assert.deepEqual(f.writes, ["state=working:app=roll", "state=done:app=roll"]);
+  } finally {
+    f.view.unmount();
+    await f.session.close();
+  }
+});
+
+test("Ink initialAutoApprove=true starts in auto mode and can be toggled off", async () => {
+  const approved: string[] = [];
+  const f = harness(
+    async function* () {
+      yield {
+        type: "confirmation-required",
+        approvalId: `approval-${String(approved.length + 1)}`,
+        agentName: "roll",
+        toolName: "bash",
+        input: { command: "rm temp.txt" },
+      };
+      yield { type: "message-finish", text: "continued" };
+    },
+    undefined,
+    true,
+  );
+  mock.method(f.session, "approve", (id: string) => {
+    approved.push(id);
+  });
+  mock.method(f.session, "reject", () => {});
+  try {
+    assert.equal(f.hook.state.status.autoApprove, true);
+    f.hook.submit("first");
+    await until(() => f.writes.at(-1) === "state=done:app=roll");
+    assert.deepEqual(approved, ["approval-1"]);
+    assert.deepEqual(f.writes, ["state=working:app=roll", "state=done:app=roll"]);
+
+    f.writes.length = 0;
+    f.hook.toggleAutoMode();
+    await until(() => f.hook.state.status.autoApprove === false);
+    f.hook.submit("second");
+    await until(() => f.writes.at(-1) === "state=blocked:kind=permission:app=roll");
+    f.hook.resolveConfirm({ approved: false });
+    await until(() => f.writes.at(-1) === "state=done:app=roll");
   } finally {
     f.view.unmount();
     await f.session.close();

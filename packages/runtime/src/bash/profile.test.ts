@@ -211,6 +211,7 @@ test("resolveShellProfile 在 win32 + pwsh 7 返回 PowerShell profile", () => {
   assert.equal(result.profile.supportsSafeCommandClassification, false);
   assert.equal(result.profile.waitForTreeKillAfterRootExit, true);
   assert.equal(result.profile.classify("Get-ChildItem", "/repo"), "unknown");
+  assert.equal(result.profile.classify("Remove-Item -Recurse -Force build", "/repo"), "dangerous");
 
   const spec = result.profile.buildSpawn("Write-Output hi", "C:\\repo", {});
   assert.equal(spec.file, TRUSTED_PWSH);

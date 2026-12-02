@@ -743,6 +743,71 @@ test("runRepl keeps the prompt stream available around confirmation prompts", as
   assert.deepEqual(approved, ["approval-1"]);
 });
 
+test("runRepl initialAutoApprove=true auto-approves until /auto off", async () => {
+  const input = new PassThrough();
+  const approved: string[] = [];
+  const confirmationMessages: string[] = [];
+  let seq = 0;
+  const session = {
+    id: "session-auto",
+    async *send() {
+      seq += 1;
+      yield {
+        type: "confirmation-required",
+        approvalId: `approval-${String(seq)}`,
+        agentName: "roll",
+        toolName: "bash",
+        input: { command: "rm temp.txt" },
+      } satisfies SessionEvent;
+      yield { type: "message-finish", text: "done" } satisfies SessionEvent;
+    },
+    approve(approvalId: string) {
+      approved.push(approvalId);
+      return true;
+    },
+    reject() {
+      return true;
+    },
+    getContextWindow() {
+      return undefined;
+    },
+    getSkillSummaries() {
+      return [];
+    },
+    setUserInputAvailable() {},
+  } as unknown as AgentSession;
+  const store = {
+    updateTitle() {},
+    countMessages() {
+      return 1;
+    },
+    deleteThread() {},
+  } as unknown as Parameters<typeof runRepl>[1];
+
+  const done = runRepl(session, store, false, {
+    input,
+    output: sink(),
+    initialAutoApprove: true,
+    confirm: async (message) => {
+      confirmationMessages.push(message);
+      return true;
+    },
+  });
+  input.write("first\n");
+  await delay(15);
+  input.write("/auto off\n");
+  await delay(10);
+  input.write("second\n");
+  await delay(15);
+  input.write("exit\n");
+  input.end();
+
+  await done;
+
+  assert.deepEqual(approved, ["approval-1", "approval-2"]);
+  assert.equal(confirmationMessages.length, 1);
+});
+
 test("runRepl shows a cleaned AI explanation before approval details", async () => {
   const input = new PassThrough();
   const approved: string[] = [];

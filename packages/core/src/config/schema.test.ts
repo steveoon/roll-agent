@@ -40,6 +40,7 @@ describe("rollConfigSchema", () => {
     assert.equal(DEFAULT_CONFIG.runtime.agentBootstrap.timeoutMs, 60_000);
     assert.equal(DEFAULT_CONFIG.chat.screenMode, "auto");
     assert.equal(DEFAULT_CONFIG.chat.thinkingDisplay, "collapsed");
+    assert.equal(DEFAULT_CONFIG.chat.autoApprove, false);
     assert.equal(DEFAULT_CONFIG.install.networkTimeoutMs, 120_000);
     assert.equal(DEFAULT_CONFIG.install.distributionDownloadTimeoutMs, 900_000);
     assert.deepEqual(DEFAULT_CONFIG.browser.instances, {});
@@ -126,6 +127,25 @@ describe("rollConfigSchema", () => {
       llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
       ask: {},
       chat: { thinkingDisplay: "hidden" },
+      agents: { dataDir: "/tmp" },
+    });
+    assert.equal(invalid.success, false);
+  });
+
+  it("should validate chat.autoApprove boolean flag", () => {
+    const enabled = rollConfigSchema.safeParse({
+      llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+      ask: {},
+      chat: { autoApprove: true },
+      agents: { dataDir: "/tmp" },
+    });
+    assert.equal(enabled.success, true);
+    assert.equal(enabled.success ? enabled.data.chat.autoApprove : undefined, true);
+
+    const invalid = rollConfigSchema.safeParse({
+      llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+      ask: {},
+      chat: { autoApprove: "yes" },
       agents: { dataDir: "/tmp" },
     });
     assert.equal(invalid.success, false);

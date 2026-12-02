@@ -183,14 +183,22 @@ export function buildBashToolset(
     admittedClassification?: CommandClassification,
   ) => {
     const { workdir, timeoutMs } = resolveParameters(input);
-    const classification = isWithinWorkdirRoot(settings.workdir, workdir)
-      ? (admittedClassification ?? classifier.classify(input.command, workdir))
-      : "unknown";
+    const withinWorkdir = isWithinWorkdirRoot(settings.workdir, workdir);
+    const rawClassification = admittedClassification ?? classifier.classify(input.command, workdir);
+    const classification: CommandClassification = withinWorkdir
+      ? rawClassification
+      : rawClassification === "dangerous"
+        ? "dangerous"
+        : "unknown";
+    const annotations: ToolAnnotations = withinWorkdir
+      ? CLASSIFICATION_ANNOTATIONS[classification]
+      : { readOnlyHint: false, destructiveHint: true };
     return {
       workdir,
+      withinWorkdir,
       timeoutMs,
       classification,
-      annotations: CLASSIFICATION_ANNOTATIONS[classification],
+      annotations,
     };
   };
   const plan: ToolExecutionPlan = {

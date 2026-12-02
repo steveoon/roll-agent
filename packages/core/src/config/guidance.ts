@@ -160,6 +160,14 @@ export const CONFIG_GUIDANCE_ENTRIES = [
       "默认值为 `auto`；找不到文件时不注入也不提示。文件超过 32000 字符会被截断并在 stderr 提示一次；每轮开始按修改时间检查变化。",
     example: `chat:\n  instructions: ${DEFAULT_CONFIG.chat.instructions}`,
   },
+  {
+    path: "chat.auto-approve",
+    title: "会话默认开启自动批准",
+    purpose:
+      "控制交互式 `roll chat` 启动时是否自动进入 `⚡ auto` 模式，免逐条确认本次会话中的工具审批请求。",
+    defaultBehavior: `默认值为 \`${String(DEFAULT_CONFIG.chat.autoApprove)}\`；会话内可按 \`Shift+Tab\` 或输入 \`/auto [on|off]\` 切换。\`--from-run\` 审查会话及从 \`/schedule\` 续聊的派生会话不会自动开启，且不影响后台定时任务（无人值守策略请配置 \`runtime.approval\`）。`,
+    example: "chat:\n  auto-approve: true",
+  },
 
   // Chat runtime
   {
@@ -314,8 +322,8 @@ export const CONFIG_GUIDANCE_ENTRIES = [
     path: "runtime.approval.default",
     title: "工具默认审批策略",
     purpose:
-      "决定 `roll chat` 未被单独覆盖的工具如何审批：`guarded` 按风险判断，`auto` 放行非破坏性操作，`deny` 拒绝。",
-    defaultBehavior: `默认值为 \`${DEFAULT_CONFIG.runtime.approval.default}\`。此配置不影响 \`roll ask\`。`,
+      "决定 `roll chat` 与后台定时任务中未被单独覆盖的工具如何审批：`guarded` 按风险判断（仅免确认安全只读操作），`auto` 自动放行工作区内的常规 Shell 命令与非破坏性工具（删除等破坏性操作与越界目录仍需确认），`deny` 拒绝。",
+    defaultBehavior: `默认值为 \`${DEFAULT_CONFIG.runtime.approval.default}\`。此配置不影响 \`roll ask\`；若希望交互式 \`roll chat\` 启动即开启全会话免确认（\`⚡ auto\`），可同时开启 \`chat.auto-approve\`。`,
     example: `runtime:\n  approval:\n    default: ${DEFAULT_CONFIG.runtime.approval.default}`,
   },
   {

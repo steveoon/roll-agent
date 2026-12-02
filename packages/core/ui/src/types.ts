@@ -67,6 +67,7 @@ export interface ConfigRecordCatalogNode extends ConfigCatalogNodeBase {
   readonly kind: "record";
   readonly value: ConfigCatalogNode;
   readonly keyOptions?: readonly ConfigRecordKeyOption[];
+  readonly keySuggestions?: readonly ConfigRecordKeyOption[];
 }
 
 export interface ConfigArrayCatalogNode extends ConfigCatalogNodeBase {

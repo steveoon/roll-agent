@@ -116,6 +116,7 @@ export interface ChatAppProps {
   readonly banner?: BannerInfo;
   readonly initialThinkingLevel?: ThinkingLevel;
   readonly initialThinkingDisplay?: ChatThinkingDisplay;
+  readonly initialAutoApprove?: boolean;
   readonly onThinkingChange?: (level: ThinkingLevel) => void;
   readonly getThinkingLevels?: () => readonly ThinkingLevel[];
   readonly onUserSubmit: (text: string) => void;
@@ -209,6 +210,7 @@ export function ChatApp(props: ChatAppProps): ReactElement {
   const [sessionHistory, setSessionHistory] = useState<readonly HistoryItem[] | undefined>(
     props.initialHistory,
   );
+  const [fromScheduledRun, setFromScheduledRun] = useState(false);
   const [picker, setPicker] = useState<SessionPickerState | undefined>(undefined);
   const retiringRef = useRef<AgentSession | undefined>(undefined);
   const sessionSwitching = props.sessionSwitching;
@@ -260,6 +262,7 @@ export function ChatApp(props: ChatAppProps): ReactElement {
           }
           props.terminalAgentStatus?.resetSession();
           retiringRef.current = activeSession;
+          setFromScheduledRun(false);
           setSessionHistory(
             props.historySource ? undefined : messagesToHistory(next.getMessages()),
           );
@@ -290,6 +293,7 @@ export function ChatApp(props: ChatAppProps): ReactElement {
     ...(props.initialThinkingDisplay !== undefined
       ? { initialThinkingDisplay: props.initialThinkingDisplay }
       : {}),
+    initialAutoApprove: !fromScheduledRun && props.initialAutoApprove === true,
     onThinkingChange: changeThinking,
     ...(props.getThinkingLevels !== undefined
       ? { getThinkingLevels: props.getThinkingLevels }
@@ -312,6 +316,7 @@ export function ChatApp(props: ChatAppProps): ReactElement {
     onScheduleContinue: (next: AgentSession) => {
       props.terminalAgentStatus?.resetSession();
       retiringRef.current = activeSession;
+      setFromScheduledRun(true);
       setSessionHistory(props.historySource ? undefined : messagesToHistory(next.getMessages()));
       setActiveSession(next);
     },
@@ -365,6 +370,9 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
     ...(props.initialThinkingLevel ? { initialThinkingLevel: props.initialThinkingLevel } : {}),
     ...(props.initialThinkingDisplay
       ? { initialThinkingDisplay: props.initialThinkingDisplay }
+      : {}),
+    ...(props.initialAutoApprove !== undefined
+      ? { initialAutoApprove: props.initialAutoApprove }
       : {}),
     ...(props.onThinkingChange ? { onThinkingChange: props.onThinkingChange } : {}),
   });

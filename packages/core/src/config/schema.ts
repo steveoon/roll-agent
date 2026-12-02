@@ -58,6 +58,11 @@ export const chatConfigSchema = z.object({
    * 其余值视为约定文件路径（相对 roll chat 工作目录，支持 `~`）。
    */
   instructions: z.string().trim().min(1).default("auto"),
+  /**
+   * 启动交互式 `roll chat` 时默认开启会话自动批准（`⚡ auto`），免逐条确认审批请求；
+   * `--from-run` 或从定时任务快照续聊的会话默认不自动开启，且不影响后台定时任务。
+   */
+  autoApprove: z.boolean().default(false),
 });
 
 export const runtimeApprovalConfigSchema = z.object({

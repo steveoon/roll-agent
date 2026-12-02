@@ -2,7 +2,7 @@ import type { CommandClassification } from "../../types/command-classification.t
 import { auditFlags, FLAG_AUDITORS } from "./flag-audit.ts";
 import { auditGit } from "./git-audit.ts";
 import { auditPathArgs } from "./path-audit.ts";
-import { isDangerous } from "./dangerous.ts";
+import { containsDangerousCommand, isDangerous, isPipeSinkShellInterpreter } from "./dangerous.ts";
 import { executableLookupKey } from "./lookup-key.ts";
 import { isSafeExecutable, isTrustedExecutable } from "./safe-list.ts";
 import { tokenizeScript } from "./tokenize.ts";
@@ -77,12 +77,10 @@ export function classifyScript(
   platform: NodeJS.Platform,
   workdir = "",
 ): CommandClassification {
-  if (containsDangerousMetachar(script) || containsUnquotedGlob(script)) {
-    return "unknown";
-  }
+  const hasUnsafeSyntax = containsDangerousMetachar(script) || containsUnquotedGlob(script);
   const lexemes = tokenizeScript(script);
   if (lexemes === null) {
-    return "unknown";
+    return containsDangerousCommand(script, platform) ? "dangerous" : "unknown";
   }
 
   const segments: string[][] = [];
@@ -109,11 +107,16 @@ export function classifyScript(
   }
 
   if (segments.length === 0 || segments.some((segment) => segment.length === 0)) {
-    return "unknown";
+    return containsDangerousCommand(script, platform) ? "dangerous" : "unknown";
   }
 
-  let allSafe = true;
-  for (const segment of segments) {
+  let allSafe = !hasUnsafeSyntax;
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
+    if (segment === undefined) continue;
+    if (i > 0 && separators[i - 1] === "|" && isPipeSinkShellInterpreter(segment, platform)) {
+      return "dangerous";
+    }
     const verdict = classifySegment(segment, platform, workdir);
     if (verdict === "dangerous") {
       return "dangerous";
@@ -121,6 +124,9 @@ export function classifyScript(
     if (verdict !== "known-safe") {
       allSafe = false;
     }
+  }
+  if (hasUnsafeSyntax && containsDangerousCommand(script, platform)) {
+    return "dangerous";
   }
   return allSafe ? "known-safe" : "unknown";
 }

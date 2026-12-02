@@ -138,6 +138,7 @@ interface ReplIo {
   readonly output: Writable;
   readonly confirm?: ChatConfirm;
   readonly userInputPrompt?: ChatUserInputPrompt;
+  readonly initialAutoApprove?: boolean;
   readonly signal?: AbortSignal;
   readonly resumeSession?: (
     threadId: string,
@@ -413,6 +414,7 @@ export async function runRepl(
   const rl = createInterface({ input: io.input, output: io.output });
   rl.on("SIGINT", () => rl.close());
   let statusTurn: TerminalAgentTurn | undefined;
+  let autoApprove = io.initialAutoApprove === true;
   const confirmSource: ChatConfirm =
     io.confirm ??
     (async (message, signal, fullDiff) => {
@@ -423,6 +425,9 @@ export async function runRepl(
       return approved;
     });
   const confirmFn: ChatConfirm = async (message, signal, fullDiff) => {
+    if (autoApprove) {
+      return signal?.aborted !== true;
+    }
     const waiting = signal?.aborted !== true;
     if (waiting) statusTurn?.wait("permission");
     try {
@@ -553,6 +558,21 @@ export async function runRepl(
         log.info(diffDisplayNotice(next));
         continue;
       }
+      if (input === "/auto" || input.startsWith("/auto ")) {
+        const arg = input.slice("/auto".length).trim().toLowerCase();
+        if (arg === "on") {
+          autoApprove = true;
+        } else if (arg === "off") {
+          autoApprove = false;
+        } else if (arg === "") {
+          autoApprove = !autoApprove;
+        } else {
+          log.warn("用法: /auto [on|off]");
+          continue;
+        }
+        log.info(autoApprove ? "已开启会话自动批准（⚡ auto）" : "已关闭会话自动批准");
+        continue;
+      }
       if (input === "/skills") {
         log.info(formatSkillList(availableSkills, (process.stdout.columns || 96) - 2));
         continue;
@@ -602,6 +622,7 @@ export async function runRepl(
             store.deleteThread(previous.id, { onlyIfEmpty: true });
           }
           session.setUserInputAvailable(true);
+          autoApprove = false;
           const previousDiffDisplay = renderer.diffDisplay;
           renderer = new ChatRenderer(
             confirmFn,
@@ -664,6 +685,7 @@ export async function runRepl(
         session = next;
         io.terminalAgentStatus?.resetSession();
         session.setUserInputAvailable(true);
+        autoApprove = io.initialAutoApprove === true;
         const previousDiffDisplay = renderer.diffDisplay;
         renderer = new ChatRenderer(
           confirmFn,
@@ -1166,6 +1188,7 @@ export default defineCommand({
       } else {
         terminalAgentStatus = createInteractiveTerminalAgentStatus(!args.json && !args.server);
         const isNewSession = !args.session && !args.last && fromRun === undefined;
+        const initialAutoApprove = fromRun === undefined && config.chat.autoApprove;
         const summary = await engine.getContextSummary();
         const banner: BannerInfo = {
           version: getCurrentVersion(),
@@ -1238,6 +1261,7 @@ export default defineCommand({
               banner,
               initialThinkingLevel: config.runtime.thinkingLevel,
               initialThinkingDisplay: config.chat.thinkingDisplay,
+              initialAutoApprove,
               onStarted: () => {
                 usedInk = true;
               },
@@ -1307,6 +1331,7 @@ export default defineCommand({
             output: process.stdout,
             connection: chatConnection,
             beforeSend: sessionPreparation.prepare,
+            initialAutoApprove,
             signal: signalScope.signal,
             resumeSession,
             scheduleBrowser,

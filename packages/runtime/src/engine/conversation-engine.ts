@@ -49,7 +49,7 @@ import {
 import { type SessionBashSettings } from "../tool-bridge/bash-tool.ts";
 import {
   type CommandClassifier,
-  unknownCommandClassifier,
+  withoutKnownSafeClassification,
 } from "../types/command-classification.ts";
 import {
   resolveShellProfile,
@@ -496,7 +496,7 @@ export class ConversationEngine {
     const bashClassifier: CommandClassifier | undefined = shellProfile
       ? shellProfile.supportsSafeCommandClassification && this.settings.shell.autoApproveSafe
         ? shellProfile
-        : unknownCommandClassifier
+        : withoutKnownSafeClassification(shellProfile)
       : undefined;
     const agentInstall = shouldOfferAgentInstall(this.hostMode)
       ? this.resolveAgentInstallBinding()
