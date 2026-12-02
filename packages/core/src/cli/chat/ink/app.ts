@@ -13,6 +13,7 @@ import type { ThinkingLevel } from "../../../llm/providers.ts";
 import { isThinkingLevel, legacyThinkingLevels } from "../../../llm/thinking-levels.ts";
 import type { ChatThinkingDisplay } from "../../../config/schema.ts";
 import { diffDisplayNotice, resolveDiffDisplayToggle } from "../diff-display.ts";
+import { resolveSessionAutoApprove } from "../auto-approve.ts";
 import { useSession } from "./use-session.ts";
 import { CHAT_PHASES, type HistoryItem } from "./state.ts";
 import { StatusLine } from "./status-line.ts";
@@ -117,6 +118,7 @@ export interface ChatAppProps {
   readonly initialThinkingLevel?: ThinkingLevel;
   readonly initialThinkingDisplay?: ChatThinkingDisplay;
   readonly initialAutoApprove?: boolean;
+  readonly resolveAutoApprove?: (session: AgentSession) => boolean;
   readonly onThinkingChange?: (level: ThinkingLevel) => void;
   readonly getThinkingLevels?: () => readonly ThinkingLevel[];
   readonly onUserSubmit: (text: string) => void;
@@ -210,7 +212,6 @@ export function ChatApp(props: ChatAppProps): ReactElement {
   const [sessionHistory, setSessionHistory] = useState<readonly HistoryItem[] | undefined>(
     props.initialHistory,
   );
-  const [fromScheduledRun, setFromScheduledRun] = useState(false);
   const [picker, setPicker] = useState<SessionPickerState | undefined>(undefined);
   const retiringRef = useRef<AgentSession | undefined>(undefined);
   const sessionSwitching = props.sessionSwitching;
@@ -262,7 +263,6 @@ export function ChatApp(props: ChatAppProps): ReactElement {
           }
           props.terminalAgentStatus?.resetSession();
           retiringRef.current = activeSession;
-          setFromScheduledRun(false);
           setSessionHistory(
             props.historySource ? undefined : messagesToHistory(next.getMessages()),
           );
@@ -280,6 +280,10 @@ export function ChatApp(props: ChatAppProps): ReactElement {
     [sessionSwitching, activeSession, props.historySource, props.terminalAgentStatus],
   );
 
+  const sessionAutoApprove = props.resolveAutoApprove
+    ? props.resolveAutoApprove(activeSession)
+    : resolveSessionAutoApprove(props.initialAutoApprove === true, activeSession);
+
   return h(ChatSessionView, {
     key: activeSession.id,
     session: activeSession,
@@ -293,7 +297,7 @@ export function ChatApp(props: ChatAppProps): ReactElement {
     ...(props.initialThinkingDisplay !== undefined
       ? { initialThinkingDisplay: props.initialThinkingDisplay }
       : {}),
-    initialAutoApprove: !fromScheduledRun && props.initialAutoApprove === true,
+    initialAutoApprove: sessionAutoApprove,
     onThinkingChange: changeThinking,
     ...(props.getThinkingLevels !== undefined
       ? { getThinkingLevels: props.getThinkingLevels }
@@ -316,7 +320,6 @@ export function ChatApp(props: ChatAppProps): ReactElement {
     onScheduleContinue: (next: AgentSession) => {
       props.terminalAgentStatus?.resetSession();
       retiringRef.current = activeSession;
-      setFromScheduledRun(true);
       setSessionHistory(props.historySource ? undefined : messagesToHistory(next.getMessages()));
       setActiveSession(next);
     },

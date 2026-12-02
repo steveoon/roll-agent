@@ -476,7 +476,9 @@ export class ConversationEngine {
       claim?.assert();
       return operation();
     };
-    const derivedFrom = store?.getThread(id)?.derivedFrom;
+    const threadRecord = store?.getThread(id);
+    const origin = threadRecord?.origin;
+    const derivedFrom = threadRecord?.derivedFrom;
     const contextWindowResolution = this.resolveContextWindowFor(
       this.resolveProviderName(),
       this.resolveModelName(),
@@ -585,6 +587,7 @@ export class ConversationEngine {
         : {}),
       ...(this.policy ? { policy: this.policy } : {}),
       initialMessages,
+      ...(origin !== undefined ? { origin } : {}),
       ...(derivedFrom !== undefined ? { derivedFrom } : {}),
       ...(initialCheckpoint ? { initialCheckpoint } : {}),
       ...(store

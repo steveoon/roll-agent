@@ -175,7 +175,12 @@ import {
   type EffectiveCapabilityManifest,
 } from "./capability-manifest.ts";
 import { buildCapabilityTurnReminder, buildChatSystemPromptFromManifest } from "./system-prompt.ts";
-import { threadDerivedFromSchema, type ThreadDerivedFrom } from "../store/thread-origin.ts";
+import {
+  threadDerivedFromSchema,
+  threadOriginSchema,
+  type ThreadDerivedFrom,
+  type ThreadOrigin,
+} from "../store/thread-origin.ts";
 import type {
   WorkspaceInstructions,
   WorkspaceInstructionsSource,
@@ -296,6 +301,7 @@ export interface AgentSessionOptions {
   readonly getToolExecution?: (executionId: string) => SequencedToolExecutionRecord | undefined;
   readonly recoverUncoveredToolExecutions?: () => readonly ModelMessage[];
   readonly initialCheckpoint?: CompactionCheckpoint;
+  readonly origin?: ThreadOrigin;
   /** Persisted lineage rendered only in the model's system context, never user history. */
   readonly derivedFrom?: ThreadDerivedFrom;
   readonly listTranscriptMessages?: (
@@ -1083,6 +1089,7 @@ export class AgentSession {
   private readonly policy: ToolPolicy | undefined;
   private systemPrompt: string;
   private readonly explicitSystemPrompt: string | undefined;
+  private readonly origin: ThreadOrigin | undefined;
   private readonly derivedFrom: ThreadDerivedFrom | undefined;
   private lastExtraPrompt: string | undefined;
   private readonly workspaceInstructions: WorkspaceInstructionsSource | undefined;
@@ -1197,6 +1204,8 @@ export class AgentSession {
     this.debugEvents = options.debugEvents ?? false;
     this.policy = options.policy;
     this.explicitSystemPrompt = options.systemPrompt;
+    this.origin =
+      options.origin === undefined ? undefined : threadOriginSchema.parse(options.origin);
     this.derivedFrom =
       options.derivedFrom === undefined
         ? undefined
@@ -3638,6 +3647,14 @@ export class AgentSession {
 
   getContextWindow(): number | undefined {
     return this.contextWindow;
+  }
+
+  getOrigin(): ThreadOrigin | undefined {
+    return this.origin ? structuredClone(this.origin) : undefined;
+  }
+
+  getDerivedFrom(): ThreadDerivedFrom | undefined {
+    return this.derivedFrom ? structuredClone(this.derivedFrom) : undefined;
   }
 
   /** Process-local numeric estimates; not durable diagnostics or a public Runtime wire event. */

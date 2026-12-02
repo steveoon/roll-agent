@@ -7,6 +7,7 @@ import type { AgentSession } from "@roll-agent/runtime";
 import type { ThinkingLevel } from "../../../llm/providers.ts";
 import type { ChatThinkingDisplay } from "../../../config/schema.ts";
 import { ChatApp, INK_HINTS, type ChatModelSwitching } from "./app.ts";
+import { resolveSessionAutoApprove, type ThreadLineageRecord } from "../auto-approve.ts";
 import { messagesToHistory } from "./history-from-messages.ts";
 import { titleFromMessage } from "../title.ts";
 import {
@@ -32,6 +33,7 @@ export interface InkReplThreadSummary {
 }
 
 export interface InkReplStore extends Partial<TranscriptHistoryStore> {
+  getThread?(threadId: string): ThreadLineageRecord | undefined;
   updateTitle(threadId: string, title: string): void;
   countMessages(threadId: string): number;
   deleteThread(threadId: string, options?: { readonly onlyIfEmpty?: boolean }): void;
@@ -186,6 +188,8 @@ export async function runInkRepl(
         ...(options.initialAutoApprove !== undefined
           ? { initialAutoApprove: options.initialAutoApprove }
           : {}),
+        resolveAutoApprove: (target) =>
+          resolveSessionAutoApprove(options.initialAutoApprove === true, target, store),
         ...(options.onThinkingChange ? { onThinkingChange: options.onThinkingChange } : {}),
         ...(options.getThinkingLevels ? { getThinkingLevels: options.getThinkingLevels } : {}),
         ...(options.modelSwitching ? { modelSwitching: options.modelSwitching } : {}),

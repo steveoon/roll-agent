@@ -165,7 +165,7 @@ export const CONFIG_GUIDANCE_ENTRIES = [
     title: "会话默认开启自动批准",
     purpose:
       "控制交互式 `roll chat` 启动时是否自动进入 `⚡ auto` 模式，免逐条确认本次会话中的工具审批请求。",
-    defaultBehavior: `默认值为 \`${String(DEFAULT_CONFIG.chat.autoApprove)}\`；会话内可按 \`Shift+Tab\` 或输入 \`/auto [on|off]\` 切换。\`--from-run\` 审查会话及从 \`/schedule\` 续聊的派生会话不会自动开启，且不影响后台定时任务（无人值守策略请配置 \`runtime.approval\`）。`,
+    defaultBehavior: `默认值为 \`${String(DEFAULT_CONFIG.chat.autoApprove)}\`；会话内可按 \`Shift+Tab\` 或输入 \`/auto [on|off]\` 切换。原定时任务线程及源自定时任务的讨论会话（含 \`--from-run\`、\`--session\`、\`--last\`、\`/resume\` 与 \`/schedule\` 续聊）不会自动开启，且不影响后台定时任务（无人值守策略请配置 \`runtime.approval\`）。`,
     example: "chat:\n  auto-approve: true",
   },
 

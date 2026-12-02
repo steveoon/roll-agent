@@ -8,6 +8,7 @@ import type { ToolExecutionOptions } from "ai";
 import type { PolicyDecision, ToolPolicy, ToolPolicyContext } from "../types/policy.ts";
 import { DefaultToolPolicy } from "../policy/default-policy.ts";
 import { ConfigurableToolPolicy } from "../policy/configurable-policy.ts";
+import { UnattendedToolPolicy } from "../policy/unattended-policy.ts";
 import type { SessionEvent } from "../types/events.ts";
 import type { BashExecResult } from "../bash/format-result.ts";
 import type { RunBashOptions } from "../bash/exec.ts";
@@ -467,27 +468,106 @@ test("approval.default=auto 时破坏性命令（含关闭 autoApproveSafe 时�
   }
 });
 
-test("approval.default=auto 时逃出会话根目录的常规命令仍需确认", async () => {
-  const requests: ApprovalRequest[] = [];
-  let executed = false;
-  const execute = getExecute(
-    settings({ workdir: "/tmp/roll-root" }),
-    {
-      policy: new ConfigurableToolPolicy({ defaultMode: "auto" }),
-      requestApproval: async (request) => {
-        requests.push(request);
-        return { approved: false };
+test("approval.default=auto 时路径审计拒绝的越界目标在前台要求确认，在无人值守留下待确认记录", async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "roll-bash-escape-"));
+  const outside = mkdtempSync(join(tmpdir(), "roll-bash-outside-"));
+  context.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+  const outsideMarker = join(outside, "marker.txt");
+  writeFileSync(outsideMarker, "fixture-marker");
+  symlinkSync(outsideMarker, join(root, "escape-link.txt"));
+
+  for (const classifier of [ruleBasedClassifier, withoutKnownSafeClassification(posixProfile)]) {
+    const requests: ApprovalRequest[] = [];
+    const executedCommands: string[] = [];
+    const foregroundExecute = getExecute(
+      settings({ workdir: root }),
+      {
+        policy: new ConfigurableToolPolicy({ defaultMode: "auto" }),
+        requestApproval: async (request) => {
+          requests.push(request);
+          return { approved: false };
+        },
       },
-    },
-    async () => {
-      executed = true;
-      return okResult;
-    },
-    ruleBasedClassifier,
-  );
-  await execute({ command: "pnpm test", workdir: "/etc" }, options());
-  assert.equal(requests.length, 1);
-  assert.equal(executed, false);
+      async (runOpts) => {
+        executedCommands.push(runOpts.command);
+        return okResult;
+      },
+      classifier,
+    );
+
+    await foregroundExecute({ command: "pnpm test" }, options({ toolCallId: "fg-ok-1" }));
+    await foregroundExecute({ command: "git status" }, options({ toolCallId: "fg-ok-2" }));
+    await foregroundExecute(
+      { command: "cat not-created-yet.txt" },
+      options({ toolCallId: "fg-ok-3" }),
+    );
+    assert.deepEqual(executedCommands, ["pnpm test", "git status", "cat not-created-yet.txt"]);
+    assert.equal(requests.length, 0);
+
+    await foregroundExecute(
+      { command: `cat ${outsideMarker}` },
+      options({ toolCallId: "fg-esc-1" }),
+    );
+    await foregroundExecute(
+      { command: "cat escape-link.txt" },
+      options({ toolCallId: "fg-esc-2" }),
+    );
+    await foregroundExecute(
+      { command: "pnpm test", workdir: outside },
+      options({ toolCallId: "fg-esc-3" }),
+    );
+    assert.equal(requests.length, 3);
+    assert.equal(requests[0]?.reason, "访问工作目录以外的路径");
+    assert.equal(requests[1]?.reason, "访问工作目录以外的路径");
+    assert.equal(requests[2]?.reason, "访问工作目录以外的路径");
+    assert.equal(executedCommands.length, 3);
+
+    const unattendedPolicy = new UnattendedToolPolicy(
+      new ConfigurableToolPolicy({ defaultMode: "auto" }),
+    );
+    const unattendedExecuted: string[] = [];
+    const unattendedExecute = getExecute(
+      settings({ workdir: root }),
+      {
+        policy: unattendedPolicy,
+        requestApproval: async () => {
+          assert.fail("无人值守不应触发交互确认回调");
+        },
+      },
+      async (runOpts) => {
+        unattendedExecuted.push(runOpts.command);
+        return okResult;
+      },
+      classifier,
+    );
+
+    const okRun = await unattendedExecute(
+      { command: "pnpm test" },
+      options({ toolCallId: "bg-ok" }),
+    );
+    assert.equal(okRun.isError, false);
+    assert.deepEqual(unattendedExecuted, ["pnpm test"]);
+    assert.deepEqual(unattendedPolicy.deniedConfirmations, []);
+
+    const blockedOutside = await unattendedExecute(
+      { command: `cat ${outsideMarker}` },
+      options({ toolCallId: "bg-esc-1" }),
+    );
+    const blockedLink = await unattendedExecute(
+      { command: "cat escape-link.txt" },
+      options({ toolCallId: "bg-esc-2" }),
+    );
+    assert.equal(blockedOutside.isError, true);
+    assert.equal(blockedLink.isError, true);
+    assert.equal(unattendedExecuted.length, 1);
+    assert.deepEqual(unattendedPolicy.deniedConfirmations, [
+      { agentName: "roll", toolName: "bash", reason: "访问工作目录以外的路径" },
+      { agentName: "roll", toolName: "bash", reason: "访问工作目录以外的路径" },
+    ]);
+  }
 });
 
 test("显式 override roll.bash=auto 时连破坏性命令也无需确认直接执行", async () => {

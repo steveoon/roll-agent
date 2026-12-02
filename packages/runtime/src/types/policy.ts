@@ -1,6 +1,7 @@
 export interface ToolAnnotations {
   readonly readOnlyHint?: boolean;
   readonly destructiveHint?: boolean;
+  readonly escapesWorkspaceHint?: boolean;
 }
 
 export type PolicyAction = "allow" | "confirm" | "deny";

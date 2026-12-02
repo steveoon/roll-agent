@@ -6,6 +6,7 @@ import type { SessionEvent } from "../types/events.ts";
 import type { ToolAnnotations } from "../types/policy.ts";
 import {
   CLASSIFICATION_ANNOTATIONS,
+  isCommandClassification,
   type CommandClassification,
   type CommandClassifier,
 } from "../types/command-classification.ts";
@@ -13,7 +14,7 @@ import { runBashCommand } from "../bash/exec.ts";
 import { withAutoApprovedShellEnv } from "../bash/clean-env.ts";
 import { formatBashResult } from "../bash/format-result.ts";
 import type { ShellProfile, ShellToolName } from "../bash/profile.ts";
-import { isWithinWorkdirRoot } from "../bash/workdir.ts";
+import { escapesWorkdirRoot, isWithinWorkdirRoot } from "../bash/workdir.ts";
 import { boundedIntParam, describeZodIssues } from "./bounded-param.ts";
 import { gateToolCall, type ToolBridgeContext } from "./build-tools.ts";
 import { ToolRegistry } from "./naming.ts";
@@ -61,8 +62,20 @@ export interface BashToolDeps {
   readonly exec?: typeof runBashCommand;
 }
 
-function capturedClassification(value: unknown): CommandClassification {
-  return value === "known-safe" || value === "dangerous" ? value : "unknown";
+function capturedClassification(value: unknown): CommandClassification | undefined {
+  return isCommandClassification(value) ? value : undefined;
+}
+
+function approvalReasonForClassification(
+  classification: CommandClassification,
+): string | undefined {
+  if (classification === "dangerous") {
+    return "破坏性操作";
+  }
+  if (classification === "workspace-escape") {
+    return "访问工作目录以外的路径";
+  }
+  return undefined;
 }
 
 const timeoutMsParam = boundedIntParam({
@@ -137,7 +150,7 @@ async function gateBashCall(
 ): Promise<NormalizedToolResult | undefined> {
   if (ctx.policy) {
     return gateToolCall(ctx, BASH_TOOL_AGENT_NAME, toolName, input, annotations, {
-      includePolicyReason: classification === "dangerous",
+      includePolicyReason: classification === "dangerous" || classification === "workspace-escape",
       ...(explanation !== undefined ? { explanation } : {}),
     });
   }
@@ -145,7 +158,7 @@ async function gateBashCall(
     agentName: BASH_TOOL_AGENT_NAME,
     toolName,
     input,
-    reason: classification === "dangerous" ? "破坏性操作" : undefined,
+    reason: approvalReasonForClassification(classification),
     ...(explanation !== undefined ? { explanation } : {}),
   });
   if (!approval.approved) {
@@ -184,15 +197,17 @@ export function buildBashToolset(
   ) => {
     const { workdir, timeoutMs } = resolveParameters(input);
     const withinWorkdir = isWithinWorkdirRoot(settings.workdir, workdir);
+    const workdirEscapes = !withinWorkdir && escapesWorkdirRoot(settings.workdir, workdir);
     const rawClassification = admittedClassification ?? classifier.classify(input.command, workdir);
-    const classification: CommandClassification = withinWorkdir
-      ? rawClassification
-      : rawClassification === "dangerous"
+    const classification: CommandClassification =
+      rawClassification === "dangerous"
         ? "dangerous"
-        : "unknown";
-    const annotations: ToolAnnotations = withinWorkdir
-      ? CLASSIFICATION_ANNOTATIONS[classification]
-      : { readOnlyHint: false, destructiveHint: true };
+        : workdirEscapes || rawClassification === "workspace-escape"
+          ? "workspace-escape"
+          : withinWorkdir
+            ? rawClassification
+            : "unknown";
+    const annotations: ToolAnnotations = CLASSIFICATION_ANNOTATIONS[classification];
     return {
       workdir,
       withinWorkdir,

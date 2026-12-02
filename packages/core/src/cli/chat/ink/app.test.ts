@@ -3064,3 +3064,114 @@ test("assigning the current old conversation keeps its session open on failure a
   assert.match(lastFrame() ?? "", /current context proof/u);
   unmount();
 });
+
+test("ChatApp initialAutoApprove=true respects scheduled origin and derivedFrom across startup and /resume", async () => {
+  const scheduledDerivedOrigin = {
+    threadId: "sched-thread",
+    origin: {
+      kind: "scheduled" as const,
+      scheduleId: "sched-1",
+      invocationId: "inv-1",
+      attempt: 1,
+      name: "定时清理",
+      cwd: "/tmp",
+      scheduledFor: "2026-12-02T08:00:00.000Z",
+      ledgerDir: "/tmp/schedules",
+    },
+    capturedAt: "2026-12-02T08:05:00.000Z",
+  };
+  const initialForked = switchableFakeSession("forked-from-scheduled");
+  (
+    initialForked.session as unknown as {
+      getDerivedFrom: () => typeof scheduledDerivedOrigin;
+    }
+  ).getDerivedFrom = () => scheduledDerivedOrigin;
+
+  const normalInteractive = switchableFakeSession("normal-interactive", [
+    { role: "user", content: "普通会话上下文证明" },
+  ]);
+  const reopenedForked = switchableFakeSession("reopened-scheduled-discussion", [
+    { role: "user", content: "定时讨论上下文证明" },
+  ]);
+  (
+    reopenedForked.session as unknown as {
+      getDerivedFrom: () => typeof scheduledDerivedOrigin;
+    }
+  ).getDerivedFrom = () => scheduledDerivedOrigin;
+
+  const sessions = new Map<string, AgentSession>([
+    [initialForked.session.id, initialForked.session],
+    [normalInteractive.session.id, normalInteractive.session],
+    [reopenedForked.session.id, reopenedForked.session],
+  ]);
+
+  const statuses: string[] = [];
+  const terminalAgentStatus = createTerminalAgentStatus({
+    enabled: true,
+    write: (s) => {
+      statuses.push(s);
+    },
+  });
+
+  const { stdin, lastFrame, unmount } = render(
+    h(ChatApp, {
+      terminalAgentStatus,
+      session: initialForked.session,
+      model: "test",
+      initialAutoApprove: true,
+      onUserSubmit: () => {},
+      onExit: () => {},
+      sessionSwitching: {
+        loadItems: (currentId) =>
+          [
+            { id: normalInteractive.session.id, title: "普通交互会话", meta: "1 条" },
+            { id: reopenedForked.session.id, title: "讨论：定时清理", meta: "2 条" },
+          ].filter((item) => item.id !== currentId),
+        resume: async (id) => {
+          const next = sessions.get(id);
+          assert.ok(next);
+          return next;
+        },
+        onRetired: () => {},
+      },
+    }),
+  );
+
+  await waitFor(() => assert.equal(statuses.length, 1));
+  // 1. 启动打开 derivedFrom.origin.kind === "scheduled" 的讨论线程时，不自动点亮 ⚡ auto
+  assert.doesNotMatch(plain(lastFrame() ?? ""), AUTO_BADGE_PATTERN);
+
+  // 2. /resume 切换到普通交互会话后，按配置自动点亮 ⚡ auto
+  stdin.write("/resume");
+  await waitFor(() => assert.match(lastFrame() ?? "", /\/resume/u));
+  stdin.write("\r");
+  await waitFor(() => assert.match(lastFrame() ?? "", /普通交互会话/u));
+  stdin.write("\r");
+  await waitFor(() => {
+    const frame = plain(lastFrame() ?? "");
+    assert.match(frame, /普通会话上下文证明/u);
+    assert.match(frame, AUTO_BADGE_PATTERN);
+    assert.equal(initialForked.isClosed(), true);
+  });
+  await delay(50);
+
+  // 3. 再次 /resume 切换到 derivedFrom.origin.kind === "scheduled" 的讨论线程时，自动关闭 ⚡ auto
+  stdin.write("/resume");
+  await waitFor(() => assert.match(lastFrame() ?? "", /\/resume/u));
+  stdin.write("\r");
+  await waitFor(() => assert.match(lastFrame() ?? "", /讨论：定时清理/u));
+  stdin.write("\r");
+  await waitFor(() => {
+    const frame = plain(lastFrame() ?? "");
+    assert.match(frame, /定时讨论上下文证明/u);
+    assert.doesNotMatch(frame, AUTO_BADGE_PATTERN);
+    assert.equal(normalInteractive.isClosed(), true);
+  });
+  await delay(50);
+  stdin.write("confirm switched");
+  await waitFor(() => assert.match(lastFrame() ?? "", /confirm switched/u));
+  stdin.write("\r");
+  await waitFor(() => assert.deepEqual(reopenedForked.sent(), ["confirm switched"]));
+
+  unmount();
+});

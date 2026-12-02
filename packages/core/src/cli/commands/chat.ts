@@ -80,6 +80,7 @@ import {
 } from "../chat/session-picker-format.ts";
 import { clackSessionPicker } from "../utils/clack-session-picker.ts";
 import { diffDisplayNotice, resolveDiffDisplayToggle } from "../chat/diff-display.ts";
+import { resolveSessionAutoApprove } from "../chat/auto-approve.ts";
 import { runBasicScheduleBrowser } from "../chat/basic-schedule-browser.ts";
 import type { ScheduleBrowserPort } from "../chat/schedule-browser.ts";
 import {
@@ -414,7 +415,7 @@ export async function runRepl(
   const rl = createInterface({ input: io.input, output: io.output });
   rl.on("SIGINT", () => rl.close());
   let statusTurn: TerminalAgentTurn | undefined;
-  let autoApprove = io.initialAutoApprove === true;
+  let autoApprove = resolveSessionAutoApprove(io.initialAutoApprove === true, session, store);
   const confirmSource: ChatConfirm =
     io.confirm ??
     (async (message, signal, fullDiff) => {
@@ -622,7 +623,7 @@ export async function runRepl(
             store.deleteThread(previous.id, { onlyIfEmpty: true });
           }
           session.setUserInputAvailable(true);
-          autoApprove = false;
+          autoApprove = resolveSessionAutoApprove(io.initialAutoApprove === true, session, store);
           const previousDiffDisplay = renderer.diffDisplay;
           renderer = new ChatRenderer(
             confirmFn,
@@ -685,7 +686,7 @@ export async function runRepl(
         session = next;
         io.terminalAgentStatus?.resetSession();
         session.setUserInputAvailable(true);
-        autoApprove = io.initialAutoApprove === true;
+        autoApprove = resolveSessionAutoApprove(io.initialAutoApprove === true, session, store);
         const previousDiffDisplay = renderer.diffDisplay;
         renderer = new ChatRenderer(
           confirmFn,
@@ -1188,7 +1189,7 @@ export default defineCommand({
       } else {
         terminalAgentStatus = createInteractiveTerminalAgentStatus(!args.json && !args.server);
         const isNewSession = !args.session && !args.last && fromRun === undefined;
-        const initialAutoApprove = fromRun === undefined && config.chat.autoApprove;
+        const initialAutoApprove = config.chat.autoApprove;
         const summary = await engine.getContextSummary();
         const banner: BannerInfo = {
           version: getCurrentVersion(),

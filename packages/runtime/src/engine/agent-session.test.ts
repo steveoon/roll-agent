@@ -6813,7 +6813,7 @@ test(
         (event) => event.type === "confirmation-required",
       );
       assert.ok(unsafeConfirmation?.type === "confirmation-required");
-      assert.equal(unsafeConfirmation.reason, undefined);
+      assert.equal(unsafeConfirmation.reason, "访问工作目录以外的路径");
       const denied = unsafeEvents.find((event) => event.type === "tool-result");
       assert.equal(denied?.type, "tool-result");
       assert.equal(denied.isError, true);

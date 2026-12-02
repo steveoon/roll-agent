@@ -4,6 +4,7 @@ import { win32 as pathWin32 } from "node:path";
 import { performance } from "node:perf_hooks";
 import type { CommandClassification } from "../types/command-classification.ts";
 import { containsDangerousCommand } from "./classifier/dangerous.ts";
+import { containsEscapingRedirection } from "./classifier/path-audit.ts";
 import { ruleBasedClassifier } from "./classifier/index.ts";
 import { DEFAULT_KILL_GRACE_MS, killProcessGroup } from "./kill.ts";
 import { allocateOutputDumpFile, rollOutputDumpDir } from "./output-dump.ts";
@@ -489,8 +490,14 @@ function createPowerShellProfile(deps: ShellProfileResolutionDeps): ShellProfile
           },
         };
       },
-      classify(command) {
-        return containsDangerousCommand(command, "win32") ? "dangerous" : "unknown";
+      classify(command, workdir) {
+        if (containsDangerousCommand(command, "win32")) {
+          return "dangerous";
+        }
+        if (containsEscapingRedirection(command, workdir, workdir)) {
+          return "workspace-escape";
+        }
+        return "unknown";
       },
       async killTree(pid, _intent, options = {}) {
         await taskkill(pid, taskkillExecutable, spawnImpl, taskkillTimeoutMs, options);

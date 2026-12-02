@@ -808,6 +808,139 @@ test("runRepl initialAutoApprove=true auto-approves until /auto off", async () =
   assert.equal(confirmationMessages.length, 1);
 });
 
+test("runRepl initialAutoApprove=true keeps auto-approve off for scheduled-derived sessions across startup and /resume", async () => {
+  const scheduledDerived = {
+    threadId: "sched-raw-1",
+    origin: {
+      kind: "scheduled" as const,
+      scheduleId: "sched-1",
+      invocationId: "inv-1",
+      attempt: 1,
+      name: "巡检",
+      cwd: "/tmp",
+      scheduledFor: "2026-12-02T08:00:00.000Z",
+      ledgerDir: "/tmp/schedules",
+    },
+    capturedAt: "2026-12-02T08:05:00.000Z",
+  };
+
+  const approved: string[] = [];
+  const confirmationPrompts: string[] = [];
+  let seq = 0;
+
+  function makeConfirmingSession(id: string, derived?: typeof scheduledDerived): AgentSession {
+    return {
+      id,
+      async *send() {
+        seq += 1;
+        yield {
+          type: "confirmation-required",
+          approvalId: `${id}-approval-${String(seq)}`,
+          agentName: "roll",
+          toolName: "bash",
+          input: { command: "rm temp.txt" },
+        } satisfies SessionEvent;
+        yield { type: "message-finish", text: "done" } satisfies SessionEvent;
+      },
+      approve(approvalId: string) {
+        approved.push(approvalId);
+        return true;
+      },
+      reject() {
+        return true;
+      },
+      close: async () => {},
+      getContextWindow: () => undefined,
+      getSkillSummaries: () => [],
+      getDerivedFrom: () => derived,
+      setUserInputAvailable: () => {},
+    } as unknown as AgentSession;
+  }
+
+  const initialForked = makeConfirmingSession("sched-fork-1", scheduledDerived);
+  const normalSession = makeConfirmingSession("normal-1", undefined);
+  const secondForked = makeConfirmingSession("sched-fork-2", scheduledDerived);
+  const sessions = new Map<string, AgentSession>([
+    [initialForked.id, initialForked],
+    [normalSession.id, normalSession],
+    [secondForked.id, secondForked],
+  ]);
+
+  let resumePickIndex = 0;
+  const pickTargets = [normalSession.id, secondForked.id];
+  const store = {
+    updateTitle() {},
+    countMessages() {
+      return 1;
+    },
+    deleteThread() {},
+    listThreads() {
+      return [
+        { id: initialForked.id, title: "讨论1", updatedAt: "2026-12-02T08:06:00.000Z" },
+        { id: normalSession.id, title: "普通会话", updatedAt: "2026-12-02T08:07:00.000Z" },
+        { id: secondForked.id, title: "讨论2", updatedAt: "2026-12-02T08:08:00.000Z" },
+      ];
+    },
+    getThread(id: string) {
+      if (id === normalSession.id) {
+        return { id, title: "普通会话", origin: { kind: "interactive" as const } };
+      }
+      return {
+        id,
+        title: "讨论",
+        origin: { kind: "interactive" as const },
+        derivedFrom: scheduledDerived,
+      };
+    },
+  } as unknown as Parameters<typeof runRepl>[1];
+
+  const input = new PassThrough();
+  const done = runRepl(initialForked, store, false, {
+    input,
+    output: sink(),
+    initialAutoApprove: true,
+    confirm: async (message) => {
+      confirmationPrompts.push(message);
+      return true;
+    },
+    resumeSession: async (threadId) => {
+      const target = sessions.get(threadId);
+      assert.ok(target);
+      return target;
+    },
+    sessionPicker: async () => {
+      const threadId = pickTargets[resumePickIndex];
+      resumePickIndex += 1;
+      return threadId ? { threadId, assignToCurrentProject: false } : undefined;
+    },
+  });
+
+  // 1. 启动在 derivedFrom=scheduled 会话：不会自动批准，必须走 confirm（confirmationPrompts 变为 1）
+  input.write("turn1\n");
+  await delay(20);
+  // 2. /resume 切到普通会话：自动批准生效，不走 confirm（confirmationPrompts 保持 1）
+  input.write("/resume\n");
+  await delay(20);
+  input.write("turn2\n");
+  await delay(20);
+  // 3. /resume 切回 derivedFrom=scheduled 会话：自动批准关闭，再次走 confirm（confirmationPrompts 变为 2）
+  input.write("/resume\n");
+  await delay(20);
+  input.write("turn3\n");
+  await delay(20);
+  input.write("exit\n");
+  input.end();
+
+  await done;
+
+  assert.deepEqual(approved, [
+    "sched-fork-1-approval-1",
+    "normal-1-approval-2",
+    "sched-fork-2-approval-3",
+  ]);
+  assert.equal(confirmationPrompts.length, 2);
+});
+
 test("runRepl shows a cleaned AI explanation before approval details", async () => {
   const input = new PassThrough();
   const approved: string[] = [];
