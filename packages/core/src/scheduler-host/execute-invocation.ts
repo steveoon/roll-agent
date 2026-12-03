@@ -4,10 +4,12 @@ import {
   SCHEDULER_LIMITS,
 } from "@roll-agent/runtime";
 import type {
+  CreateScheduleApprovalActionInput,
   ExecutorIdentity,
   InvocationFailureOutcome,
   InvocationRecord,
   PersistedTrackedGroup,
+  ScheduleApprovalRecord,
   ScheduleRecord,
   ScheduleStore,
 } from "@roll-agent/runtime";
@@ -39,8 +41,10 @@ export type ScheduledTurnOutcome =
   | {
       readonly status: typeof SCHEDULED_TURN_STATUSES.needsConfirmation;
       readonly threadId: string;
+      readonly threadsDir?: string;
       readonly output: string;
       readonly pendingActions: readonly string[];
+      readonly pendingApprovalActions?: readonly CreateScheduleApprovalActionInput[];
     }
   | {
       readonly status: typeof SCHEDULED_TURN_STATUSES.failed;
@@ -101,6 +105,15 @@ export interface ExecuteInvocationOptions {
     phase: InvocationTreeTeardownPhase,
     report: InvocationTreeTeardown,
   ) => void;
+  readonly onApprovalsCreated?: (
+    schedule: ScheduleRecord,
+    approvals: readonly ScheduleApprovalRecord[],
+  ) => Promise<void> | void;
+  readonly onInvocationCompleted?: (input: {
+    readonly schedule: ScheduleRecord;
+    readonly invocation: InvocationRecord;
+    readonly completedAtMs: number;
+  }) => Promise<void> | void;
   readonly executor?: ExecutorIdentity;
   readonly now?: () => number;
   readonly maxOutputExcerptChars?: number;
@@ -279,15 +292,25 @@ export async function executeInvocation(
   if (!isTreeSettled(settled)) {
     return unsettledBy(settled);
   }
+  const completedAtMs = now();
   const written = options.store.completeInvocation({
     id: options.invocationId,
     ownershipToken: options.ownershipToken,
     status: outcome.status,
-    nowMs: now(),
+    nowMs: completedAtMs,
     threadId: outcome.threadId,
+    ...(outcome.status === SCHEDULED_TURN_STATUSES.needsConfirmation &&
+    outcome.threadsDir !== undefined
+      ? { threadsDir: outcome.threadsDir }
+      : {}),
     outputExcerpt: outcome.output.slice(0, maxChars),
     ...(outcome.status === SCHEDULED_TURN_STATUSES.needsConfirmation
-      ? { pendingActions: outcome.pendingActions }
+      ? {
+          pendingActions: outcome.pendingActions,
+          ...(outcome.pendingApprovalActions !== undefined
+            ? { pendingApprovalActions: outcome.pendingApprovalActions }
+            : {}),
+        }
       : {}),
   });
   if (written === COMPLETE_INVOCATION_OUTCOMES.treeUnsettled) {
@@ -295,6 +318,40 @@ export async function executeInvocation(
   }
   if (written !== COMPLETE_INVOCATION_OUTCOMES.written) {
     return { kind: EXECUTE_INVOCATION_KINDS.lostClaim, invocationId: options.invocationId };
+  }
+  if (
+    outcome.status === SCHEDULED_TURN_STATUSES.needsConfirmation &&
+    options.onApprovalsCreated !== undefined
+  ) {
+    const created = options.store.listApprovalsByInvocation(
+      options.invocationId,
+      begun.invocation.attempt,
+      completedAtMs,
+    );
+    if (created.length > 0) {
+      try {
+        await options.onApprovalsCreated(begun.schedule, created);
+      } catch {
+        /* Best-effort notification must never fail invocation settlement. */
+      }
+    }
+  }
+  if (
+    outcome.status === SCHEDULED_TURN_STATUSES.completed &&
+    options.stopSignal?.aborted !== true &&
+    options.onInvocationCompleted !== undefined
+  ) {
+    const latestSchedule = options.store.getSchedule(begun.schedule.id) ?? begun.schedule;
+    const latestInvocation = options.store.getInvocation(options.invocationId) ?? begun.invocation;
+    try {
+      await options.onInvocationCompleted({
+        schedule: latestSchedule,
+        invocation: latestInvocation,
+        completedAtMs,
+      });
+    } catch {
+      /* Best-effort notification must never fail invocation settlement. */
+    }
   }
   return { kind: outcome.status, invocationId: options.invocationId, threadId: outcome.threadId };
 }

@@ -6,9 +6,12 @@ import {
   SCHEDULE_ADD_EXAMPLE,
   SCHEDULE_KILL_CONFIRM,
   deriveScheduleWarnings,
+  describeApprovalStatus,
   describeRunStatus,
   describeScheduleAction,
   describeScheduleActionResult,
+  formatApprovalInputPreview,
+  formatApprovalSummaryTarget,
   getInvocationCancelMode,
   isScheduleUnavailableError,
   type ScheduleAction,
@@ -62,13 +65,17 @@ describe("schedule-state", () => {
   it("keeps one HTTP path per action", () => {
     const actions = Object.keys(SCHEDULE_ACTION_PATHS) as ScheduleAction[];
     assert.deepEqual(actions.sort(), [
+      "approve",
       "cancel",
       "extend",
+      "notify-on-complete",
       "pause",
+      "reject",
       "resume",
       "service-install",
       "service-restart",
       "service-uninstall",
+      "test-notification",
     ]);
     const paths = Object.values(SCHEDULE_ACTION_PATHS);
     assert.equal(new Set(paths).size, paths.length);
@@ -195,6 +202,28 @@ describe("schedule-state", () => {
       tone: "success",
       message: "安装服务已完成。",
     });
+    assert.equal(describeScheduleActionResult("approve", { outcome: "completed" }).tone, "success");
+    assert.equal(describeScheduleActionResult("approve", { outcome: "uncertain" }).tone, "warning");
+    assert.match(
+      describeScheduleActionResult("approve", { outcome: "policy-denied" }).message,
+      /拒绝/u,
+    );
+    assert.deepEqual(
+      describeApprovalStatus({
+        decision: "approved",
+        executionStatus: "uncertain",
+        continuationStatus: "skipped",
+      }),
+      { label: "结果待核实", tone: "error" },
+    );
+    assert.deepEqual(
+      describeApprovalStatus({
+        decision: "approved",
+        executionStatus: "succeeded",
+        continuationStatus: "completed",
+      }),
+      { label: "已放行并完成", tone: "ok" },
+    );
   });
 
   it("shows a runnable schedule add example (prompt is positional, no --prompt flag)", () => {
@@ -209,5 +238,67 @@ describe("schedule-state", () => {
     assert.equal(isScheduleUnavailableError({ status: 404, code: "not_found" }), false);
     assert.equal(isScheduleUnavailableError({ status: 500, code: "schedule_unavailable" }), false);
     assert.equal(isScheduleUnavailableError(new Error("x")), false);
+  });
+
+  it("strips redundant tool prefix from approval summary and pretty-prints JSON input", () => {
+    assert.equal(
+      formatApprovalSummaryTarget("roll.write_file: check-in.txt", "roll.write_file"),
+      "check-in.txt",
+    );
+    assert.equal(
+      formatApprovalSummaryTarget("roll.bash: rm -f /tmp/stale.txt", "roll.bash"),
+      "rm -f /tmp/stale.txt",
+    );
+    assert.equal(formatApprovalSummaryTarget("roll.write_file", "roll.write_file"), undefined);
+    assert.equal(
+      formatApprovalSummaryTarget("custom summary", "roll.write_file"),
+      "custom summary",
+    );
+    assert.equal(
+      formatApprovalInputPreview('{"file_path":"check-in.txt","content":"hi\\n"}'),
+      '{\n  "file_path": "check-in.txt",\n  "content": "hi\\n"\n}',
+    );
+    assert.equal(formatApprovalInputPreview("not-json"), "not-json");
+  });
+
+  it("summarizes test-notification outcomes per channel", () => {
+    const okToast = describeScheduleActionResult("test-notification", {
+      ok: true,
+      webhookFormat: "feishu",
+      desktop: { attempted: true, ok: true },
+      webhook: { attempted: true, ok: true },
+    });
+    assert.equal(okToast.tone, "success");
+    assert.match(okToast.message, /桌面通知：已发送/u);
+    assert.match(okToast.message, /Webhook \(feishu\)：已发送/u);
+
+    const partialToast = describeScheduleActionResult("test-notification", {
+      ok: false,
+      webhookFormat: "feishu",
+      desktop: { attempted: true, ok: true },
+      webhook: {
+        attempted: true,
+        ok: false,
+        error: "飞书 Webhook 返回错误（code=19024）：Key Words Not Found",
+      },
+    });
+    assert.equal(partialToast.tone, "warning");
+    assert.match(partialToast.message, /19024/u);
+
+    const disabledToast = describeScheduleActionResult("test-notification", {
+      ok: false,
+      webhookFormat: "json",
+      desktop: { attempted: false, ok: false },
+      webhook: { attempted: false, ok: false },
+    });
+    assert.equal(disabledToast.tone, "warning");
+    assert.match(disabledToast.message, /未启用任何通知通道/u);
+
+    const notifyToast = describeScheduleActionResult("notify-on-complete", {
+      ok: true,
+      schedule: { notifyOnComplete: "on", notifyOnCompleteDisplay: "开启" },
+    });
+    assert.equal(notifyToast.tone, "success");
+    assert.match(notifyToast.message, /开启/u);
   });
 });

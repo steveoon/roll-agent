@@ -43,6 +43,8 @@ import { DatabaseSync } from "../scheduler-host/database-fixture.test.ts";
 const requestSchema = z.object({
   model: z.string(),
   stream: z.boolean().optional(),
+  enable_thinking: z.boolean().optional(),
+  thinking_budget: z.number().optional(),
   messages: z.array(z.object({ role: z.string(), content: z.unknown().optional() }).passthrough()),
   tools: z.array(z.object({ function: z.object({ name: z.string() }) })).optional(),
 });
@@ -319,6 +321,7 @@ globalThis.fetch = (input, options) => {
                         cwd: b,
                         rounds: 1,
                         maxRun: "1m",
+                        notifyOnComplete: null,
                       }),
                     },
                   },
@@ -542,6 +545,7 @@ await server.connect(new StdioServerTransport());
       installSamplingAgent,
       connectRuntime,
       root,
+      home,
       source,
       a,
       b,
@@ -1425,7 +1429,7 @@ process.stdin.once('data', () => { claim.release(); store.close(); process.stdin
       };
 
       try {
-        assert.equal(client.getInitializationResult().protocolVersion, "1.7");
+        assert.equal(client.getInitializationResult().protocolVersion, "1.8");
         const catalog = await client.listModels();
         assert.ok("defaultEffort" in catalog);
         assert.equal(catalog.defaultEffort, "medium");
@@ -1713,6 +1717,118 @@ process.stdin.once('data', () => { claim.release(); store.close(); process.stdin
       }
 
       assert.deepEqual(providerFailures, []);
+    },
+  );
+
+  test(
+    "real stdio runtime reads disk ModelCatalog cache for future model effort capabilities, context window, and HTTP thinking payload",
+    { timeout: 60_000 },
+    async (t) => {
+      const f = await fixture(t);
+      const cacheDir = join(f.home, ".roll-agent", "cache");
+      mkdirSync(cacheDir, { recursive: true });
+      writeFileSync(
+        join(cacheDir, "model-catalog.json"),
+        JSON.stringify({
+          version: 2,
+          fetchedAt: new Date().toISOString(),
+          providers: {
+            "alibaba-cn": {
+              "qwen9-preview": {
+                context: 2_000_000,
+                reasoning: true,
+                reasoningOptions: [
+                  { type: "effort", values: ["none", "low", "high", "xhigh"] },
+                  { type: "budget_tokens", min: 1, max: 262_144 },
+                ],
+              },
+            },
+          },
+        }),
+      );
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+
+      f.save({
+        ...f.config,
+        llm: {
+          ...f.config.llm,
+          defaultProvider: "qwen",
+          defaultModel: "qwen9-preview",
+          providers: {
+            qwen: {
+              ...f.config.llm.providers.qwen,
+              models: ["qwen9-preview", "qwen-private-only"],
+            },
+          },
+        },
+        runtime: {
+          ...f.config.runtime,
+          thinkingLevel: "off",
+        },
+      });
+
+      const { child, client } = await f.connectRuntime();
+      const completed = new Set<string>();
+      const off = client.onEvent((event) => {
+        if (event.turnId && event.event.type === "turn.completed") {
+          completed.add(event.turnId);
+        }
+      });
+      try {
+        const catalog = await client.listModels();
+        assert.ok("defaultEffort" in catalog);
+        assert.deepEqual(
+          catalog.items.find((item) => item.model === "qwen9-preview")?.effortCapability,
+          { kind: "levels", levels: ["off", "low", "medium", "high"] },
+        );
+        assert.deepEqual(
+          catalog.items.find((item) => item.model === "qwen-private-only")?.effortCapability,
+          { kind: "unknown" },
+        );
+
+        const threadId = (
+          await client.request("thread.create", {
+            requestId: randomUUID(),
+            title: "Dynamic Catalog",
+          })
+        ).thread.id;
+        const initial = await client.getThreadModel({ threadId });
+        assert.ok("effort" in initial);
+        assert.equal(initial.active?.model, "qwen9-preview");
+        assert.equal(initial.active?.contextWindow, 2_000_000);
+        assert.deepEqual(initial.active?.effortCapability, {
+          kind: "levels",
+          levels: ["off", "low", "medium", "high"],
+        });
+
+        const updated = await client.setThreadModel({
+          requestId: randomUUID(),
+          threadId,
+          expectedRevision: initial.revision,
+          configRevision: initial.configRevision,
+          effort: { mode: "explicit", level: "high" },
+        });
+        assert.ok("effort" in updated);
+        assert.equal(updated.status, "applied");
+        assert.equal(updated.active?.effort, "high");
+
+        const turnId = randomUUID();
+        await client.request("turn.start", {
+          requestId: randomUUID(),
+          threadId,
+          turnId,
+          input: { text: "verify qwen9 high thinking" },
+        });
+        await f.wait(child, () => completed.has(turnId), "qwen9 turn completed");
+        const sent = f.requests.at(-1);
+        assert.equal(sent?.model, "qwen9-preview");
+        assert.equal(sent?.enable_thinking, true);
+        assert.equal(sent?.thinking_budget, 16_384);
+      } finally {
+        off();
+        await client.shutdown();
+      }
+      assert.deepEqual(f.failures, []);
     },
   );
 });

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ScheduleToolCreateRequest } from "../host-contracts/schedule-tools.ts";
 import { calendarScheduleSchema, timeZoneSchema } from "../scheduler/calendar.ts";
+import { SCHEDULE_COMPLETION_NOTIFICATION_MODES } from "../scheduler/types.ts";
 
 const interval = z
   .object({
@@ -53,13 +54,21 @@ export const scheduleCreateInputSchema = z
       .nullable()
       .describe("总自动轮数；null 不限。失败、取消、空结果占轮数；同轮重试和手动运行不额外计数"),
     maxRun: z.string().nullable().describe("单轮时长上限，如 1h（60s..24h）；null 使用默认 1 小时"),
+    notifyOnComplete: z
+      .enum([
+        SCHEDULE_COMPLETION_NOTIFICATION_MODES.inherit,
+        SCHEDULE_COMPLETION_NOTIFICATION_MODES.on,
+        SCHEDULE_COMPLETION_NOTIFICATION_MODES.off,
+      ])
+      .nullable()
+      .describe("自动轮次完成后是否通知：inherit=跟随全局，on=开启，off=关闭；null 默认 inherit"),
   })
   .strict();
 
 export function toScheduleCreateRequest(
   input: z.output<typeof scheduleCreateInputSchema>,
 ): ScheduleToolCreateRequest {
-  const { recurrence, startAt, cwd, rounds, maxRun, name, prompt } = input;
+  const { recurrence, startAt, cwd, rounds, maxRun, notifyOnComplete, name, prompt } = input;
   const common = {
     name,
     prompt,
@@ -67,6 +76,7 @@ export function toScheduleCreateRequest(
     ...(cwd === null ? {} : { cwd }),
     ...(rounds === null ? {} : { rounds }),
     ...(maxRun === null ? {} : { maxRun }),
+    ...(notifyOnComplete === null ? {} : { notifyOnComplete }),
   };
   if (recurrence.kind === "interval") return { ...common, every: recurrence.every };
   const calendar = {

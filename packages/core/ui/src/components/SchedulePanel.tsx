@@ -5,14 +5,23 @@ import {
   SCHEDULE_ADD_EXAMPLE,
   SCHEDULE_KILL_CONFIRM,
   deriveScheduleWarnings,
+  describeApprovalStatus,
   describeRunStatus,
   describeScheduleAction,
   describeScheduleActionResult,
+  formatApprovalInputPreview,
+  formatApprovalSummaryTarget,
   getInvocationCancelMode,
   isScheduleUnavailableError,
   type ScheduleAction,
 } from "../lib/schedule-state.ts";
-import type { ScheduleRow, ScheduleRunRow, ScheduleStatusSummary } from "../types.ts";
+import type {
+  ScheduleApprovalRow,
+  ScheduleNotifyOnCompleteMode,
+  ScheduleRow,
+  ScheduleRunRow,
+  ScheduleStatusSummary,
+} from "../types.ts";
 import {
   prepareScheduleExtension,
   type ScheduleExtensionSubmission,
@@ -25,14 +34,24 @@ export interface SchedulePanelProps {
     readonly message: string;
   }) => void;
   readonly onUnavailable: () => void;
+  readonly onPendingApprovalsChange?: (count: number) => void;
 }
 
 const RUNS_LIMIT = 20;
+const APPROVALS_LIMIT = 50;
 
-export function SchedulePanel({ api, onToast, onUnavailable }: SchedulePanelProps) {
+export function SchedulePanel({
+  api,
+  onToast,
+  onUnavailable,
+  onPendingApprovalsChange,
+}: SchedulePanelProps) {
   const [status, setStatus] = useState<ScheduleStatusSummary>();
   const [schedules, setSchedules] = useState<readonly ScheduleRow[]>();
   const [runs, setRuns] = useState<readonly ScheduleRunRow[]>();
+  const [approvals, setApprovals] = useState<readonly ScheduleApprovalRow[]>();
+  const [showResolvedApprovals, setShowResolvedApprovals] = useState(false);
+  const [expandedApproval, setExpandedApproval] = useState<string>();
   const [loadError, setLoadError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const loadingRef = useRef(false);
@@ -64,14 +83,20 @@ export function SchedulePanel({ api, onToast, onUnavailable }: SchedulePanelProp
     loadingRef.current = true;
     setLoading(true);
     try {
-      const [nextStatus, nextSchedules, nextRuns] = await Promise.all([
+      const [nextStatus, nextSchedules, nextRuns, nextApprovals] = await Promise.all([
         api.getScheduleStatus(),
         api.listSchedules(),
         api.listScheduleRuns({ limit: RUNS_LIMIT }),
+        api.listScheduleApprovals({
+          limit: APPROVALS_LIMIT,
+          includeResolved: showResolvedApprovals,
+        }),
       ]);
       setStatus(nextStatus);
       setSchedules(nextSchedules);
       setRuns(nextRuns);
+      setApprovals(nextApprovals);
+      onPendingApprovalsChange?.(nextStatus.pendingApprovals ?? 0);
       setLoadError(undefined);
     } catch (error) {
       if (isScheduleUnavailableError(error)) {
@@ -83,7 +108,7 @@ export function SchedulePanel({ api, onToast, onUnavailable }: SchedulePanelProp
       loadingRef.current = false;
       setLoading(false);
     }
-  }, [api, onUnavailable]);
+  }, [api, onPendingApprovalsChange, onUnavailable, showResolvedApprovals]);
 
   useEffect(() => {
     refresh().catch(() => undefined);
@@ -170,7 +195,8 @@ export function SchedulePanel({ api, onToast, onUnavailable }: SchedulePanelProp
       <p className="section-description">
         查看任务与运行结果，管理开机自启的调度服务。新建任务可以在 roll chat 里直接说（例如「每 30
         分钟帮我检查一次未读消息，执行 20 轮后停止」），也可以使用 CLI：
-        <code>roll schedule add</code>；全局参数（数据目录、并发数）在「定时任务」配置分区调整。
+        <code>roll schedule add</code>
+        ；全局参数（数据目录、并发数、通知开关）在「定时任务」配置分区调整。
       </p>
 
       {acting && busy !== undefined && (
@@ -205,6 +231,77 @@ export function SchedulePanel({ api, onToast, onUnavailable }: SchedulePanelProp
           await runAction(action);
         }}
       />
+
+      <section className="schedule-block" aria-labelledby="schedule-approvals-title">
+        <div className="panel-heading-row">
+          <div>
+            <p className="eyebrow">APPROVAL INBOX</p>
+            <h3 id="schedule-approvals-title">待确认操作</h3>
+          </div>
+          <div className="schedule-approval-header-actions">
+            {status?.pendingApprovals !== undefined && status.pendingApprovals > 0 && (
+              <span className="schedule-pill warn">{String(status.pendingApprovals)} 项待放行</span>
+            )}
+            <button
+              type="button"
+              className="secondary-button schedule-approval-header-btn"
+              disabled={controlsBusy}
+              onClick={() => {
+                runAction("test-notification").catch(() => undefined);
+              }}
+            >
+              测试通知
+            </button>
+            <button
+              type="button"
+              className="text-button"
+              disabled={acting || loading}
+              onClick={() => setShowResolvedApprovals((prev) => !prev)}
+            >
+              {showResolvedApprovals ? "仅看待处理" : "显示历史记录"}
+            </button>
+          </div>
+        </div>
+        {approvals === undefined ? (
+          loading ? (
+            <LoadingRows label="正在读取待确认操作" />
+          ) : (
+            <p className="empty-inline">待确认操作读取失败，请重试。</p>
+          )
+        ) : approvals.length === 0 ? (
+          <p className="empty-inline">
+            {showResolvedApprovals ? "暂无审批记录。" : "当前没有待确认或待核实的定时任务操作。"}
+            <small>
+              定时任务命中删除、路径越界或需确认工具时，会在这里展示完整操作与工作目录供一键放行。
+            </small>
+          </p>
+        ) : (
+          <ul className="schedule-approval-list">
+            {approvals.map((approval) => (
+              <ApprovalItem
+                key={approval.id}
+                approval={approval}
+                busy={taskWritesBlocked}
+                pending={busyTarget === approval.id}
+                expanded={expandedApproval === approval.id}
+                onToggleDetail={() => {
+                  setExpandedApproval(expandedApproval === approval.id ? undefined : approval.id);
+                }}
+                onApprove={() => {
+                  runAction("approve", { id: approval.id }, { target: approval.id }).catch(
+                    () => undefined,
+                  );
+                }}
+                onReject={() => {
+                  runAction("reject", { id: approval.id }, { target: approval.id }).catch(
+                    () => undefined,
+                  );
+                }}
+              />
+            ))}
+          </ul>
+        )}
+      </section>
 
       <section className="schedule-block" aria-labelledby="schedule-tasks-title">
         <div className="panel-heading-row">
@@ -241,6 +338,13 @@ export function SchedulePanel({ api, onToast, onUnavailable }: SchedulePanelProp
                     confirm: submission.confirmation,
                   })
                 }
+                onNotifyChange={(mode) => {
+                  runAction(
+                    "notify-on-complete",
+                    { id: schedule.id, notifyOnComplete: mode },
+                    { target: schedule.id },
+                  ).catch(() => undefined);
+                }}
                 onToggle={() => {
                   if (schedule.status === "completed") return;
                   const action = schedule.status === "active" ? "pause" : "resume";
@@ -407,12 +511,21 @@ interface ScheduleItemProps {
   readonly busy: boolean;
   readonly pending: boolean;
   readonly onToggle: () => void;
+  readonly onNotifyChange: (mode: ScheduleNotifyOnCompleteMode) => void;
   readonly onExtend: (submission: ScheduleExtensionSubmission) => Promise<boolean>;
 }
 
-function ScheduleItem({ schedule, busy, pending, onToggle, onExtend }: ScheduleItemProps) {
+function ScheduleItem({
+  schedule,
+  busy,
+  pending,
+  onToggle,
+  onNotifyChange,
+  onExtend,
+}: ScheduleItemProps) {
   const [extensionOpen, setExtensionOpen] = useState(false);
   const active = schedule.status === "active";
+  const notifyMode: ScheduleNotifyOnCompleteMode = schedule.notifyOnComplete ?? "inherit";
   return (
     <li className={pending ? "is-pending" : undefined}>
       <span className={`status-dot ${active ? "ok" : "off"}`} aria-hidden="true" />
@@ -423,6 +536,8 @@ function ScheduleItem({ schedule, busy, pending, onToggle, onExtend }: ScheduleI
           {schedule.maxRun !== undefined && (
             <span className="schedule-pill neutral">单次 ≤ {schedule.maxRun}</span>
           )}
+          {notifyMode === "on" && <span className="schedule-pill ok">完成通知：开</span>}
+          {notifyMode === "off" && <span className="schedule-pill neutral">完成通知：关</span>}
           {schedule.liveRun !== undefined && (
             <span className="schedule-pill active">
               {schedule.liveRun.mode === "manual" ? "手动运行" : "自动运行"} ·{" "}
@@ -455,20 +570,38 @@ function ScheduleItem({ schedule, busy, pending, onToggle, onExtend }: ScheduleI
           />
         )}
       </div>
-      {schedule.status === "completed" ? (
-        <button
-          type="button"
-          className="text-button"
-          disabled={busy || extensionOpen}
-          onClick={() => setExtensionOpen(true)}
+      <div className="schedule-item-actions">
+        <select
+          className="schedule-notify-select"
+          aria-label={`${schedule.name} 完成通知策略`}
+          value={notifyMode}
+          disabled={busy}
+          onChange={(event) => {
+            const next = event.target.value;
+            if (next === "inherit" || next === "on" || next === "off") {
+              onNotifyChange(next);
+            }
+          }}
         >
-          追加轮数
-        </button>
-      ) : (
-        <button type="button" className="text-button" disabled={busy} onClick={onToggle}>
-          {active ? "暂停" : "恢复"}
-        </button>
-      )}
+          <option value="inherit">完成通知：跟随全局</option>
+          <option value="on">完成通知：开启</option>
+          <option value="off">完成通知：关闭</option>
+        </select>
+        {schedule.status === "completed" ? (
+          <button
+            type="button"
+            className="text-button"
+            disabled={busy || extensionOpen}
+            onClick={() => setExtensionOpen(true)}
+          >
+            追加轮数
+          </button>
+        ) : (
+          <button type="button" className="text-button" disabled={busy} onClick={onToggle}>
+            {active ? "暂停" : "恢复"}
+          </button>
+        )}
+      </div>
     </li>
   );
 }
@@ -546,7 +679,14 @@ interface RunItemProps {
 function RunItem({ run, busy, pending, expanded, onToggleDetail, onCancel }: RunItemProps) {
   const presentation = describeRunStatus(run.status);
   const cancelMode = getInvocationCancelMode(run.status);
-  const detail = run.error ?? run.outputExcerpt;
+  const pendingSummary =
+    run.pendingActions !== undefined && run.pendingActions.length > 0
+      ? `被拦截操作：${run.pendingActions.join("、")}`
+      : undefined;
+  const detailParts = [pendingSummary, run.error ?? run.outputExcerpt].filter(
+    (part): part is string => part !== undefined && part.length > 0,
+  );
+  const detail = detailParts.length > 0 ? detailParts.join("\n\n") : undefined;
   const duration = describeDuration(run);
   return (
     <li className={pending ? "is-pending" : undefined}>
@@ -574,7 +714,13 @@ function RunItem({ run, busy, pending, expanded, onToggleDetail, onCancel }: Run
             className="text-button schedule-detail-toggle"
             onClick={onToggleDetail}
           >
-            {expanded ? "收起详情" : run.error !== undefined ? "查看失败原因" : "查看输出摘要"}
+            {expanded
+              ? "收起详情"
+              : run.error !== undefined
+                ? "查看失败原因"
+                : run.status === "needs_confirmation"
+                  ? "查看拦截与输出"
+                  : "查看输出摘要"}
           </button>
         )}
         {expanded && detail !== undefined && <pre className="schedule-run-detail">{detail}</pre>}
@@ -588,6 +734,168 @@ function RunItem({ run, busy, pending, expanded, onToggleDetail, onCancel }: Run
         >
           {cancelMode === "kill" ? "终止并取消" : "取消"}
         </button>
+      )}
+    </li>
+  );
+}
+
+interface ApprovalItemProps {
+  readonly approval: ScheduleApprovalRow;
+  readonly busy: boolean;
+  readonly pending: boolean;
+  readonly expanded: boolean;
+  readonly onToggleDetail: () => void;
+  readonly onApprove: () => void;
+  readonly onReject: () => void;
+}
+
+function ApprovalItem({
+  approval,
+  busy,
+  pending,
+  expanded,
+  onToggleDetail,
+  onApprove,
+  onReject,
+}: ApprovalItemProps) {
+  const presentation = describeApprovalStatus(approval);
+  const summaryTarget = formatApprovalSummaryTarget(approval.summary, approval.tool);
+  const detailSections: Array<{ readonly title: string; readonly body: string }> = [];
+  if (approval.inputJson !== undefined) {
+    detailSections.push({
+      title: "原始参数",
+      body: formatApprovalInputPreview(approval.inputJson),
+    });
+  }
+  if (approval.executionOutputExcerpt !== undefined) {
+    const exit =
+      approval.executionExitCode === undefined
+        ? ""
+        : `（退出码 ${String(approval.executionExitCode)}）`;
+    detailSections.push({
+      title: `已批准操作输出${exit}`,
+      body: approval.executionOutputExcerpt,
+    });
+  }
+  if (approval.executionError !== undefined) {
+    detailSections.push({ title: "执行说明", body: approval.executionError });
+  }
+  if (approval.continuationOutputExcerpt !== undefined) {
+    detailSections.push({ title: "续跑汇总", body: approval.continuationOutputExcerpt });
+  }
+  if (approval.continuationError !== undefined) {
+    detailSections.push({ title: "续跑异常", body: approval.continuationError });
+  }
+  const hasDetail = detailSections.length > 0;
+  const isActionable = approval.decision === "pending";
+  const cardClasses = [
+    "schedule-approval-card",
+    isActionable ? "is-actionable" : undefined,
+    approval.executionStatus === "uncertain" ? "is-uncertain" : undefined,
+    pending ? "is-pending" : undefined,
+  ]
+    .filter((value): value is string => value !== undefined)
+    .join(" ");
+
+  return (
+    <li className={cardClasses}>
+      <div className="schedule-approval-card-head">
+        <div className="schedule-approval-card-title">
+          <span className={`schedule-pill ${presentation.tone}`}>{presentation.label}</span>
+          <strong>{approval.scheduleName}</strong>
+          {approval.reason !== undefined && (
+            <span className="schedule-approval-reason">{approval.reason}</span>
+          )}
+        </div>
+        <time className="schedule-approval-time" dateTime={approval.createdAt}>
+          {formatTime(approval.createdAt)}
+        </time>
+      </div>
+
+      <div className="schedule-approval-body">
+        <div className="schedule-approval-command">
+          <span className="schedule-approval-tool">{approval.tool}</span>
+          {summaryTarget !== undefined && (
+            <code className="schedule-approval-target">{summaryTarget}</code>
+          )}
+        </div>
+
+        <dl className="schedule-approval-meta">
+          <dt>工作目录</dt>
+          <dd>
+            <code>{approval.cwd}</code>
+          </dd>
+          <dt>审批编号</dt>
+          <dd>
+            <code>
+              {approval.id}
+              {approval.executionExitCode !== undefined
+                ? ` · 退出码 ${String(approval.executionExitCode)}`
+                : ""}
+            </code>
+          </dd>
+        </dl>
+
+        {!approval.replayable && isActionable && (
+          <p className="schedule-approval-notice">
+            {approval.nonReplayableReason ?? "该操作不支持离线一键重放，可拒绝后手动处理。"}
+          </p>
+        )}
+        {approval.executionStatus === "uncertain" && (
+          <p className="schedule-approval-notice">
+            {approval.executionError ??
+              "结果待核实：原执行进程在中途退出，未自动重试，请人工核实操作是否已生效。"}
+          </p>
+        )}
+
+        {expanded && hasDetail && (
+          <div className="schedule-approval-detail-list">
+            {detailSections.map((section) => (
+              <div className="schedule-approval-detail-section" key={section.title}>
+                <span className="schedule-approval-detail-label">{section.title}</span>
+                <pre className="schedule-run-detail">{section.body}</pre>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {(hasDetail || isActionable) && (
+        <div className="schedule-approval-footer">
+          {hasDetail && (
+            <button
+              type="button"
+              className="text-button schedule-approval-detail-toggle"
+              aria-expanded={expanded}
+              onClick={onToggleDetail}
+            >
+              <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+              {expanded ? "收起详情" : "查看参数与执行结果"}
+            </button>
+          )}
+          {isActionable && (
+            <div className="schedule-approval-actions">
+              <button
+                type="button"
+                className="secondary-button danger-action schedule-approval-btn"
+                disabled={busy}
+                onClick={onReject}
+              >
+                拒绝
+              </button>
+              {approval.replayable && (
+                <button
+                  type="button"
+                  className="primary-button schedule-approval-btn"
+                  disabled={busy}
+                  onClick={onApprove}
+                >
+                  放行并续跑
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       )}
     </li>
   );

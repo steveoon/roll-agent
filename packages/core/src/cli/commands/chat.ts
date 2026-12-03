@@ -80,8 +80,15 @@ import {
 } from "../chat/session-picker-format.ts";
 import { clackSessionPicker } from "../utils/clack-session-picker.ts";
 import { diffDisplayNotice, resolveDiffDisplayToggle } from "../chat/diff-display.ts";
+import { resolveSessionAutoApprove } from "../chat/auto-approve.ts";
 import { runBasicScheduleBrowser } from "../chat/basic-schedule-browser.ts";
 import type { ScheduleBrowserPort } from "../chat/schedule-browser.ts";
+import { runBasicApprovalBrowser } from "../chat/basic-approval-browser.ts";
+import {
+  formatStartupApprovalNotice,
+  type ScheduleApprovalPort,
+} from "../chat/approval-browser.ts";
+import { createScheduleApprovalPort } from "../../scheduler-host/schedule-approval-port.ts";
 import {
   backfillScheduledThreads,
   continueScheduledThread,
@@ -138,6 +145,7 @@ interface ReplIo {
   readonly output: Writable;
   readonly confirm?: ChatConfirm;
   readonly userInputPrompt?: ChatUserInputPrompt;
+  readonly initialAutoApprove?: boolean;
   readonly signal?: AbortSignal;
   readonly resumeSession?: (
     threadId: string,
@@ -146,6 +154,7 @@ interface ReplIo {
   readonly sessionPicker?: typeof clackSessionPicker;
   readonly onActiveSessionChange?: (session: AgentSession) => void;
   readonly scheduleBrowser?: ScheduleBrowserPort;
+  readonly approvalBrowser?: ScheduleApprovalPort;
 }
 
 function printChatJson(result: ChatCommandResult): void {
@@ -225,6 +234,7 @@ export async function runServer(
     RuntimeServer,
     createStdioConnection,
   } = runtime;
+  const modelCatalog = runtime.createDefaultModelCatalog(runtime.defaultModelCatalogCachePath());
   let calls: ReturnType<typeof resolveChatLlmCalls>;
   try {
     calls = resolveChatLlmCalls(
@@ -235,6 +245,7 @@ export async function runServer(
       config.runtime.thinkingLevel,
       config.runtime.compaction.thinkingLevel,
       config.runtime.compaction.strategy === "summarize",
+      modelCatalog.data(),
     );
   } catch (error) {
     if (!(error instanceof UnsupportedThinkingLevelError)) throw error;
@@ -247,6 +258,7 @@ export async function runServer(
   const display = resolveReasoningPresentation(model, providerOptions);
   const store = createOwnedThreadStore(runtime, config.runtime.threadsDir, "runtime");
   const chatCliScope = createChatCliScope();
+  const catalogRefreshController = new AbortController();
   let engine: ReturnType<typeof createRuntimeChatEngine> | undefined;
   let signalScope: ChatEngineSignalScope | undefined;
   try {
@@ -257,6 +269,7 @@ export async function runServer(
       model,
       store,
       surface: CHAT_ENGINE_SURFACES.server,
+      modelCatalog,
       ...(configContext === undefined ? {} : { configContext }),
       ...(display || readBoundConfig !== undefined ? { resolveReasoningPresentation } : {}),
       shellEnv: chatCliScope.env,
@@ -278,6 +291,7 @@ export async function runServer(
               { provider, model: modelName },
               readBoundConfig,
               activeEngine,
+              { modelCatalog },
             ),
           }),
       attachmentStore: new AttachmentStore({
@@ -294,7 +308,17 @@ export async function runServer(
       runtimeClientRequests,
     });
 
+    modelCatalog
+      .refreshIfStale(catalogRefreshController.signal)
+      .then((result) => {
+        log.debug(`model catalog refresh: ${result}`);
+      })
+      .catch((error: unknown) => {
+        log.debug(`model catalog refresh failed: ${String(error)}`);
+      });
+
     connection.onClose(() => {
+      catalogRefreshController.abort();
       server
         .abortAll()
         .then(() => activeEngine.dispose())
@@ -320,6 +344,7 @@ export async function runServer(
     });
     signalScope.setEngine(activeEngine);
   } catch (error) {
+    catalogRefreshController.abort();
     signalScope?.dispose();
     await engine?.dispose().catch(() => {});
     chatCliScope.dispose();
@@ -397,6 +422,7 @@ export async function runRepl(
   const rl = createInterface({ input: io.input, output: io.output });
   rl.on("SIGINT", () => rl.close());
   let statusTurn: TerminalAgentTurn | undefined;
+  let autoApprove = resolveSessionAutoApprove(io.initialAutoApprove === true, session, store);
   const confirmSource: ChatConfirm =
     io.confirm ??
     (async (message, signal, fullDiff) => {
@@ -407,6 +433,9 @@ export async function runRepl(
       return approved;
     });
   const confirmFn: ChatConfirm = async (message, signal, fullDiff) => {
+    if (autoApprove) {
+      return signal?.aborted !== true;
+    }
     const waiting = signal?.aborted !== true;
     if (waiting) statusTurn?.wait("permission");
     try {
@@ -467,6 +496,17 @@ export async function runRepl(
   let availableSkills = session.getSkillSummaries();
   session.setUserInputAvailable(true);
   log.info("进入多轮对话（输入 exit / quit 或 Ctrl-C 退出，/compact 手动压缩上下文）");
+  if (io.approvalBrowser !== undefined) {
+    try {
+      const approvalSummary = await io.approvalBrowser.countActionable();
+      const startupNotice = formatStartupApprovalNotice(approvalSummary);
+      if (startupNotice !== undefined) {
+        log.warn(startupNotice);
+      }
+    } catch {
+      /* Best-effort startup reminder: never interrupt chat startup. */
+    }
+  }
 
   let lastConnectionFailure: string | undefined;
   const reportConnectionFailure = () => {
@@ -537,6 +577,21 @@ export async function runRepl(
         log.info(diffDisplayNotice(next));
         continue;
       }
+      if (input === "/auto" || input.startsWith("/auto ")) {
+        const arg = input.slice("/auto".length).trim().toLowerCase();
+        if (arg === "on") {
+          autoApprove = true;
+        } else if (arg === "off") {
+          autoApprove = false;
+        } else if (arg === "") {
+          autoApprove = !autoApprove;
+        } else {
+          log.warn("用法: /auto [on|off]");
+          continue;
+        }
+        log.info(autoApprove ? "已开启会话自动批准（⚡ auto）" : "已关闭会话自动批准");
+        continue;
+      }
       if (input === "/skills") {
         log.info(formatSkillList(availableSkills, (process.stdout.columns || 96) - 2));
         continue;
@@ -586,6 +641,7 @@ export async function runRepl(
             store.deleteThread(previous.id, { onlyIfEmpty: true });
           }
           session.setUserInputAvailable(true);
+          autoApprove = resolveSessionAutoApprove(io.initialAutoApprove === true, session, store);
           const previousDiffDisplay = renderer.diffDisplay;
           renderer = new ChatRenderer(
             confirmFn,
@@ -597,6 +653,29 @@ export async function runRepl(
           availableSkills = session.getSkillSummaries();
           titled = true;
           log.info(`已基于执行快照创建讨论 ${session.id}；当前工作目录：${process.cwd()}`);
+        }
+        continue;
+      }
+      if (input === "/approvals" || input.startsWith("/approvals ")) {
+        const arg = input.slice("/approvals".length).trim().toLowerCase();
+        if (arg !== "" && arg !== "all") {
+          log.warn("用法: /approvals [all]");
+          continue;
+        }
+        if (io.approvalBrowser === undefined) {
+          log.info("当前入口不支持定时任务待确认审批");
+          continue;
+        }
+        rl.pause();
+        try {
+          await runBasicApprovalBrowser(io.approvalBrowser, {
+            input: io.input,
+            output: io.output,
+            initialIncludeHistory: arg === "all",
+            ...(io.signal ? { signal: io.signal } : {}),
+          });
+        } catch (error) {
+          log.error(`查看失败：${error instanceof Error ? error.message : String(error)}`);
         }
         continue;
       }
@@ -648,6 +727,7 @@ export async function runRepl(
         session = next;
         io.terminalAgentStatus?.resetSession();
         session.setUserInputAvailable(true);
+        autoApprove = resolveSessionAutoApprove(io.initialAutoApprove === true, session, store);
         const previousDiffDisplay = renderer.diffDisplay;
         renderer = new ChatRenderer(
           confirmFn,
@@ -1061,6 +1141,7 @@ export default defineCommand({
         return text;
       };
       const scheduleBrowser = createScheduleBrowserPort({ config, runtime, engine: chatEngine });
+      const approvalBrowser = createScheduleApprovalPort({ config, runtime });
       const resumeSession = async (
         threadId: string,
         assignToCurrentProject = false,
@@ -1150,6 +1231,7 @@ export default defineCommand({
       } else {
         terminalAgentStatus = createInteractiveTerminalAgentStatus(!args.json && !args.server);
         const isNewSession = !args.session && !args.last && fromRun === undefined;
+        const initialAutoApprove = config.chat.autoApprove;
         const summary = await engine.getContextSummary();
         const banner: BannerInfo = {
           version: getCurrentVersion(),
@@ -1206,6 +1288,7 @@ export default defineCommand({
               },
               refreshSubscriptionModels,
               connection: chatConnection,
+              modelCatalog,
             });
             await runInkRepl(session, store, isNewSession, {
               terminalAgentStatus,
@@ -1221,6 +1304,7 @@ export default defineCommand({
               banner,
               initialThinkingLevel: config.runtime.thinkingLevel,
               initialThinkingDisplay: config.chat.thinkingDisplay,
+              initialAutoApprove,
               onStarted: () => {
                 usedInk = true;
               },
@@ -1229,6 +1313,7 @@ export default defineCommand({
               onThinkingChange: modelControls.onThinkingChange,
               resumeSession,
               scheduleBrowser,
+              approvalBrowser,
               onActiveSessionChange: (next) => {
                 session = next;
                 sessionForCleanup = next;
@@ -1290,9 +1375,11 @@ export default defineCommand({
             output: process.stdout,
             connection: chatConnection,
             beforeSend: sessionPreparation.prepare,
+            initialAutoApprove,
             signal: signalScope.signal,
             resumeSession,
             scheduleBrowser,
+            approvalBrowser,
             onActiveSessionChange: (next) => {
               session = next;
               sessionForCleanup = next;

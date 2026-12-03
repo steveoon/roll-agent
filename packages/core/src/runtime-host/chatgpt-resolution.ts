@@ -3,11 +3,13 @@ import { ChatGptConnection } from "./chatgpt-connection.ts";
 import { createChatGptTurnRecovery } from "./chatgpt-turn-recovery.ts";
 import { ChatGptAuthError } from "../auth/chatgpt/errors.ts";
 import type { EngineModelSwitch } from "@roll-agent/runtime";
+import type { ModelCatalogData } from "@roll-agent/runtime/model-catalog";
 import type { RollConfig } from "../config/schema.ts";
 import { getChatGptAuthService } from "../auth/chatgpt/service.ts";
 import { createChatGptModel } from "../llm/chatgpt-model.ts";
 import { assertChatGptFastModeSupported, withChatGptFastMode } from "../llm/chatgpt-fast-mode.ts";
 import { providerAcceptsToolSchemaIssues } from "../llm/providers.ts";
+import { readDiskModelCatalogData } from "../llm/disk-model-catalog.ts";
 import { chatGptThinkingLevels } from "../llm/thinking-levels.ts";
 import type { LlmModelChoice } from "../llm/model-choices.ts";
 import { listLlmModelChoices } from "../llm/model-choices.ts";
@@ -45,6 +47,7 @@ export async function resolveInteractiveChatLlm(
     readonly deferConnection?: boolean;
     readonly enableRecovery?: boolean;
     readonly connection?: ChatGptConnection;
+    readonly catalogData?: ModelCatalogData;
   } = {},
 ): Promise<InteractiveChatLlm> {
   const provider = config.runtime.provider ?? config.llm.defaultProvider;
@@ -62,6 +65,7 @@ export async function resolveInteractiveChatLlm(
         config.runtime.thinkingLevel,
         config.runtime.compaction.thinkingLevel,
         config.runtime.compaction.strategy === "summarize",
+        options.catalogData ?? readDiskModelCatalogData(),
       ),
     };
   }
@@ -207,8 +211,16 @@ export async function resolveInteractiveChatSwitch(
   accountId?: string,
   auth?: ChatGptAuth,
   connection?: ChatGptConnection,
+  catalogData?: ModelCatalogData,
 ): Promise<EngineModelSwitch> {
-  if (choice.provider !== "chatgpt") return resolveChatLlmSwitch(config, choice, thinkingLevel);
+  if (choice.provider !== "chatgpt") {
+    return resolveChatLlmSwitch(
+      config,
+      choice,
+      thinkingLevel,
+      catalogData ?? readDiskModelCatalogData(),
+    );
+  }
   const resolution = await resolveInteractiveChatLlm(
     {
       ...config,

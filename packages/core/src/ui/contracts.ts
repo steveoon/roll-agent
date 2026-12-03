@@ -102,13 +102,18 @@ export interface RollUiScheduleController {
   getStatus(): Awaitable<unknown>;
   listSchedules(): Awaitable<unknown>;
   listRuns(request: unknown): Awaitable<unknown>;
+  listApprovals(request: unknown): Awaitable<unknown>;
   installService(): Awaitable<unknown>;
   restartService(): Awaitable<unknown>;
   uninstallService(): Awaitable<unknown>;
   pauseSchedule(request: unknown): Awaitable<unknown>;
   resumeSchedule(request: unknown): Awaitable<unknown>;
   extendSchedule(request: unknown): Awaitable<unknown>;
+  setNotifyOnComplete(request: unknown): Awaitable<unknown>;
   cancelInvocation(request: unknown): Awaitable<unknown>;
+  approveApproval(request: unknown): Awaitable<unknown>;
+  rejectApproval(request: unknown): Awaitable<unknown>;
+  testNotification(): Awaitable<unknown>;
 }
 
 export interface RollUiStaticAsset {

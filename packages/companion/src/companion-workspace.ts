@@ -145,7 +145,11 @@ export class ThreadEffortUnsupportedError extends Error {
 }
 
 function supportsAppResultsRuntimeProtocol(version: string | undefined): boolean {
-  return version === "1.5" || version === "1.6" || version === "1.7";
+  return version === "1.5" || version === "1.6" || version === "1.7" || version === "1.8";
+}
+
+function supportsThreadEffortRuntimeProtocol(version: string | undefined): boolean {
+  return version === "1.7" || version === "1.8";
 }
 
 function parseRelayThreadEffortGetParamsV14(input: unknown): RelayThreadEffortGetParamsV14 {
@@ -790,7 +794,10 @@ export class CompanionWorkspace {
       case RELAY_REQUEST_METHODS_V14.threadEffortGet: {
         const params = parseRelayThreadEffortGetParamsV14(request.params);
         const negotiated = this.client.getInitializationResult?.().protocolVersion;
-        if ((negotiated !== undefined && negotiated !== "1.7") || !this.client.getThreadModel) {
+        if (
+          (negotiated !== undefined && !supportsThreadEffortRuntimeProtocol(negotiated)) ||
+          !this.client.getThreadModel
+        ) {
           throw new ThreadEffortUnsupportedError();
         }
         const status = await this.client.getThreadModel(params);
@@ -802,7 +809,10 @@ export class CompanionWorkspace {
       case RELAY_REQUEST_METHODS_V14.threadEffortSet: {
         const params = parseRelayThreadEffortSetParamsV14(request.params);
         const negotiated = this.client.getInitializationResult?.().protocolVersion;
-        if ((negotiated !== undefined && negotiated !== "1.7") || !this.client.setThreadModel) {
+        if (
+          (negotiated !== undefined && !supportsThreadEffortRuntimeProtocol(negotiated)) ||
+          !this.client.setThreadModel
+        ) {
           throw new ThreadEffortUnsupportedError();
         }
         const setInput: LatestRuntimeMethodInput<"thread.model.set"> = {

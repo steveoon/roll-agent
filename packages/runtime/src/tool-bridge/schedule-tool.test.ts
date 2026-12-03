@@ -23,7 +23,13 @@ import {
 
 const EXEC_OPTIONS = { toolCallId: "t1", messages: [] } as unknown as ToolExecutionOptions<unknown>;
 const SESSION_CWD = "/workspace/demo";
-const CREATE_DEFAULTS = { startAt: null, cwd: null, rounds: null, maxRun: null };
+const CREATE_DEFAULTS = {
+  startAt: null,
+  cwd: null,
+  rounds: null,
+  maxRun: null,
+  notifyOnComplete: null,
+};
 
 const READY: ScheduleExecutionReadiness = {
   daemonRunning: false,
@@ -667,6 +673,30 @@ test("finite rounds survive admission capture and confirmation, and are shown in
   assert.match(String(harness.approvalRequests[0]?.input.lifecycle), /结算完毕自动结束/u);
   assert.equal(harness.createCalls[0]?.maxRounds, 20);
   assert.match(String(result.output), /最多自动执行 20 轮/u);
+});
+
+test("notifyOnComplete passes through schedule_create confirmation and admission", async () => {
+  const admission = { ...admissionFixture(), notifyOnComplete: "on" as const };
+  const harness = makeHarness({
+    policy: fixedPolicy({ action: "confirm", reason: "确认" }),
+    capture: () => admission,
+  });
+  const result = await harness.execute(SCHEDULE_CREATE_TOOL_ID, {
+    name: "早间日报",
+    prompt: "生成日报",
+    ...CREATE_DEFAULTS,
+    recurrence: { kind: "interval", every: "1d" },
+    notifyOnComplete: "on",
+  });
+  assert.equal(result.isError, false);
+  assert.deepEqual(harness.captureCalls[0], {
+    name: "早间日报",
+    prompt: "生成日报",
+    every: "1d",
+    notifyOnComplete: "on",
+  });
+  assert.match(String(harness.approvalRequests[0]?.input.notifyOnComplete), /开启/u);
+  assert.equal(harness.createCalls[0]?.notifyOnComplete, "on");
 });
 
 test("invalid rounds are rejected before admission, approval or writes", async () => {

@@ -12,6 +12,7 @@ const record: ScheduleRecord = {
   status: "active",
   maxRounds: 20,
   roundsStarted: 7,
+  notifyOnComplete: "inherit",
   authorityDigest: undefined,
   maxRunMs: undefined,
   nextRunAtMs: undefined,

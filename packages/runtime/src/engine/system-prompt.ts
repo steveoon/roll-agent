@@ -47,6 +47,11 @@ export interface ScheduleToolPromptIds {
   readonly list: string;
 }
 
+export interface ClientUiToolPromptIds {
+  readonly inspect: string;
+  readonly update: string;
+}
+
 export interface BuildChatSystemPromptOptions {
   readonly skills?: readonly SkillPromptSummary[];
   readonly skillToolId?: string;
@@ -60,6 +65,7 @@ export interface BuildChatSystemPromptOptions {
   readonly agentCount?: number;
   readonly agentOnboarding?: AgentOnboardingPromptInfo;
   readonly userInputToolId?: string;
+  readonly clientUiToolIds?: ClientUiToolPromptIds;
   readonly fileToolIds?: FileToolPromptIds;
   readonly workspaceInstructions?: WorkspaceInstructions;
 }
@@ -179,6 +185,18 @@ function buildUserInputSection(toolId: string): string {
     "- control 与 option 使用稳定、通用的 ID；不得硬编码某个云厂商、部署平台或业务系统。",
     "- 绝不请求密码、令牌、密钥、认证信息或文件选择。该工具可用时，不要用普通文本模拟表单。",
     "- 用户取消属于正常结果；尊重取消，不要立即重复索取同一信息。",
+  ].join("\n");
+}
+
+function buildClientUiSection(ids: ClientUiToolPromptIds): string {
+  return [
+    "# 客户端界面与自由工作台",
+    `- 用户要求调整当前桌面端配色、紧凑度、工具栏快捷按钮，或希望构建可视化交互面板（如数据筛选表、看板、表单、对比视图）及代操作面板控件时，使用 ${ids.inspect} 与 ${ids.update}。`,
+    `- 首次定制或代操作前直接无参调用 ${ids.inspect}（默认即返回实时状态快照、catalog 组件/联动契约与已挂载组件的 actions 参数签名）。`,
+    "- 严守空间边界：主界面壳层（shell）仅做克制的主题、密度与工具栏快捷指令调整；复杂自定义布局与业务交互一律放入右侧专属“自由工作台”（workbench）。",
+    '- 多工作台与快捷按钮归属：客户端支持多命名工作台并存（见快照 workbench.savedWorkbenches 与 activeWorkbenchId）；用户要求新建另一个工作台时传 intent="create" 避免覆盖旧面板，要求切回或删除已有工作台时传 intent="switch" 或 intent="delete" 且必须显式填写目标非空 workbenchId；与特定工作台强相关的快捷动作优先放入 workbench.quickActions（随工作台切换自动显隐），通用动作才放入全局 shell.quickActions。',
+    `- 乐观并发保护：基于已有快照更新工作台/壳层或调用 act 代操作控件时，将最近一次快照返回的 revision 作为 expectedRevision 传入，避免旧快照生成的完整面板覆盖用户刚做的勾选或编辑；若因版本滞后收到 status="rejected"，先重新调用 ${ids.inspect} 合并用户最新状态后再提交。`,
+    '- 确定性错误与零源码纪律：客户端对未知属性、非法枚举、跨组件引用错误及错误的 act 动作参数均会立即返回 status="rejected" 并附带允许字段/参数提示；收到参数类型错误或 status="rejected" 时严禁原样重试同一错误载荷，必须直接依据返回的 issues、catalog 与 stateTree 中的动作签名修正调用，严禁假设用户机器存在客户端源码或通过搜索本地仓库代码来推断界面协议。',
   ].join("\n");
 }
 
@@ -327,6 +345,12 @@ export function buildChatSystemPrompt(options: BuildChatSystemPromptOptions = {}
   if (options.userInputToolId !== undefined) {
     sections.push(buildUserInputSection(options.userInputToolId));
   }
+  if (
+    options.clientUiToolIds !== undefined &&
+    options.hostMode !== CAPABILITY_HOST_MODES.background
+  ) {
+    sections.push(buildClientUiSection(options.clientUiToolIds));
+  }
   if (options.hostMode === CAPABILITY_HOST_MODES.background) {
     sections.push(UNATTENDED_SECTION);
   }
@@ -349,6 +373,11 @@ export function buildChatSystemPromptFromManifest(
   const installToolId = findCapabilityToolId(manifest, CAPABILITY_TOOL_ROLES.agentInstall);
   const transcriptToolId = findCapabilityToolId(manifest, CAPABILITY_TOOL_ROLES.transcriptRead);
   const userInputToolId = findCapabilityToolId(manifest, CAPABILITY_TOOL_ROLES.userInput);
+  const clientUiInspectToolId = findCapabilityToolId(
+    manifest,
+    CAPABILITY_TOOL_ROLES.clientUiInspect,
+  );
+  const clientUiUpdateToolId = findCapabilityToolId(manifest, CAPABILITY_TOOL_ROLES.clientUiUpdate);
   const scheduleCreateToolId = findCapabilityToolId(manifest, CAPABILITY_TOOL_ROLES.scheduleCreate);
   const scheduleExtendToolId = findCapabilityToolId(manifest, CAPABILITY_TOOL_ROLES.scheduleExtend);
   const scheduleListToolId = findCapabilityToolId(manifest, CAPABILITY_TOOL_ROLES.scheduleList);
@@ -406,6 +435,14 @@ export function buildChatSystemPromptFromManifest(
     agentCount: manifest.agentCount,
     hostMode: manifest.lifecycle.hostMode,
     ...(userInputToolId ? { userInputToolId } : {}),
+    ...(clientUiInspectToolId && clientUiUpdateToolId
+      ? {
+          clientUiToolIds: {
+            inspect: clientUiInspectToolId,
+            update: clientUiUpdateToolId,
+          },
+        }
+      : {}),
     ...(scheduleListToolId
       ? {
           scheduleToolIds: {

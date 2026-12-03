@@ -47,6 +47,11 @@ test("createInitialState defaults thinking display to collapsed and honors overr
     createInitialState("qwen", undefined, { thinkingDisplay: "expanded" }).thinkingDisplay,
     "expanded",
   );
+  assert.equal(createInitialState("qwen", undefined).status.autoApprove, false);
+  assert.equal(
+    createInitialState("qwen", undefined, { autoApprove: true }).status.autoApprove,
+    true,
+  );
 });
 
 test("set-thinking-display switches how completed thinking is rendered", () => {

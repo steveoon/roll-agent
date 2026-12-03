@@ -1,3 +1,4 @@
+import type { ModelCatalogData } from "@roll-agent/runtime/model-catalog";
 import type { EnvironmentDiagnostics } from "../../src/config/environment-diagnostic-schema.ts";
 export type JsonObject = Record<string, unknown>;
 export type ConfigPathSegment = string | number;
@@ -66,6 +67,7 @@ export interface ConfigRecordCatalogNode extends ConfigCatalogNodeBase {
   readonly kind: "record";
   readonly value: ConfigCatalogNode;
   readonly keyOptions?: readonly ConfigRecordKeyOption[];
+  readonly keySuggestions?: readonly ConfigRecordKeyOption[];
 }
 
 export interface ConfigArrayCatalogNode extends ConfigCatalogNodeBase {
@@ -128,6 +130,7 @@ export interface RollConfigCatalog {
   readonly schemaVersion: 1;
   readonly root: ConfigObjectCatalogNode;
   readonly agents: readonly AgentConfigCatalog[];
+  readonly modelCatalog?: ModelCatalogData;
 }
 
 export interface ConfigApplicationSnapshot {
@@ -287,8 +290,11 @@ export interface ScheduleStatusSummary {
     readonly paused: number;
     readonly completed: number;
   };
+  readonly pendingApprovals?: number;
   readonly nextWakeAt?: string;
 }
+
+export type ScheduleNotifyOnCompleteMode = "inherit" | "on" | "off";
 
 export interface ScheduleRow {
   readonly timeZone?: string;
@@ -296,6 +302,8 @@ export interface ScheduleRow {
   readonly lastRunAtDisplay?: string;
   readonly rounds: { readonly max: number | null; readonly started: number };
   readonly roundsDisplay: string;
+  readonly notifyOnComplete?: ScheduleNotifyOnCompleteMode;
+  readonly notifyOnCompleteDisplay?: string;
   readonly id: string;
   readonly name: string;
   readonly status: string;
@@ -321,8 +329,45 @@ export interface ScheduleRunRow {
   readonly maxAttempts: number;
   readonly error?: string;
   readonly outputExcerpt?: string;
+  readonly pendingActions?: readonly string[];
   readonly startedAt?: string;
   readonly finishedAt?: string;
+}
+
+export interface ScheduleApprovalRow {
+  readonly id: string;
+  readonly scheduleId: string;
+  readonly scheduleName: string;
+  readonly invocationId: string;
+  readonly attempt: number;
+  readonly actionIndex: number;
+  readonly threadId?: string;
+  readonly cwd: string;
+  readonly agentName: string;
+  readonly toolName: string;
+  readonly tool: string;
+  readonly summary: string;
+  readonly inputJson?: string;
+  readonly inputHash: string;
+  readonly reason?: string;
+  readonly replayable: boolean;
+  readonly nonReplayableReason?: string;
+  readonly decision: string;
+  readonly decidedAt?: string;
+  readonly decisionNote?: string;
+  readonly executionStatus: string;
+  readonly executionStartedAt?: string;
+  readonly executionFinishedAt?: string;
+  readonly executionExitCode?: number;
+  readonly executionOutputExcerpt?: string;
+  readonly executionError?: string;
+  readonly continuationStatus: string;
+  readonly continuationThreadId?: string;
+  readonly continuationOutputExcerpt?: string;
+  readonly continuationError?: string;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly updatedAt: string;
 }
 
 export type EditorMode = "form" | "yaml";

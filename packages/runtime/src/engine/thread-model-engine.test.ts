@@ -790,8 +790,16 @@ test("rejected invalid effort or default combination never consumes revision or 
     (error: unknown) => error instanceof ThreadModelError && error.reason === "effort-unsupported",
   );
 
-  // Revision and pending target must remain intact after the rejected write.
-  assert.deepEqual(f.engine.getThreadModel(a.id), validPending);
+  // Revision and pending target must remain intact after the rejected write while active capability reflects the updated catalog.
+  assert.deepEqual(f.engine.getThreadModel(a.id), {
+    ...validPending,
+    active: validPending.active
+      ? {
+          ...validPending.active,
+          effortCapability: { kind: "levels", levels: ["off", "low", "medium", "high"] },
+        }
+      : null,
+  });
 
   busy = false;
   await f.engine.settleThreadModel(a.id);

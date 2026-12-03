@@ -12,6 +12,7 @@ const defaults = {
   cwd: null,
   rounds: null,
   maxRun: null,
+  notifyOnComplete: null,
 };
 
 function modelTool() {
@@ -115,6 +116,16 @@ test("recurrence variants map to the unchanged Core contract and discard only de
       prompt: "noop",
       calendar: { frequency: "weekly", time: "08:00", weekdays: [1, 5], timeZone: "Asia/Shanghai" },
     },
+  );
+  assert.deepEqual(
+    toScheduleCreateRequest(
+      scheduleCreateInputSchema.parse({
+        ...defaults,
+        recurrence: { kind: "interval", every: "10m" },
+        notifyOnComplete: "on",
+      }),
+    ),
+    { name: "probe", prompt: "noop", every: "10m", notifyOnComplete: "on" },
   );
 });
 

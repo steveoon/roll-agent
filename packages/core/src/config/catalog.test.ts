@@ -99,7 +99,18 @@ describe("buildRollConfigCatalog", () => {
     };
     visit(catalog.root);
 
-    assert.equal(leaves.length, 72);
+    assert.equal(leaves.length, 79);
+    const onComplete = leaves.find(
+      (leaf) => leaf.path.join(".") === "scheduler.notifications.onComplete",
+    );
+    assert.ok(onComplete);
+    assert.equal(onComplete.kind, "boolean");
+    const webhookSecret = leaves.find(
+      (leaf) => leaf.path.join(".") === "scheduler.notifications.webhookSecret",
+    );
+    assert.ok(webhookSecret);
+    assert.equal(webhookSecret.secret, true);
+    assert.equal(webhookSecret.widget, "password");
     for (const leaf of leaves) {
       const path = leaf.path.join(".");
       const guidance = findConfigGuidance(path);
@@ -136,6 +147,12 @@ describe("buildRollConfigCatalog", () => {
     if (screenMode.kind === "enum") {
       assert.deepEqual(screenMode.options, ["auto", "fullscreen", "inline"]);
     }
+
+    const chatAutoApprove = findNode(catalog.root, ["chat", "autoApprove"]);
+    assert.equal(chatAutoApprove.kind, "boolean");
+    assert.equal(chatAutoApprove.widget, "switch");
+    assert.equal(chatAutoApprove.defaultValue, false);
+    assert.equal(chatAutoApprove.persistedRequired, false);
 
     const timeout = findNode(catalog.root, ["runtime", "turnTimeoutMs"]);
     assert.equal(timeout.kind, "number");
@@ -289,6 +306,19 @@ describe("buildRollConfigCatalog", () => {
     const approvalOverrides = findNode(catalog.root, ["runtime", "approval", "overrides"]);
     assert.ok(approvalOverrides.kind === "record");
     assert.equal(approvalOverrides.keyOptions, undefined);
+    assert.deepEqual(
+      approvalOverrides.keySuggestions?.map((option) => option.value),
+      [
+        "roll.bash",
+        "roll.powershell",
+        "roll.exec_command",
+        "roll.edit_file",
+        "roll.write_file",
+        "roll.verify_file",
+        "roll.schedule_create",
+        "roll.schedule_extend",
+      ],
+    );
   });
 
   it("exposes provider model lists as string-list fields with guidance", () => {

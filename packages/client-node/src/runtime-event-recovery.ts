@@ -55,14 +55,14 @@ export type RuntimeEventRecoverySnapshotReason =
 export type RuntimeDurableEventEnvelope = Extract<
   RuntimeEventEnvelope,
   {
-    readonly protocolVersion: "1.3" | "1.4" | "1.5" | "1.6" | "1.7";
+    readonly protocolVersion: "1.3" | "1.4" | "1.5" | "1.6" | "1.7" | "1.8";
     readonly durability: "durable";
   }
 >;
 export type RuntimeEphemeralEventEnvelope = Extract<
   RuntimeEventEnvelope,
   {
-    readonly protocolVersion: "1.3" | "1.4" | "1.5" | "1.6" | "1.7";
+    readonly protocolVersion: "1.3" | "1.4" | "1.5" | "1.6" | "1.7" | "1.8";
     readonly durability: "ephemeral";
   }
 >;
@@ -131,7 +131,7 @@ export type RuntimeEventRecoveryStartResult =
 
 export type DurableRecoveryProtocolVersion = Extract<
   RuntimeProtocolVersion,
-  "1.3" | "1.4" | "1.5" | "1.6" | "1.7"
+  "1.3" | "1.4" | "1.5" | "1.6" | "1.7" | "1.8"
 >;
 
 function supportsDurableRecovery(
@@ -142,7 +142,8 @@ function supportsDurableRecovery(
     version === "1.4" ||
     version === "1.5" ||
     version === "1.6" ||
-    version === "1.7"
+    version === "1.7" ||
+    version === "1.8"
   );
 }
 
@@ -297,30 +298,25 @@ function safeCursorDistance(
   }
 }
 
+function hasDurableProtocolVersion(
+  event: RuntimeEventEnvelope,
+): event is Extract<
+  RuntimeEventEnvelope,
+  { readonly protocolVersion: DurableRecoveryProtocolVersion }
+> {
+  return supportsDurableRecovery(event.protocolVersion);
+}
+
 function isRecoverableDurableEvent(
   event: RuntimeEventEnvelope,
 ): event is RuntimeDurableEventEnvelope {
-  return (
-    (event.protocolVersion === "1.3" ||
-      event.protocolVersion === "1.4" ||
-      event.protocolVersion === "1.5" ||
-      event.protocolVersion === "1.6" ||
-      event.protocolVersion === "1.7") &&
-    event.durability === "durable"
-  );
+  return hasDurableProtocolVersion(event) && event.durability === "durable";
 }
 
 function isRecoverableEphemeralEvent(
   event: RuntimeEventEnvelope,
 ): event is RuntimeEphemeralEventEnvelope {
-  return (
-    (event.protocolVersion === "1.3" ||
-      event.protocolVersion === "1.4" ||
-      event.protocolVersion === "1.5" ||
-      event.protocolVersion === "1.6" ||
-      event.protocolVersion === "1.7") &&
-    event.durability === "ephemeral"
-  );
+  return hasDurableProtocolVersion(event) && event.durability === "ephemeral";
 }
 
 /**

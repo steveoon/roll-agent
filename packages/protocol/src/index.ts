@@ -1,4 +1,4 @@
-import { z } from "zod/v4";
+import * as z from "zod/v4";
 import { appOutputDescriptorSchema, appOutputResultSchema } from "./app-output.ts";
 export * from "./app-output.ts";
 
@@ -23,9 +23,13 @@ export const SUPPORTED_RUNTIME_PROTOCOL_VERSIONS_V16 = [
   "1.6",
   ...SUPPORTED_RUNTIME_PROTOCOL_VERSIONS_V15,
 ] as const;
-export const SUPPORTED_RUNTIME_PROTOCOL_VERSIONS = [
+export const SUPPORTED_RUNTIME_PROTOCOL_VERSIONS_V17 = [
   "1.7",
   ...SUPPORTED_RUNTIME_PROTOCOL_VERSIONS_V16,
+] as const;
+export const SUPPORTED_RUNTIME_PROTOCOL_VERSIONS = [
+  "1.8",
+  ...SUPPORTED_RUNTIME_PROTOCOL_VERSIONS_V17,
 ] as const;
 export type RuntimeProtocolVersion = (typeof SUPPORTED_RUNTIME_PROTOCOL_VERSIONS)[number];
 export const RUNTIME_PROTOCOL_VERSION = SUPPORTED_RUNTIME_PROTOCOL_VERSIONS[0];
@@ -86,6 +90,7 @@ export const INTERACTION_SENSITIVITIES = ["normal"] as const;
 export const RUNTIME_SERVER_REQUEST_METHODS = {
   approvalRequest: "approval.request",
   userInputRequest: "userInput.request",
+  clientUiRequest: "clientUi.request",
 } as const;
 
 /** Protocol 1.1 Server Request registry. Keep this list frozen. */
@@ -93,9 +98,15 @@ export const RUNTIME_SERVER_REQUEST_METHOD_VALUES_V11 = [
   RUNTIME_SERVER_REQUEST_METHODS.approvalRequest,
 ] as const;
 
-export const RUNTIME_SERVER_REQUEST_METHOD_VALUES = [
+/** Protocol 1.2–1.7 Server Request registry. Keep this list frozen. */
+export const RUNTIME_SERVER_REQUEST_METHOD_VALUES_V12 = [
   ...RUNTIME_SERVER_REQUEST_METHOD_VALUES_V11,
   RUNTIME_SERVER_REQUEST_METHODS.userInputRequest,
+] as const;
+
+export const RUNTIME_SERVER_REQUEST_METHOD_VALUES = [
+  ...RUNTIME_SERVER_REQUEST_METHOD_VALUES_V12,
+  RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
 ] as const;
 
 export const USER_INPUT_CONTROL_TYPES = {
@@ -118,6 +129,13 @@ export interface RuntimeProtocolCapabilities {
 }
 
 export const RUNTIME_PROTOCOL_CAPABILITIES = {
+  "1.8": {
+    serverRequests: true,
+    serverRequestCapabilityNegotiation: true,
+    approvalResolvedEvents: true,
+    clientApprovalResponses: false,
+    requiredServerRequestMethods: [],
+  },
   "1.7": {
     serverRequests: true,
     serverRequestCapabilityNegotiation: true,
@@ -177,6 +195,7 @@ export const RUNTIME_PROTOCOL_CAPABILITIES = {
 } as const satisfies Readonly<Record<RuntimeProtocolVersion, RuntimeProtocolCapabilities>>;
 
 export const REQUIRED_RUNTIME_SERVER_REQUEST_METHODS_BY_VERSION = {
+  "1.8": RUNTIME_PROTOCOL_CAPABILITIES["1.8"].requiredServerRequestMethods,
   "1.7": RUNTIME_PROTOCOL_CAPABILITIES["1.7"].requiredServerRequestMethods,
   "1.6": RUNTIME_PROTOCOL_CAPABILITIES["1.6"].requiredServerRequestMethods,
   "1.5": RUNTIME_PROTOCOL_CAPABILITIES["1.5"].requiredServerRequestMethods,
@@ -268,7 +287,8 @@ export const RUNTIME_FEATURES_V14 = [...RUNTIME_FEATURES_V13, "attachments"] as 
 
 export const RUNTIME_FEATURES_V15 = [...RUNTIME_FEATURES_V14, "app-output"] as const;
 export const RUNTIME_FEATURES_V16 = [...RUNTIME_FEATURES_V15, "context-recovery"] as const;
-export const RUNTIME_FEATURES = RUNTIME_FEATURES_V16;
+export const RUNTIME_FEATURES_V18 = [...RUNTIME_FEATURES_V16, "client-ui"] as const;
+export const RUNTIME_FEATURES = RUNTIME_FEATURES_V18;
 
 export const RUNTIME_ERROR_CODES_V11 = {
   protocolVersionUnsupported: "PROTOCOL_VERSION_UNSUPPORTED",
@@ -627,8 +647,16 @@ export const initializeResultV17Schema = initializeResultV15Schema.def.innerType
   })
   .readonly();
 
+export const initializeResultV18Schema = initializeResultV15Schema.def.innerType
+  .extend({
+    protocolVersion: z.literal("1.8"),
+    features: z.array(z.enum(RUNTIME_FEATURES_V18)),
+  })
+  .readonly();
+
 /** Any currently supported Runtime Protocol initialize result. */
 export const initializeResultSchema = z.union([
+  initializeResultV18Schema,
   initializeResultV17Schema,
   initializeResultV16Schema,
   initializeResultV15Schema,
@@ -657,6 +685,23 @@ const clientCapabilityMethodNamesSchema = z
     }
   });
 
+const acceptedServerRequestMethodsV12Schema = z
+  .array(z.enum(RUNTIME_SERVER_REQUEST_METHOD_VALUES_V12))
+  .max(CLIENT_CAPABILITY_METHOD_MAX_COUNT)
+  .superRefine((methods, context) => {
+    const seen = new Set<string>();
+    for (const [index, method] of methods.entries()) {
+      if (seen.has(method)) {
+        context.addIssue({
+          code: "custom",
+          message: "acceptedServerRequestMethods must not contain duplicates",
+          path: [index],
+        });
+      }
+      seen.add(method);
+    }
+  });
+
 const acceptedServerRequestMethodsSchema = z
   .array(z.enum(RUNTIME_SERVER_REQUEST_METHODS))
   .max(CLIENT_CAPABILITY_METHOD_MAX_COUNT)
@@ -678,6 +723,15 @@ export const clientCapabilitiesSetParamsSchema = z
   .object({
     revision: z.number().int().min(1),
     serverRequestMethods: clientCapabilityMethodNamesSchema,
+  })
+  .strict()
+  .readonly();
+
+/** Runtime Protocol 1.2–1.7 capability negotiation result. Keep this schema frozen. */
+export const clientCapabilitiesSetResultV12Schema = z
+  .object({
+    revision: z.number().int().min(1),
+    acceptedServerRequestMethods: acceptedServerRequestMethodsV12Schema,
   })
   .strict()
   .readonly();
@@ -1088,6 +1142,255 @@ export const userInputCancelledResultSchema = z
 export const userInputResultSchema = z.discriminatedUnion("status", [
   userInputSubmittedResultSchema,
   userInputCancelledResultSchema,
+]);
+
+export const CLIENT_UI_TARGET_SCOPES = ["global", "project"] as const;
+export const CLIENT_UI_DENSITIES = ["compact", "comfortable"] as const;
+export const CLIENT_UI_WORKBENCH_MODES = ["declarative", "sandboxed-code"] as const;
+export const CLIENT_UI_WORKBENCH_INTENTS = ["upsert", "create", "switch", "delete"] as const;
+
+export const clientUiTargetScopeSchema = z.enum(CLIENT_UI_TARGET_SCOPES);
+export const clientUiDensitySchema = z.enum(CLIENT_UI_DENSITIES);
+export const clientUiWorkbenchModeSchema = z.enum(CLIENT_UI_WORKBENCH_MODES);
+export const clientUiWorkbenchIntentSchema = z.enum(CLIENT_UI_WORKBENCH_INTENTS);
+export const clientUiWorkbenchIdSchema = z.string().min(1).max(64).regex(/\S/u);
+
+export const clientUiQuickActionSchema = z
+  .object({
+    id: z.string().min(1).max(64),
+    label: z.string().min(1).max(40),
+    prompt: z.string().min(1).max(2_000),
+  })
+  .strict()
+  .readonly();
+
+export const clientUiShellPatchPayloadSchema = z
+  .object({
+    kind: z.literal("shell"),
+    tokens: z.record(z.string().min(1).max(64), z.string().min(1).max(128).nullable()).optional(),
+    density: clientUiDensitySchema.nullable().optional(),
+    quickActions: z.array(clientUiQuickActionSchema).max(8).nullable().optional(),
+  })
+  .strict()
+  .readonly();
+
+export const clientUiDeclarativeSurfaceSchema = z
+  .object({
+    mode: z.literal("declarative"),
+    specVersion: z.literal(1),
+    root: z.record(z.string(), z.unknown()),
+    state: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict()
+  .readonly();
+
+export const clientUiSandboxedCodeSurfaceSchema = z
+  .object({
+    mode: z.literal("sandboxed-code"),
+    entryCode: z.string().min(1).max(200_000),
+    props: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict()
+  .readonly();
+
+export const clientUiWorkbenchSurfaceSchema = z.discriminatedUnion("mode", [
+  clientUiDeclarativeSurfaceSchema,
+  clientUiSandboxedCodeSurfaceSchema,
+]);
+
+export const clientUiWorkbenchPatchPayloadSchema = z
+  .object({
+    kind: z.literal("workbench"),
+    workbenchId: clientUiWorkbenchIdSchema.optional(),
+    intent: clientUiWorkbenchIntentSchema.optional(),
+    open: z.boolean().optional(),
+    title: z.string().min(1).max(120).optional(),
+    widthPx: z.number().int().min(280).max(960).optional(),
+    quickActions: z.array(clientUiQuickActionSchema).max(6).nullable().optional(),
+    surface: clientUiWorkbenchSurfaceSchema.nullable().optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (
+      (value.intent === "delete" || value.intent === "switch") &&
+      value.workbenchId === undefined
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: `workbenchId is required when workbench intent is '${value.intent}'`,
+        path: ["workbenchId"],
+      });
+    }
+  })
+  .readonly();
+
+export const clientUiPatchPayloadSchema = z.discriminatedUnion("kind", [
+  clientUiShellPatchPayloadSchema,
+  clientUiWorkbenchPatchPayloadSchema,
+]);
+
+const clientUiInteractionBaseFields = {
+  interactionId: interactionIdSchema,
+  threadId: threadIdSchema,
+  turnId: turnIdSchema,
+  expiresAt: timestampSchema,
+  sensitivity: z.literal("normal"),
+} as const;
+
+export const clientUiRevisionSchema = z.number().int().nonnegative();
+
+const clientUiSnapshotOperationFields = {
+  operation: z.literal("snapshot"),
+  includeCatalog: z.boolean().optional(),
+} as const;
+
+const clientUiPatchOperationFields = {
+  operation: z.literal("patch"),
+  summary: z.string().min(1).max(200),
+  targetScope: clientUiTargetScopeSchema.optional(),
+  expectedRevision: clientUiRevisionSchema.optional(),
+  payload: clientUiPatchPayloadSchema,
+} as const;
+
+const clientUiActOperationFields = {
+  operation: z.literal("act"),
+  expectedRevision: clientUiRevisionSchema.optional(),
+  componentId: z.string().min(1).max(128),
+  action: z.string().min(1).max(128),
+  args: z.record(z.string(), z.unknown()).optional(),
+} as const;
+
+export const clientUiSnapshotOperationSchema = z
+  .object(clientUiSnapshotOperationFields)
+  .strict()
+  .readonly();
+
+export const clientUiPatchOperationSchema = z
+  .object(clientUiPatchOperationFields)
+  .strict()
+  .readonly();
+
+export const clientUiActOperationSchema = z.object(clientUiActOperationFields).strict().readonly();
+
+export const clientUiOperationSchema = z.discriminatedUnion("operation", [
+  clientUiSnapshotOperationSchema,
+  clientUiPatchOperationSchema,
+  clientUiActOperationSchema,
+]);
+
+export const clientUiSnapshotRequestParamsSchema = z
+  .object({
+    ...clientUiInteractionBaseFields,
+    ...clientUiSnapshotOperationFields,
+  })
+  .strict()
+  .readonly();
+
+export const clientUiPatchRequestParamsSchema = z
+  .object({
+    ...clientUiInteractionBaseFields,
+    ...clientUiPatchOperationFields,
+  })
+  .strict()
+  .readonly();
+
+export const clientUiActRequestParamsSchema = z
+  .object({
+    ...clientUiInteractionBaseFields,
+    ...clientUiActOperationFields,
+  })
+  .strict()
+  .readonly();
+
+export const clientUiRequestParamsSchema = z.discriminatedUnion("operation", [
+  clientUiSnapshotRequestParamsSchema,
+  clientUiPatchRequestParamsSchema,
+  clientUiActRequestParamsSchema,
+]);
+
+export const clientUiCapabilitiesSnapshotSchema = z
+  .object({
+    shellTokens: z.array(z.string()),
+    workbenchModes: z.array(clientUiWorkbenchModeSchema),
+    catalog: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict()
+  .readonly();
+
+export const clientUiSavedWorkbenchSummarySchema = z
+  .object({
+    id: clientUiWorkbenchIdSchema,
+    title: z.string().min(1).max(120),
+    hasSurface: z.boolean(),
+    quickActionCount: z.number().int().nonnegative(),
+    updatedAt: z.string().min(1).max(64),
+  })
+  .strict()
+  .readonly();
+
+export const clientUiWorkbenchSnapshotSchema = z
+  .object({
+    open: z.boolean(),
+    activeWorkbenchId: clientUiWorkbenchIdSchema.optional(),
+    title: z.string().optional(),
+    widthPx: z.number().int().optional(),
+    mode: clientUiWorkbenchModeSchema.optional(),
+    quickActions: z.array(clientUiQuickActionSchema).max(6).optional(),
+    savedWorkbenches: z.array(clientUiSavedWorkbenchSummarySchema).max(50).optional(),
+    stateTree: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict()
+  .readonly();
+
+export const clientUiSnapshotSchema = z
+  .object({
+    capabilities: clientUiCapabilitiesSnapshotSchema,
+    shell: z.record(z.string(), z.unknown()),
+    workbench: clientUiWorkbenchSnapshotSchema,
+  })
+  .strict()
+  .readonly();
+
+export const clientUiIssueSchema = z
+  .object({
+    path: z.string().max(256),
+    message: z.string().min(1).max(500),
+  })
+  .strict()
+  .readonly();
+
+export const clientUiOkResultSchema = z
+  .object({
+    status: z.literal("ok"),
+    revision: clientUiRevisionSchema,
+    summary: z.string().max(500).optional(),
+    snapshot: clientUiSnapshotSchema.optional(),
+    actionResult: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict()
+  .readonly();
+
+export const clientUiRejectedResultSchema = z
+  .object({
+    status: z.literal("rejected"),
+    reason: z.string().min(1).max(2_000),
+    issues: z.array(clientUiIssueSchema).max(32).optional(),
+  })
+  .strict()
+  .readonly();
+
+export const clientUiUnavailableResultSchema = z
+  .object({
+    status: z.literal("unavailable"),
+    reason: z.string().min(1).max(500),
+  })
+  .strict()
+  .readonly();
+
+export const clientUiRequestResultSchema = z.discriminatedUnion("status", [
+  clientUiOkResultSchema,
+  clientUiRejectedResultSchema,
+  clientUiUnavailableResultSchema,
 ]);
 
 export const pendingApprovalInteractionProjectionSchema = z
@@ -2464,7 +2767,35 @@ export const runtimeEventEnvelopeV17Schema = z.discriminatedUnion("durability", 
   runtimeEphemeralEventEnvelopeV17Schema,
 ]);
 
+export const runtimeDurableEventEnvelopeV18Schema = z
+  .object({
+    protocolVersion: z.literal("1.8"),
+    ...runtimeEventEnvelopeFields,
+    durability: z.literal("durable"),
+    eventId: runtimeEventIdSchema,
+    cursor: runtimeEventCursorSchema,
+    event: runtimeDurableEventV16Schema,
+  })
+  .strict()
+  .superRefine(validateRuntimeEventCapabilities)
+  .readonly();
+export const runtimeEphemeralEventEnvelopeV18Schema = z
+  .object({
+    protocolVersion: z.literal("1.8"),
+    ...runtimeEventEnvelopeFields,
+    durability: z.literal("ephemeral"),
+    event: runtimeEphemeralEventV16Schema,
+  })
+  .strict()
+  .superRefine(validateRuntimeEventCapabilities)
+  .readonly();
+export const runtimeEventEnvelopeV18Schema = z.discriminatedUnion("durability", [
+  runtimeDurableEventEnvelopeV18Schema,
+  runtimeEphemeralEventEnvelopeV18Schema,
+]);
+
 export const runtimeEventEnvelopeSchema = z.union([
+  runtimeEventEnvelopeV18Schema,
   runtimeEventEnvelopeV17Schema,
   runtimeEventEnvelopeV16Schema,
   runtimeEventEnvelopeV15Schema,
@@ -2586,7 +2917,7 @@ export const runtimeMethodSchemasV12 = {
   },
   [RUNTIME_METHODS.clientCapabilitiesSet]: {
     params: clientCapabilitiesSetParamsSchema,
-    result: clientCapabilitiesSetResultSchema,
+    result: clientCapabilitiesSetResultV12Schema,
   },
 } as const;
 
@@ -2733,7 +3064,18 @@ export const runtimeMethodSchemasV17 = {
     result: threadModelStatusV17Schema,
   },
 } as const;
-export const runtimeMethodSchemas = runtimeMethodSchemasV17;
+export const runtimeMethodSchemasV18 = {
+  ...runtimeMethodSchemasV17,
+  [RUNTIME_METHODS.initialize]: {
+    params: initializeParamsSchema,
+    result: initializeResultV18Schema,
+  },
+  [RUNTIME_METHODS.clientCapabilitiesSet]: {
+    params: clientCapabilitiesSetParamsSchema,
+    result: clientCapabilitiesSetResultSchema,
+  },
+} as const;
+export const runtimeMethodSchemas = runtimeMethodSchemasV18;
 
 export const runtimeServerRequestSchemasV10 = {} as const;
 
@@ -2757,6 +3099,14 @@ export const runtimeServerRequestSchemasV12 = {
 
 export const runtimeServerRequestSchemasV13 = runtimeServerRequestSchemasV12;
 
+export const runtimeServerRequestSchemasV18 = {
+  ...runtimeServerRequestSchemasV13,
+  [RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest]: {
+    params: clientUiRequestParamsSchema,
+    result: clientUiRequestResultSchema,
+  },
+} as const;
+
 /** Protocol 1.1 compatibility facade. Prefer the version registry in new code. */
 export const runtimeServerRequestSchemas = runtimeServerRequestSchemasV11;
 
@@ -2775,10 +3125,18 @@ export interface RuntimeProtocolRegistry {
 }
 
 export const RUNTIME_PROTOCOL_REGISTRY = {
+  "1.8": {
+    methods: runtimeMethodSchemasV18,
+    serverRequests: runtimeServerRequestSchemasV18,
+    serverRequestMethods: RUNTIME_SERVER_REQUEST_METHOD_VALUES,
+    serverRequestCancelParamsSchema: runtimeServerRequestCancelParamsV12Schema,
+    eventEnvelopeSchema: runtimeEventEnvelopeV18Schema,
+    errorDataSchema: runtimeProtocolErrorDataV14Schema,
+  },
   "1.7": {
     methods: runtimeMethodSchemasV17,
     serverRequests: runtimeServerRequestSchemasV13,
-    serverRequestMethods: RUNTIME_SERVER_REQUEST_METHOD_VALUES,
+    serverRequestMethods: RUNTIME_SERVER_REQUEST_METHOD_VALUES_V12,
     serverRequestCancelParamsSchema: runtimeServerRequestCancelParamsV12Schema,
     eventEnvelopeSchema: runtimeEventEnvelopeV17Schema,
     errorDataSchema: runtimeProtocolErrorDataV14Schema,
@@ -2786,7 +3144,7 @@ export const RUNTIME_PROTOCOL_REGISTRY = {
   "1.6": {
     methods: runtimeMethodSchemasV16,
     serverRequests: runtimeServerRequestSchemasV13,
-    serverRequestMethods: RUNTIME_SERVER_REQUEST_METHOD_VALUES,
+    serverRequestMethods: RUNTIME_SERVER_REQUEST_METHOD_VALUES_V12,
     serverRequestCancelParamsSchema: runtimeServerRequestCancelParamsV12Schema,
     eventEnvelopeSchema: runtimeEventEnvelopeV16Schema,
     errorDataSchema: runtimeProtocolErrorDataV14Schema,
@@ -2794,7 +3152,7 @@ export const RUNTIME_PROTOCOL_REGISTRY = {
   "1.5": {
     methods: runtimeMethodSchemasV15,
     serverRequests: runtimeServerRequestSchemasV13,
-    serverRequestMethods: RUNTIME_SERVER_REQUEST_METHOD_VALUES,
+    serverRequestMethods: RUNTIME_SERVER_REQUEST_METHOD_VALUES_V12,
     serverRequestCancelParamsSchema: runtimeServerRequestCancelParamsV12Schema,
     eventEnvelopeSchema: runtimeEventEnvelopeV15Schema,
     errorDataSchema: runtimeProtocolErrorDataV14Schema,
@@ -2802,7 +3160,7 @@ export const RUNTIME_PROTOCOL_REGISTRY = {
   "1.4": {
     methods: runtimeMethodSchemasV14,
     serverRequests: runtimeServerRequestSchemasV13,
-    serverRequestMethods: RUNTIME_SERVER_REQUEST_METHOD_VALUES,
+    serverRequestMethods: RUNTIME_SERVER_REQUEST_METHOD_VALUES_V12,
     serverRequestCancelParamsSchema: runtimeServerRequestCancelParamsV12Schema,
     eventEnvelopeSchema: runtimeEventEnvelopeV14Schema,
     errorDataSchema: runtimeProtocolErrorDataV14Schema,
@@ -2810,7 +3168,7 @@ export const RUNTIME_PROTOCOL_REGISTRY = {
   "1.3": {
     methods: runtimeMethodSchemasV13,
     serverRequests: runtimeServerRequestSchemasV13,
-    serverRequestMethods: RUNTIME_SERVER_REQUEST_METHOD_VALUES,
+    serverRequestMethods: RUNTIME_SERVER_REQUEST_METHOD_VALUES_V12,
     serverRequestCancelParamsSchema: runtimeServerRequestCancelParamsV12Schema,
     eventEnvelopeSchema: runtimeEventEnvelopeV13Schema,
     errorDataSchema: runtimeProtocolErrorDataV13Schema,
@@ -2818,7 +3176,7 @@ export const RUNTIME_PROTOCOL_REGISTRY = {
   "1.2": {
     methods: runtimeMethodSchemasV12,
     serverRequests: runtimeServerRequestSchemasV12,
-    serverRequestMethods: RUNTIME_SERVER_REQUEST_METHOD_VALUES,
+    serverRequestMethods: RUNTIME_SERVER_REQUEST_METHOD_VALUES_V12,
     serverRequestCancelParamsSchema: runtimeServerRequestCancelParamsV12Schema,
     eventEnvelopeSchema: runtimeEventEnvelopeV12Schema,
     errorDataSchema: runtimeProtocolErrorDataV12Schema,
@@ -3002,6 +3360,7 @@ export type InitializeResultV14 = z.output<typeof initializeResultV14Schema>;
 export type InitializeResultV15 = z.output<typeof initializeResultV15Schema>;
 export type InitializeResultV16 = z.output<typeof initializeResultV16Schema>;
 export type InitializeResultV17 = z.output<typeof initializeResultV17Schema>;
+export type InitializeResultV18 = z.output<typeof initializeResultV18Schema>;
 export type AttachmentSource = z.infer<typeof attachmentSourceSchema>;
 export type AttachmentState = z.infer<typeof attachmentStateSchema>;
 export type AttachmentDescriptor = z.infer<typeof attachmentDescriptorSchema>;
@@ -3035,19 +3394,21 @@ export type RuntimeEphemeralEventEnvelopeV14 = z.infer<
 >;
 export type RuntimeEventEnvelopeV14 = z.infer<typeof runtimeEventEnvelopeV14Schema>;
 export type RuntimeEventEnvelopeForVersion<TVersion extends RuntimeProtocolVersion> =
-  TVersion extends "1.7"
-    ? RuntimeEventEnvelopeV17
-    : TVersion extends "1.6"
-      ? RuntimeEventEnvelopeV16
-      : TVersion extends "1.5"
-        ? RuntimeEventEnvelopeV15
-        : TVersion extends "1.4"
-          ? RuntimeEventEnvelopeV14
-          : TVersion extends "1.3"
-            ? RuntimeEventEnvelopeV13
-            : TVersion extends "1.2"
-              ? RuntimeEventEnvelopeV12
-              : RuntimeEventEnvelopeV11;
+  TVersion extends "1.8"
+    ? RuntimeEventEnvelopeV18
+    : TVersion extends "1.7"
+      ? RuntimeEventEnvelopeV17
+      : TVersion extends "1.6"
+        ? RuntimeEventEnvelopeV16
+        : TVersion extends "1.5"
+          ? RuntimeEventEnvelopeV15
+          : TVersion extends "1.4"
+            ? RuntimeEventEnvelopeV14
+            : TVersion extends "1.3"
+              ? RuntimeEventEnvelopeV13
+              : TVersion extends "1.2"
+                ? RuntimeEventEnvelopeV12
+                : RuntimeEventEnvelopeV11;
 export type RuntimeProtocolErrorData = z.infer<typeof runtimeProtocolErrorDataSchema>;
 export type RuntimeProtocolErrorDataV12 = z.infer<typeof runtimeProtocolErrorDataV12Schema>;
 export type RuntimeProtocolErrorDataV13 = z.infer<typeof runtimeProtocolErrorDataV13Schema>;
@@ -3066,6 +3427,7 @@ export type ThreadSnapshotV13 = z.infer<typeof threadSnapshotV13Schema>;
 export type ThreadSnapshotV14Full = z.infer<typeof threadSnapshotV14FullSchema>;
 export type ThreadSnapshotV14 = z.infer<typeof threadSnapshotV14Schema>;
 export type ThreadSnapshotForVersion<TVersion extends RuntimeProtocolVersion> = TVersion extends
+  | "1.8"
   | "1.7"
   | "1.6"
   ? ThreadSnapshotV16
@@ -3100,6 +3462,36 @@ export type UserInputCancelledResult = z.infer<typeof userInputCancelledResultSc
 export type UserInputResult = z.infer<typeof userInputResultSchema>;
 /** A submitted result whose values were correlated and ordered against the original form. */
 export type NormalizedUserInputResult = UserInputResult;
+export type ClientUiRevision = z.infer<typeof clientUiRevisionSchema>;
+export type ClientUiTargetScope = z.infer<typeof clientUiTargetScopeSchema>;
+export type ClientUiDensity = z.infer<typeof clientUiDensitySchema>;
+export type ClientUiWorkbenchMode = z.infer<typeof clientUiWorkbenchModeSchema>;
+export type ClientUiWorkbenchIntent = z.infer<typeof clientUiWorkbenchIntentSchema>;
+export type ClientUiWorkbenchId = z.infer<typeof clientUiWorkbenchIdSchema>;
+export type ClientUiQuickAction = z.infer<typeof clientUiQuickActionSchema>;
+export type ClientUiShellPatchPayload = z.infer<typeof clientUiShellPatchPayloadSchema>;
+export type ClientUiDeclarativeSurface = z.infer<typeof clientUiDeclarativeSurfaceSchema>;
+export type ClientUiSandboxedCodeSurface = z.infer<typeof clientUiSandboxedCodeSurfaceSchema>;
+export type ClientUiWorkbenchSurface = z.infer<typeof clientUiWorkbenchSurfaceSchema>;
+export type ClientUiWorkbenchPatchPayload = z.infer<typeof clientUiWorkbenchPatchPayloadSchema>;
+export type ClientUiPatchPayload = z.infer<typeof clientUiPatchPayloadSchema>;
+export type ClientUiSnapshotOperation = z.infer<typeof clientUiSnapshotOperationSchema>;
+export type ClientUiPatchOperation = z.infer<typeof clientUiPatchOperationSchema>;
+export type ClientUiActOperation = z.infer<typeof clientUiActOperationSchema>;
+export type ClientUiOperation = z.infer<typeof clientUiOperationSchema>;
+export type ClientUiSnapshotRequestParams = z.infer<typeof clientUiSnapshotRequestParamsSchema>;
+export type ClientUiPatchRequestParams = z.infer<typeof clientUiPatchRequestParamsSchema>;
+export type ClientUiActRequestParams = z.infer<typeof clientUiActRequestParamsSchema>;
+export type ClientUiRequestParams = z.infer<typeof clientUiRequestParamsSchema>;
+export type ClientUiCapabilitiesSnapshot = z.infer<typeof clientUiCapabilitiesSnapshotSchema>;
+export type ClientUiSavedWorkbenchSummary = z.infer<typeof clientUiSavedWorkbenchSummarySchema>;
+export type ClientUiWorkbenchSnapshot = z.infer<typeof clientUiWorkbenchSnapshotSchema>;
+export type ClientUiSnapshot = z.infer<typeof clientUiSnapshotSchema>;
+export type ClientUiIssue = z.infer<typeof clientUiIssueSchema>;
+export type ClientUiOkResult = z.infer<typeof clientUiOkResultSchema>;
+export type ClientUiRejectedResult = z.infer<typeof clientUiRejectedResultSchema>;
+export type ClientUiUnavailableResult = z.infer<typeof clientUiUnavailableResultSchema>;
+export type ClientUiRequestResult = z.infer<typeof clientUiRequestResultSchema>;
 export type ApprovalExplanation = z.infer<typeof approvalExplanationSchema>;
 export type FileChangeKind = (typeof FILE_CHANGE_KINDS)[number];
 export type FileChangeDiff = z.infer<typeof fileChangeDiffSchema>;
@@ -3134,7 +3526,7 @@ export type RuntimeServerRequestCancelParamsForVersion<TVersion extends RuntimeP
     : never;
 export type ProjectedRuntimeServerRequestParams<
   TVersion extends RuntimeProtocolVersion,
-  TMethod extends RuntimeServerRequestMethodForVersion<"1.3">,
+  TMethod extends RuntimeServerRequestMethodForVersion<typeof RUNTIME_PROTOCOL_VERSION>,
 > =
   TMethod extends RuntimeServerRequestMethodForVersion<TVersion>
     ? RuntimeServerRequestParamsForVersion<TVersion, TMethod>
@@ -3160,14 +3552,17 @@ export function isRuntimeServerRequestMethodAvailable<TVersion extends RuntimePr
   return Object.hasOwn(getRuntimeProtocolRegistry(version).serverRequests, method);
 }
 
-export function projectClientCapabilitiesSetResult(value: unknown): ClientCapabilitiesSetResult {
+export function projectClientCapabilitiesSetResult(
+  value: unknown,
+  version: RuntimeProtocolVersion = RUNTIME_PROTOCOL_VERSION,
+): ClientCapabilitiesSetResult {
   const params = clientCapabilitiesSetParamsSchema.parse(value);
   const requested = new Set(params.serverRequestMethods);
   return clientCapabilitiesSetResultSchema.parse({
     revision: params.revision,
-    acceptedServerRequestMethods: RUNTIME_PROTOCOL_REGISTRY[
-      RUNTIME_PROTOCOL_VERSION
-    ].serverRequestMethods.filter((method) => requested.has(method)),
+    acceptedServerRequestMethods: getRuntimeProtocolRegistry(version).serverRequestMethods.filter(
+      (method) => requested.has(method),
+    ),
   });
 }
 
@@ -3517,7 +3912,7 @@ export function projectOperationViewForVersion(
   value: unknown,
 ): OperationView | OperationViewV15 {
   const current = operationViewV15Schema.safeParse(value);
-  if (version === "1.5" || version === "1.6" || version === "1.7") {
+  if (version === "1.5" || version === "1.6" || version === "1.7" || version === "1.8") {
     return current.success
       ? current.data
       : operationViewV15Schema.parse({
@@ -3530,19 +3925,20 @@ export function projectOperationViewForVersion(
   return operationViewSchema.parse(legacy);
 }
 
-export type RuntimeModelCatalogForVersion<TVersion extends "1.6" | "1.7"> = TVersion extends "1.7"
-  ? RuntimeModelCatalog
-  : RuntimeModelCatalogV16;
+export type RuntimeModelCatalogForVersion<TVersion extends "1.6" | "1.7" | "1.8"> =
+  TVersion extends "1.7" | "1.8" ? RuntimeModelCatalog : RuntimeModelCatalogV16;
 
-export type ThreadModelStatusForVersion<TVersion extends "1.6" | "1.7"> = TVersion extends "1.7"
+export type ThreadModelStatusForVersion<TVersion extends "1.6" | "1.7" | "1.8"> = TVersion extends
+  | "1.7"
+  | "1.8"
   ? ThreadModelStatus
   : ThreadModelStatusV16;
 
-export function projectRuntimeModelCatalogForVersion<TVersion extends "1.6" | "1.7">(
+export function projectRuntimeModelCatalogForVersion<TVersion extends "1.6" | "1.7" | "1.8">(
   version: TVersion,
   value: unknown,
 ): RuntimeModelCatalogForVersion<TVersion> {
-  if (version === "1.7") {
+  if (version === "1.7" || version === "1.8") {
     return runtimeModelCatalogV17Schema.parse(value) as RuntimeModelCatalogForVersion<TVersion>;
   }
   const latest = runtimeModelCatalogV17Schema.safeParse(value);
@@ -3556,11 +3952,11 @@ export function projectRuntimeModelCatalogForVersion<TVersion extends "1.6" | "1
   }) as RuntimeModelCatalogForVersion<TVersion>;
 }
 
-export function projectThreadModelStatusForVersion<TVersion extends "1.6" | "1.7">(
+export function projectThreadModelStatusForVersion<TVersion extends "1.6" | "1.7" | "1.8">(
   version: TVersion,
   value: unknown,
 ): ThreadModelStatusForVersion<TVersion> {
-  if (version === "1.7") {
+  if (version === "1.7" || version === "1.8") {
     return threadModelStatusV17Schema.parse(value) as ThreadModelStatusForVersion<TVersion>;
   }
   const latest = threadModelStatusV17Schema.safeParse(value);
@@ -3605,7 +4001,7 @@ export function projectThreadSnapshotForVersion<TVersion extends RuntimeProtocol
   version: TVersion,
   value: unknown,
 ): ThreadSnapshotForVersion<TVersion> {
-  if (version === "1.6" || version === "1.7") {
+  if (version === "1.6" || version === "1.7" || version === "1.8") {
     return threadSnapshotV16Schema.parse(value) as ThreadSnapshotForVersion<TVersion>;
   }
   const latestV16 = threadSnapshotV16Schema.safeParse(value);
@@ -3687,6 +4083,12 @@ export function projectRuntimeEventEnvelopeForVersion<TVersion extends RuntimePr
   value: unknown,
 ): RuntimeEventEnvelopeForVersion<TVersion> {
   const latest = runtimeEventEnvelopeSchema.parse(value);
+  if (version === "1.8") {
+    return runtimeEventEnvelopeV18Schema.parse({
+      ...latest,
+      protocolVersion: version,
+    }) as RuntimeEventEnvelopeForVersion<TVersion>;
+  }
   if (version === "1.7") {
     return runtimeEventEnvelopeV17Schema.parse({
       ...latest,
@@ -3770,7 +4172,7 @@ export function isRuntimeServerRequestMethod(
 export function isLatestRuntimeServerRequestMethod(
   value: string,
 ): value is LatestRuntimeServerRequestMethod {
-  return Object.hasOwn(runtimeServerRequestSchemasV13, value);
+  return Object.hasOwn(runtimeServerRequestSchemasV18, value);
 }
 
 export function parseRuntimeServerRequestParamsForVersion<
@@ -3828,13 +4230,16 @@ export function parseRuntimeProtocolErrorDataForVersion<TVersion extends Runtime
 
 export function projectRuntimeServerRequestParams<
   TVersion extends RuntimeProtocolVersion,
-  TMethod extends RuntimeServerRequestMethodForVersion<"1.3">,
+  TMethod extends RuntimeServerRequestMethodForVersion<typeof RUNTIME_PROTOCOL_VERSION>,
 >(
   version: TVersion,
   method: TMethod,
-  value: RuntimeServerRequestInputForVersion<"1.3", TMethod>,
+  value: RuntimeServerRequestInputForVersion<typeof RUNTIME_PROTOCOL_VERSION, TMethod>,
 ): ProjectedRuntimeServerRequestParams<TVersion, TMethod> {
-  const latest = parseRuntimeServerRequestParamsForVersion("1.3", method, value);
+  const latest = parseRuntimeServerRequestParamsForVersion(RUNTIME_PROTOCOL_VERSION, method, value);
+  if (!isRuntimeServerRequestMethodAvailable(version, method)) {
+    return runtimeProtocolSchemaUnavailable(version, "server request", method);
+  }
   const shape = resolveRuntimeServerRequestWireShape(version);
   if (shape === RUNTIME_SERVER_REQUEST_WIRE_SHAPES.interaction) {
     return latest as ProjectedRuntimeServerRequestParams<TVersion, TMethod>;
@@ -3913,4 +4318,9 @@ export type RuntimeEventEnvelopeV17 = z.infer<typeof runtimeEventEnvelopeV17Sche
 export type RuntimeDurableEventEnvelopeV17 = z.infer<typeof runtimeDurableEventEnvelopeV17Schema>;
 export type RuntimeEphemeralEventEnvelopeV17 = z.infer<
   typeof runtimeEphemeralEventEnvelopeV17Schema
+>;
+export type RuntimeEventEnvelopeV18 = z.infer<typeof runtimeEventEnvelopeV18Schema>;
+export type RuntimeDurableEventEnvelopeV18 = z.infer<typeof runtimeDurableEventEnvelopeV18Schema>;
+export type RuntimeEphemeralEventEnvelopeV18 = z.infer<
+  typeof runtimeEphemeralEventEnvelopeV18Schema
 >;

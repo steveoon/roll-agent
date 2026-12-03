@@ -40,6 +40,7 @@ describe("rollConfigSchema", () => {
     assert.equal(DEFAULT_CONFIG.runtime.agentBootstrap.timeoutMs, 60_000);
     assert.equal(DEFAULT_CONFIG.chat.screenMode, "auto");
     assert.equal(DEFAULT_CONFIG.chat.thinkingDisplay, "collapsed");
+    assert.equal(DEFAULT_CONFIG.chat.autoApprove, false);
     assert.equal(DEFAULT_CONFIG.install.networkTimeoutMs, 120_000);
     assert.equal(DEFAULT_CONFIG.install.distributionDownloadTimeoutMs, 900_000);
     assert.deepEqual(DEFAULT_CONFIG.browser.instances, {});
@@ -126,6 +127,25 @@ describe("rollConfigSchema", () => {
       llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
       ask: {},
       chat: { thinkingDisplay: "hidden" },
+      agents: { dataDir: "/tmp" },
+    });
+    assert.equal(invalid.success, false);
+  });
+
+  it("should validate chat.autoApprove boolean flag", () => {
+    const enabled = rollConfigSchema.safeParse({
+      llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+      ask: {},
+      chat: { autoApprove: true },
+      agents: { dataDir: "/tmp" },
+    });
+    assert.equal(enabled.success, true);
+    assert.equal(enabled.success ? enabled.data.chat.autoApprove : undefined, true);
+
+    const invalid = rollConfigSchema.safeParse({
+      llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+      ask: {},
+      chat: { autoApprove: "yes" },
       agents: { dataDir: "/tmp" },
     });
     assert.equal(invalid.success, false);
@@ -374,6 +394,62 @@ describe("rollConfigSchema", () => {
       scheduler: { maxConcurrentRuns: 9 },
     });
     assert.equal(result.success, false);
+  });
+
+  it("should validate scheduler notification webhook URL/placeholder and secret", () => {
+    const withPlaceholder = rollConfigSchema.safeParse({
+      llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+      ask: {},
+      agents: { dataDir: "/tmp" },
+      scheduler: {
+        notifications: {
+          webhookUrl: `\${FEISHU_BOT_WEBHOOK}`,
+          webhookSecret: `\${FEISHU_BOT_SECRET}`,
+          webhookFormat: "feishu",
+        },
+      },
+    });
+    assert.equal(withPlaceholder.success, true);
+    assert.equal(withPlaceholder.data.scheduler.notifications.onComplete, false);
+
+    const withOnComplete = rollConfigSchema.safeParse({
+      llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+      ask: {},
+      agents: { dataDir: "/tmp" },
+      scheduler: {
+        notifications: {
+          onComplete: true,
+        },
+      },
+    });
+    assert.equal(withOnComplete.success, true);
+    assert.equal(withOnComplete.data.scheduler.notifications.onComplete, true);
+
+    const withHttps = rollConfigSchema.safeParse({
+      llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+      ask: {},
+      agents: { dataDir: "/tmp" },
+      scheduler: {
+        notifications: {
+          webhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/abc",
+          webhookSecret: "sec-abc",
+          webhookFormat: "feishu",
+        },
+      },
+    });
+    assert.equal(withHttps.success, true);
+
+    const withNonHttpProtocol = rollConfigSchema.safeParse({
+      llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+      ask: {},
+      agents: { dataDir: "/tmp" },
+      scheduler: {
+        notifications: {
+          webhookUrl: "file:///etc/passwd",
+        },
+      },
+    });
+    assert.equal(withNonHttpProtocol.success, false);
   });
 });
 

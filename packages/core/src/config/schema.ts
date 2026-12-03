@@ -58,6 +58,11 @@ export const chatConfigSchema = z.object({
    * 其余值视为约定文件路径（相对 roll chat 工作目录，支持 `~`）。
    */
   instructions: z.string().trim().min(1).default("auto"),
+  /**
+   * 启动交互式 `roll chat` 时默认开启会话自动批准（`⚡ auto`），免逐条确认审批请求；
+   * `--from-run` 或从定时任务快照续聊的会话默认不自动开启，且不影响后台定时任务。
+   */
+  autoApprove: z.boolean().default(false),
 });
 
 export const runtimeApprovalConfigSchema = z.object({
@@ -113,11 +118,55 @@ export const runtimeConfigSchema = z.object({
   shell: runtimeShellConfigSchema.prefault({}),
 });
 
+export const SCHEDULER_NOTIFICATION_WEBHOOK_FORMATS = ["json", "feishu"] as const;
+
+export const schedulerNotificationWebhookFormatSchema = z.enum(
+  SCHEDULER_NOTIFICATION_WEBHOOK_FORMATS,
+);
+
+const WEBHOOK_ENV_PLACEHOLDER_PATTERN = /\$\{[^}]+\}/;
+
+function isValidWebhookUrlOrPlaceholder(value: string): boolean {
+  if (WEBHOOK_ENV_PLACEHOLDER_PATTERN.test(value)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export const schedulerNotificationsConfigSchema = z.object({
+  /** 本机系统原生桌面通知（macOS / Windows / Linux），默认开启。 */
+  desktop: z.boolean().default(true),
+  /** 自动调度轮次成功完成后是否发送脱敏完成通知（默认关闭，可按任务单独覆盖）。 */
+  onComplete: z.boolean().default(false),
+  /** 同一任务命中相同待审批动作时的通知冷却时间（毫秒），默认 30 分钟。 */
+  cooldownMs: z.number().int().min(0).max(86_400_000).default(1_800_000),
+  /** 可选外部 Webhook 推送地址（仅支持 http/https 或 ${ENV_VAR}，仅发送脱敏摘要）。 */
+  webhookUrl: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(
+      isValidWebhookUrlOrPlaceholder,
+      `webhookUrl 必须是合法的 http/https URL 或包含 \${ENV_VAR} 占位符`,
+    )
+    .optional(),
+  /** 可选外部 Webhook 签名密钥（飞书自定义机器人开启「签名校验」时填写，支持 ${ENV_VAR}）。 */
+  webhookSecret: z.string().trim().min(1).optional(),
+  /** 外部 Webhook 消息格式：json（标准结构化负载）或 feishu（飞书机器人消息卡片）。 */
+  webhookFormat: schedulerNotificationWebhookFormatSchema.default("json"),
+});
+
 export const schedulerConfigSchema = z.object({
   dataDir: z.string().default("~/.roll-agent/scheduler"),
   maxSchedules: z.number().int().min(1).max(500).default(50),
   maxConcurrentRuns: z.number().int().min(1).max(8).default(2),
   env: z.record(z.string(), z.string()).default({}),
+  notifications: schedulerNotificationsConfigSchema.prefault({}),
 });
 
 export const skillsConfigSchema = z.object({

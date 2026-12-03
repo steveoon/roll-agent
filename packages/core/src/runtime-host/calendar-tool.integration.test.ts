@@ -54,6 +54,7 @@ for (const timing of [
           cwd: null,
           maxRun: null,
           startAt: null,
+          notifyOnComplete: null,
           ...timing,
         },
         {

@@ -223,6 +223,32 @@ export function createScheduleBrowserPort(input: HistoryInput): ScheduleBrowserP
       unavailableReason = errorText(error);
     }
     const current = run.invocation?.attempt === attempt ? run.invocation : undefined;
+    let pendingActions: readonly string[] | undefined;
+    try {
+      const reader = new input.runtime.ScheduleStore(input.config.scheduler.dataDir, {
+        readOnly: true,
+      });
+      try {
+        const approvals = reader.listApprovalsByInvocation(invocationId, attempt);
+        if (approvals.length > 0) {
+          pendingActions = approvals.map(
+            (item) =>
+              `${item.id} [${item.decision}/${item.executionStatus}] ${display(item.summary)}${item.reason ? `（${display(item.reason)}）` : ""}`,
+          );
+        }
+      } finally {
+        reader.close();
+      }
+    } catch {
+      /* Legacy ledgers or unavailable approval rows fall back to pendingActions labels. */
+    }
+    if (
+      (pendingActions === undefined || pendingActions.length === 0) &&
+      current !== undefined &&
+      current.pendingActions.length > 0
+    ) {
+      pendingActions = current.pendingActions.map((item) => display(item));
+    }
     const task =
       ref === undefined
         ? input.runtime
@@ -246,6 +272,7 @@ export function createScheduleBrowserPort(input: HistoryInput): ScheduleBrowserP
           }
         : {}),
       ...(current?.outputExcerpt ? { summary: display(current.outputExcerpt) } : {}),
+      ...(pendingActions !== undefined && pendingActions.length > 0 ? { pendingActions } : {}),
       ...(current?.error ? { error: display(current.error) } : {}),
       ...(ref ? { sessionId: ref.threadId } : {}),
       ...(unavailableReason ? { unavailableReason } : {}),

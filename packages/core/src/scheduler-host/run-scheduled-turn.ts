@@ -1,9 +1,14 @@
 import { decodeScheduleHostContext } from "./config-context.ts";
 import { createOwnedThreadStore } from "../runtime-host/session-ownership.ts";
+import { existsSync } from "node:fs";
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import type { BackfillThreadReferenceInput } from "@roll-agent/runtime";
+import type {
+  BackfillThreadReferenceInput,
+  RawPendingApprovalAction,
+  UnattendedDeniedConfirmation,
+} from "@roll-agent/runtime";
 import type { RollConfig } from "../config/schema.ts";
 import type { ChatCommandResult } from "../types/chat.ts";
 import {
@@ -14,7 +19,7 @@ import {
 } from "../runtime-host/engine-factory.ts";
 import { resolveInteractiveChatLlm } from "../runtime-host/chatgpt-resolution.ts";
 import { createChatGptCatalog } from "../runtime-host/chatgpt-catalog.ts";
-import { runJsonTurn } from "../runtime-host/json-turn.ts";
+import { runJsonTurn, type JsonTurnConfirmationEvent } from "../runtime-host/json-turn.ts";
 import { computeAuthorityDigest, describeAuthorityDrift } from "./authority.ts";
 import {
   SCHEDULED_TURN_STATUSES,
@@ -33,28 +38,67 @@ export interface CreateScheduledTurnRunnerInput {
   readonly resolveLlm?: typeof resolveInteractiveChatLlm;
 }
 
-function mapTurnResult(result: ChatCommandResult, denied: readonly string[]): ScheduledTurnOutcome {
+function mapTurnResult(
+  result: ChatCommandResult,
+  deniedConfirmations: readonly UnattendedDeniedConfirmation[],
+  confirmationEvents: readonly JsonTurnConfirmationEvent[],
+  runtime: RuntimeModule,
+  threadsDir: string,
+): ScheduledTurnOutcome {
+  const deniedLabels = deniedConfirmations.map((item) => `${item.agentName}.${item.toolName}`);
+  const deniedRawActions: RawPendingApprovalAction[] = deniedConfirmations.map((item) => ({
+    agentName: item.agentName,
+    toolName: item.toolName,
+    input: item.input,
+    ...(item.reason !== undefined ? { reason: item.reason } : {}),
+    ...(item.fileWriteBaseline !== undefined
+      ? {
+          preconditions: {
+            kind: runtime.APPROVAL_PRECONDITION_KINDS.fileWrite,
+            baselineDigest: item.fileWriteBaseline.baselineDigest,
+            admittedExternal: item.fileWriteBaseline.admittedExternal,
+            ...(item.fileWriteBaseline.admittedTarget !== undefined
+              ? { admittedTarget: item.fileWriteBaseline.admittedTarget }
+              : {}),
+          },
+        }
+      : {}),
+  }));
+  const eventRawActions: RawPendingApprovalAction[] = confirmationEvents.map((event) => ({
+    agentName: event.agentName,
+    toolName: event.toolName,
+    input: event.input,
+    ...(event.reason !== undefined ? { reason: event.reason } : {}),
+  }));
   switch (result.status) {
     case "completed":
-      return denied.length > 0
+      return deniedLabels.length > 0
         ? {
             status: SCHEDULED_TURN_STATUSES.needsConfirmation,
             threadId: result.sessionId,
+            threadsDir,
             output: result.output,
-            pendingActions: denied,
+            pendingActions: deniedLabels,
+            pendingApprovalActions: runtime.prepareScheduleApprovalActions(deniedRawActions),
           }
         : {
             status: SCHEDULED_TURN_STATUSES.completed,
             threadId: result.sessionId,
             output: result.output,
           };
-    case "needs_confirmation":
+    case "needs_confirmation": {
       return {
         status: SCHEDULED_TURN_STATUSES.needsConfirmation,
         threadId: result.sessionId,
+        threadsDir,
         output: "",
-        pendingActions: [...result.pendingActions.map((action) => action.summary), ...denied],
+        pendingActions: [...result.pendingActions.map((action) => action.summary), ...deniedLabels],
+        pendingApprovalActions: runtime.prepareScheduleApprovalActions([
+          ...eventRawActions,
+          ...deniedRawActions,
+        ]),
       };
+    }
     case "needs_input":
       return {
         status: SCHEDULED_TURN_STATUSES.failed,
@@ -134,6 +178,7 @@ export function createScheduledTurnRunner(
         store,
         surface: CHAT_ENGINE_SURFACES.background,
         policy,
+        ...(existsSync(schedule.cwd) ? { workdir: schedule.cwd } : {}),
         modelCatalog: createChatGptCatalog(
           input.runtime,
           input.runtime.createDefaultModelCatalog(input.runtime.defaultModelCatalogCachePath()),
@@ -172,9 +217,17 @@ export function createScheduledTurnRunner(
           ledgerDir: resolve(input.runtime.expandTilde(input.ledgerDir)),
         },
       });
-      const result = await runJsonTurn(session, schedule.prompt, input.stopSignal);
-      const denied = policy.deniedConfirmations.map((item) => `${item.agentName}.${item.toolName}`);
-      return mapTurnResult(result, denied);
+      const confirmationEvents: JsonTurnConfirmationEvent[] = [];
+      const result = await runJsonTurn(session, schedule.prompt, input.stopSignal, {
+        onConfirmationRequired: (event) => confirmationEvents.push(event),
+      });
+      return mapTurnResult(
+        result,
+        policy.deniedConfirmations,
+        confirmationEvents,
+        input.runtime,
+        threadsDir,
+      );
     } finally {
       try {
         await session?.close();

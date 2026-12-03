@@ -7,6 +7,7 @@ import type { AgentSession } from "@roll-agent/runtime";
 import type { ThinkingLevel } from "../../../llm/providers.ts";
 import type { ChatThinkingDisplay } from "../../../config/schema.ts";
 import { ChatApp, INK_HINTS, type ChatModelSwitching } from "./app.ts";
+import { resolveSessionAutoApprove, type ThreadLineageRecord } from "../auto-approve.ts";
 import { messagesToHistory } from "./history-from-messages.ts";
 import { titleFromMessage } from "../title.ts";
 import {
@@ -18,6 +19,7 @@ import { log } from "../../utils/output.ts";
 import { createChatTerminalOutput } from "./terminal-output.ts";
 import { DISABLE_MOUSE_TRACKING } from "./mouse-input.ts";
 import { createFileHintFlagStore } from "./hint-flags.ts";
+import type { ScheduleApprovalPort } from "../approval-browser.ts";
 import type { ScheduleBrowserPort } from "../schedule-browser.ts";
 import {
   createTranscriptHistorySource,
@@ -32,6 +34,7 @@ export interface InkReplThreadSummary {
 }
 
 export interface InkReplStore extends Partial<TranscriptHistoryStore> {
+  getThread?(threadId: string): ThreadLineageRecord | undefined;
   updateTitle(threadId: string, title: string): void;
   countMessages(threadId: string): number;
   deleteThread(threadId: string, options?: { readonly onlyIfEmpty?: boolean }): void;
@@ -55,6 +58,7 @@ export interface RunInkReplOptions {
   readonly banner?: BannerInfo;
   readonly initialThinkingLevel?: ThinkingLevel;
   readonly initialThinkingDisplay?: ChatThinkingDisplay;
+  readonly initialAutoApprove?: boolean;
   readonly onThinkingChange?: (level: ThinkingLevel) => void;
   readonly getThinkingLevels?: () => readonly ThinkingLevel[];
   readonly onStarted?: () => void;
@@ -66,6 +70,7 @@ export interface RunInkReplOptions {
   readonly onActiveSessionChange?: (session: AgentSession) => void;
   readonly modelSwitching?: ChatModelSwitching;
   readonly scheduleBrowser?: ScheduleBrowserPort;
+  readonly approvalBrowser?: ScheduleApprovalPort;
 }
 
 export async function runInkRepl(
@@ -182,6 +187,11 @@ export async function runInkRepl(
         ...(options.initialThinkingDisplay
           ? { initialThinkingDisplay: options.initialThinkingDisplay }
           : {}),
+        ...(options.initialAutoApprove !== undefined
+          ? { initialAutoApprove: options.initialAutoApprove }
+          : {}),
+        resolveAutoApprove: (target) =>
+          resolveSessionAutoApprove(options.initialAutoApprove === true, target, store),
         ...(options.onThinkingChange ? { onThinkingChange: options.onThinkingChange } : {}),
         ...(options.getThinkingLevels ? { getThinkingLevels: options.getThinkingLevels } : {}),
         ...(options.modelSwitching ? { modelSwitching: options.modelSwitching } : {}),
@@ -194,6 +204,9 @@ export async function runInkRepl(
         ...(options.getStatus ? { getStatus: options.getStatus } : {}),
         ...(options.viewConversation ? { viewConversation: options.viewConversation } : {}),
         ...(scheduleBrowser === undefined ? {} : { scheduleBrowser }),
+        ...(options.approvalBrowser === undefined
+          ? {}
+          : { approvalBrowser: options.approvalBrowser }),
       }),
       {
         stdout: terminalOutput.stdout,

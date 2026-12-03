@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import type {
-  RuntimeServiceOptions,
   ConversationEngine,
+  ModelCatalog,
+  RuntimeServiceOptions,
   ThreadModelEngine,
 } from "@roll-agent/runtime";
 import type { RollConfig } from "../config/schema.ts";
@@ -20,24 +21,31 @@ export function modelConfigRequiresRestart(startup: RollConfig, latest: RollConf
   return !isDeepStrictEqual(startupSettings(startup), startupSettings(latest));
 }
 
+export interface CreateRuntimeModelConfigOptions {
+  readonly modelCatalog?: Pick<ModelCatalog, "data">;
+}
+
 export function createRuntimeModelConfig(
   config: RollConfig,
   initial: NonNullable<RuntimeServiceOptions["modelConfig"]>["initial"],
   read: () => RollConfig,
   engine: Pick<ConversationEngine, "switchModel"> | Pick<ThreadModelEngine, "reloadModelHost">,
+  options?: CreateRuntimeModelConfigOptions,
 ): NonNullable<RuntimeServiceOptions["modelConfig"]> {
+  const modelCatalog = options?.modelCatalog;
   return {
     initial,
     reload() {
       let selection: ReturnType<typeof resolveChatLlmSwitch>;
       let latest: RollConfig;
+      const catalogData = modelCatalog?.data();
       try {
         latest = read();
         if (modelConfigRequiresRestart(config, latest)) {
           return { status: "failed", reason: "restart-required" };
         }
         const choice = resolveChatLlmReadiness(latest);
-        selection = resolveChatLlmSwitch(latest, choice, latest.runtime.thinkingLevel);
+        selection = resolveChatLlmSwitch(latest, choice, latest.runtime.thinkingLevel, catalogData);
       } catch {
         // Loader and provider diagnostics can contain private configuration.
         return { status: "failed", reason: "invalid-config" };
@@ -47,7 +55,11 @@ export function createRuntimeModelConfig(
         ...selection,
         ...(reasoning ? { reasoning: reasoning.kind } : {}),
         effort: latest.runtime.thinkingLevel,
-        effortCapability: resolveThreadEffortCapability(selection.provider, selection.modelName),
+        effortCapability: resolveThreadEffortCapability(
+          selection.provider,
+          selection.modelName,
+          catalogData,
+        ),
       };
       const result = {
         status: "applied",
@@ -56,7 +68,7 @@ export function createRuntimeModelConfig(
       } as const;
       if ("reloadModelHost" in engine) {
         return engine
-          .reloadModelHost(createThreadModelHost(latest, prepared), prepared)
+          .reloadModelHost(createThreadModelHost(latest, prepared, modelCatalog), prepared)
           .then(() => result);
       }
       engine.switchModel(selection);

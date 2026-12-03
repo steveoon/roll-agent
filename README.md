@@ -183,6 +183,7 @@ Roll 支持以无头模式暴露版本化 JSON-RPC Runtime Protocol（`roll runt
   - [非 Node.js Agent 接入指南](./docs/how-to-integrate-non-node-agents.md)
   - [创建第一个 Runtime UI 客户端](./docs/tutorial-runtime-ui-quickstart.md)
   - [使用 Electron、Tauri、Python 或 Next.js 接入](./docs/how-to-build-roll-runtime-ui.md)
+  - [构建客户端受控界面与自定义自由工作台](./docs/how-to-build-client-ui-workbench.md)
   - [远程 Web App 接入指南](./docs/how-to-connect-remote-web-app.md)
   - [Runtime Protocol 架构与安全边界](./docs/runtime-protocol-architecture.md)
   - [Runtime Protocol v1 参考](./docs/runtime-protocol-v1-reference.md) · [`@roll-agent/client-node` 参考](./docs/client-node-reference.md) · [Relay Protocol 参考](./docs/companion-relay-v1-reference.md)

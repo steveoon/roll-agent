@@ -2,6 +2,7 @@ import type {
   EngineModelSwitch,
   ConversationEngineOptions as ChatEngineOptions,
 } from "@roll-agent/runtime";
+import type { ModelCatalogData } from "@roll-agent/runtime/model-catalog";
 import type { RollConfig } from "../config/schema.ts";
 import { inspectLlmConfigReadiness, type LlmConfigReadiness } from "../config/helpers.ts";
 import {
@@ -14,6 +15,7 @@ export function resolveChatLlmSwitch(
   config: RollConfig,
   choice: { readonly provider: string; readonly model: string },
   thinkingLevel: RollConfig["runtime"]["thinkingLevel"],
+  catalogData?: ModelCatalogData,
 ): EngineModelSwitch {
   if (choice.provider === "chatgpt") {
     throw new Error(
@@ -32,6 +34,7 @@ export function resolveChatLlmSwitch(
     thinkingLevel,
     config.runtime.compaction.thinkingLevel,
     config.runtime.compaction.strategy === "summarize",
+    catalogData,
   );
   return {
     provider: choice.provider,
@@ -74,6 +77,7 @@ export function resolveChatLlmCalls(
   thinkingLevel: RollConfig["runtime"]["thinkingLevel"],
   compactionThinkingLevel: RollConfig["runtime"]["compaction"]["thinkingLevel"] = undefined,
   compactionUsesStructuredOutput = true,
+  catalogData?: ModelCatalogData,
 ): {
   readonly model: NonNullable<ChatEngineOptions["model"]>;
   readonly toolSchemaPolicy: NonNullable<ChatEngineOptions["toolSchemaPolicy"]>;
@@ -83,7 +87,15 @@ export function resolveChatLlmCalls(
   >;
   readonly structuredOutputReasoning?: NonNullable<ChatEngineOptions["structuredOutputReasoning"]>;
 } {
-  const chat = resolveLLMCall(provider, modelName, apiKey, "chat", baseUrl, thinkingLevel);
+  const chat = resolveLLMCall(
+    provider,
+    modelName,
+    apiKey,
+    "chat",
+    baseUrl,
+    thinkingLevel,
+    catalogData,
+  );
   let structuredOutput: ReturnType<typeof resolveLLMCall> | undefined;
   if (compactionUsesStructuredOutput) {
     try {
@@ -94,6 +106,7 @@ export function resolveChatLlmCalls(
         "structured-output",
         baseUrl,
         compactionThinkingLevel ?? thinkingLevel,
+        catalogData,
       );
     } catch (error) {
       if (

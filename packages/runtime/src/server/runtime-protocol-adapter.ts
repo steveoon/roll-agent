@@ -9,10 +9,13 @@ import {
   RUNTIME_V13_MAX_DURABLE_EVENT_RECORDS,
   RUNTIME_V13_RECOVERY_SNAPSHOT_METADATA_MAX_CHARS,
   clientCapabilitiesSetParamsSchema,
+  clientUiRequestParamsSchema,
+  clientUiUnavailableResultSchema,
   getRuntimeProtocolCapabilities,
   getRuntimeProtocolRegistry,
   interactionIdSchema,
   isRuntimeMethodAvailable,
+  isRuntimeServerRequestMethodAvailable,
   normalizeUserInputResult,
   parseRuntimeMethodParamsForVersion,
   projectClientCapabilitiesSetResult,
@@ -26,6 +29,8 @@ import {
   turnIdSchema,
   type ApprovalResolution,
   type ClientCapabilitiesSetResult,
+  type ClientUiRequestParams,
+  type ClientUiRequestResult,
   type LatestRuntimeMethod,
   type PendingInteractionProjection,
   type RuntimeEventEnvelopeV16,
@@ -40,6 +45,7 @@ import {
   RuntimeServiceError,
   type RuntimeApprovalDecision,
   type RuntimeApprovalIdentity,
+  type RuntimeClientUiRequestInput,
   type RuntimeThreadSnapshot,
   type RuntimeEventReplayBatch,
   type RuntimeUserInputInteractionEvent,
@@ -152,6 +158,11 @@ export class RuntimeProtocolAdapter {
       this.releaseServiceControl();
       throw error;
     }
+    service.setClientUiRequester((input) => this.requestClientUi(input));
+  }
+
+  private modelProtocolVersion(): "1.6" | "1.7" | "1.8" {
+    return this.protocolVersion === "1.8" ? "1.8" : this.protocolVersion === "1.7" ? "1.7" : "1.6";
   }
 
   private dispatchEventResume(request: JsonRpcRequest): RuntimeProtocolDispatchResult {
@@ -166,7 +177,8 @@ export class RuntimeProtocolAdapter {
       this.protocolVersion !== "1.4" &&
       this.protocolVersion !== "1.5" &&
       this.protocolVersion !== "1.6" &&
-      this.protocolVersion !== "1.7"
+      this.protocolVersion !== "1.7" &&
+      this.protocolVersion !== "1.8"
     ) {
       throw new RuntimeServiceError(
         RUNTIME_ERROR_CODES.capabilityUnavailable,
@@ -354,7 +366,7 @@ export class RuntimeProtocolAdapter {
 
     switch (request.method) {
       case RUNTIME_METHODS.modelsList: {
-        const modelVersion = this.protocolVersion === "1.7" ? "1.7" : "1.6";
+        const modelVersion = this.modelProtocolVersion();
         parseRuntimeMethodParamsForVersion(
           modelVersion,
           RUNTIME_METHODS.modelsList,
@@ -363,7 +375,7 @@ export class RuntimeProtocolAdapter {
         return projectRuntimeModelCatalogForVersion(modelVersion, this.service.listModels());
       }
       case RUNTIME_METHODS.threadModelGet: {
-        const modelVersion = this.protocolVersion === "1.7" ? "1.7" : "1.6";
+        const modelVersion = this.modelProtocolVersion();
         const params = parseRuntimeMethodParamsForVersion(
           modelVersion,
           RUNTIME_METHODS.threadModelGet,
@@ -375,7 +387,7 @@ export class RuntimeProtocolAdapter {
         );
       }
       case RUNTIME_METHODS.threadModelSet: {
-        const modelVersion = this.protocolVersion === "1.7" ? "1.7" : "1.6";
+        const modelVersion = this.modelProtocolVersion();
         const params = parseRuntimeMethodParamsForVersion(
           modelVersion,
           RUNTIME_METHODS.threadModelSet,
@@ -428,7 +440,8 @@ export class RuntimeProtocolAdapter {
             this.protocolVersion === "1.4" ||
             this.protocolVersion === "1.5" ||
             this.protocolVersion === "1.6" ||
-            this.protocolVersion === "1.7") &&
+            this.protocolVersion === "1.7" ||
+            this.protocolVersion === "1.8") &&
           "recovery" in params &&
           params.recovery === true;
         return this.projectThreadSnapshot(
@@ -530,6 +543,8 @@ export class RuntimeProtocolAdapter {
 
   disposeConstructionFailure(): void {
     this.closing = true;
+    this.service.setClientUiAvailable(false, { emitEvent: false });
+    this.service.setClientUiRequester(undefined);
     this.unsubscribeReasoningText?.();
     this.unsubscribeFatalError();
     this.unsubscribe();
@@ -549,6 +564,8 @@ export class RuntimeProtocolAdapter {
     this.closing = true;
     this.replayGates.clear();
     this.service.setUserInputAvailable(false);
+    this.service.setClientUiAvailable(false, { emitEvent: false });
+    this.service.setClientUiRequester(undefined);
     this.detachResponder?.();
     this.detachResponder = undefined;
     while (this.settlementTasks.size > 0) {
@@ -669,6 +686,8 @@ export class RuntimeProtocolAdapter {
     this.closing = true;
     this.replayGates.clear();
     this.service.setUserInputAvailable(false);
+    this.service.setClientUiAvailable(false, { emitEvent: false });
+    this.service.setClientUiRequester(undefined);
     this.detachResponder?.();
     this.detachResponder = undefined;
     this.unsubscribeReasoningText?.();
@@ -960,7 +979,7 @@ export class RuntimeProtocolAdapter {
         );
       }
     }
-    const result = projectClientCapabilitiesSetResult(params);
+    const result = projectClientCapabilitiesSetResult(params, this.protocolVersion);
     const reason = `Runtime 客户端已在 capability revision ${String(params.revision)} 撤销处理能力`;
     const internal = getRuntimeClientRequestCoordinatorInternal(this.clientRequests);
     const commit =
@@ -983,6 +1002,9 @@ export class RuntimeProtocolAdapter {
     this.service.setUserInputAvailable(
       result.acceptedServerRequestMethods.includes(RUNTIME_SERVER_REQUEST_METHODS.userInputRequest),
     );
+    this.service.setClientUiAvailable(
+      result.acceptedServerRequestMethods.includes(RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest),
+    );
     this.capabilityRevision = params.revision;
     this.capabilityMethods = canonicalMethods;
     this.capabilityResult = result;
@@ -994,6 +1016,88 @@ export class RuntimeProtocolAdapter {
         }
       },
     };
+  }
+
+  private async requestClientUi(
+    input: RuntimeClientUiRequestInput,
+  ): Promise<ClientUiRequestResult> {
+    const protocolVersion = this.protocolVersion;
+    if (
+      this.closing ||
+      !this.initialized ||
+      protocolVersion === undefined ||
+      !isRuntimeServerRequestMethodAvailable(
+        protocolVersion,
+        RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
+      )
+    ) {
+      return {
+        status: "unavailable",
+        reason: "当前连接未协商支持 clientUi.request 的协议版本",
+      };
+    }
+    if (input.signal.aborted) {
+      return this.toClientUiUnavailableResult(input.signal.reason, "客户端界面请求已取消");
+    }
+    const key = `client-ui:${input.requestId}`;
+    const params: ClientUiRequestParams = clientUiRequestParamsSchema.parse({
+      interactionId: interactionIdSchema.parse(randomUUID()),
+      threadId: input.threadId,
+      turnId: input.turnId,
+      expiresAt: input.expiresAt,
+      sensitivity: "normal",
+      ...input.operation,
+    });
+    let request: RuntimeClientRequest<typeof RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest>;
+    try {
+      request = this.clientRequests.request(
+        RUNTIME_SERVER_REQUEST_METHODS.clientUiRequest,
+        params,
+        {
+          key,
+          scopeId: this.service.runtimeInstanceId,
+          eligibleResponderId: this.responderId,
+          protocolVersion,
+          expiresAt: input.expiresAt,
+        },
+      );
+    } catch (error: unknown) {
+      return this.toClientUiUnavailableResult(error, "客户端无法接收界面请求");
+    }
+    const onAbort = (): void => {
+      const abortReason =
+        typeof input.signal.reason === "string" && input.signal.reason.length > 0
+          ? input.signal.reason
+          : "客户端界面请求已取消";
+      this.clientRequests.cancel(key, abortReason);
+    };
+    input.signal.addEventListener("abort", onAbort, { once: true });
+    if (input.signal.aborted) {
+      onAbort();
+    }
+    try {
+      return await request.result;
+    } catch (error: unknown) {
+      if (error instanceof RuntimeClientRequestExpiredError) {
+        return { status: "unavailable", reason: "客户端界面请求已超时" };
+      }
+      if (error instanceof RuntimeClientRequestCancelledError) {
+        return this.toClientUiUnavailableResult(error.reason, "客户端界面请求已取消");
+      }
+      return this.toClientUiUnavailableResult(error, "客户端未完成界面请求");
+    } finally {
+      input.signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  private toClientUiUnavailableResult(cause: unknown, fallback: string): ClientUiRequestResult {
+    const raw =
+      typeof cause === "string" ? cause.trim() : cause instanceof Error ? cause.message.trim() : "";
+    const reason = (raw.length > 0 ? raw : fallback).slice(0, 500);
+    return clientUiUnavailableResultSchema.parse({
+      status: "unavailable",
+      reason,
+    });
   }
 
   private trackSettlement(task: Promise<void>): void {

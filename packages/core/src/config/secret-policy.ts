@@ -5,7 +5,14 @@
 export function isRollConfigSecretPath(path: readonly (string | number)[]): boolean {
   return (
     (path.length === 4 && path[0] === "llm" && path[1] === "providers" && path[3] === "apiKey") ||
-    (path.length === 4 && path[0] === "browser" && path[1] === "instances" && path[3] === "cdpUrl")
+    (path.length === 4 &&
+      path[0] === "browser" &&
+      path[1] === "instances" &&
+      path[3] === "cdpUrl") ||
+    (path.length === 3 &&
+      path[0] === "scheduler" &&
+      path[1] === "notifications" &&
+      (path[2] === "webhookUrl" || path[2] === "webhookSecret"))
   );
 }
 

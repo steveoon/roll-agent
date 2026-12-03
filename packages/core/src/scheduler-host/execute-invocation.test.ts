@@ -626,3 +626,92 @@ test("teardownTree 抛异常按 unavailable 处理：preflight 时 failInvocatio
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("onInvocationCompleted 仅在 completed 且未中断时触发，并拿到落账后最新 schedule 与 invocation", async () => {
+  const dir = tempDir();
+  try {
+    const store = new ScheduleStore(dir);
+    store.createSchedule(
+      {
+        name: "单轮任务",
+        prompt: "p",
+        cwd: dir,
+        trigger: createIntervalTrigger("1h"),
+        fireImmediately: true,
+        maxRounds: 1,
+        notifyOnComplete: "on",
+      },
+      NOW,
+    );
+    const [claim] = store.claimDue({ workerId: "w1", nowMs: NOW, limit: 1 });
+    assert.ok(claim);
+
+    const completedEvents: Array<{
+      readonly scheduleStatus: string;
+      readonly notifyOnComplete: string;
+      readonly invocationMode: string;
+      readonly completedAtMs: number;
+    }> = [];
+    const result = await executeInvocation({
+      store,
+      invocationId: claim.invocation.id,
+      ownershipToken: claim.ownershipToken,
+      teardownTree: cleanTeardown,
+      runTurn: () => Promise.resolve({ status: "completed", threadId: "t-final", output: "done" }),
+      now: () => NOW + 5_000,
+      onInvocationCompleted: ({ schedule, invocation, completedAtMs }) => {
+        completedEvents.push({
+          scheduleStatus: schedule.status,
+          notifyOnComplete: schedule.notifyOnComplete,
+          invocationMode: invocation.mode,
+          completedAtMs,
+        });
+      },
+    });
+    assert.equal(result.kind, EXECUTE_INVOCATION_KINDS.completed);
+    assert.deepEqual(completedEvents, [
+      {
+        scheduleStatus: "completed",
+        notifyOnComplete: "on",
+        invocationMode: "scheduled",
+        completedAtMs: NOW + 5_000,
+      },
+    ]);
+
+    // needs_confirmation 绝不触发 onInvocationCompleted
+    const schedule2 = store.createSchedule(
+      {
+        name: "需审批任务",
+        prompt: "p",
+        cwd: dir,
+        trigger: createIntervalTrigger("1h"),
+        fireImmediately: true,
+      },
+      NOW + 10_000,
+    );
+    const [claim2] = store.claimDue({ workerId: "w1", nowMs: NOW + 10_000, limit: 1 });
+    assert.ok(claim2 && claim2.schedule.id === schedule2.id);
+    let called = 0;
+    const res2 = await executeInvocation({
+      store,
+      invocationId: claim2.invocation.id,
+      ownershipToken: claim2.ownershipToken,
+      teardownTree: cleanTeardown,
+      runTurn: () =>
+        Promise.resolve({
+          status: "needs_confirmation",
+          threadId: "t-confirm",
+          output: "wait",
+          pendingActions: ["roll.bash"],
+        }),
+      onInvocationCompleted: () => {
+        called += 1;
+      },
+    });
+    assert.equal(res2.kind, EXECUTE_INVOCATION_KINDS.needsConfirmation);
+    assert.equal(called, 0);
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -33,6 +33,8 @@ import {
   userInputFormSchema,
   type ActiveTurn,
   type ApprovalResolution,
+  type ClientUiOperation,
+  type ClientUiRequestResult,
   type InitializeParams,
   type InitializeResult,
   type JsonValue,
@@ -129,6 +131,8 @@ export type RuntimeServiceSession = Pick<
       | "setUserInputAvailable"
       | "resolveUserInput"
       | "cancelUserInput"
+      | "setClientUiAvailable"
+      | "setClientUiHandler"
       | "assertWritable"
       | "addCloseBarrier"
     >
@@ -245,6 +249,19 @@ export type RuntimeUserInputInteractionEvent =
       readonly turnId: TurnId;
       readonly reason: string;
     };
+
+export interface RuntimeClientUiRequestInput {
+  readonly requestId: string;
+  readonly threadId: ThreadId;
+  readonly turnId: TurnId;
+  readonly operation: ClientUiOperation;
+  readonly expiresAt: string;
+  readonly signal: AbortSignal;
+}
+
+export type RuntimeClientUiRequester = (
+  input: RuntimeClientUiRequestInput,
+) => Promise<ClientUiRequestResult>;
 
 export class RuntimeServiceError extends Error {
   readonly rollCode: RollErrorCode;
@@ -1048,6 +1065,8 @@ export class RuntimeService {
   private sequence = 0;
   private closing = false;
   private userInputAvailable = false;
+  private clientUiAvailable = false;
+  private clientUiRequester: RuntimeClientUiRequester | undefined;
 
   constructor(
     engine: RuntimeServiceEngine,
@@ -1100,7 +1119,9 @@ export class RuntimeService {
   private supportedProtocolVersions(): readonly RuntimeProtocolVersion[] {
     return this.supportsProtocolV17()
       ? SUPPORTED_RUNTIME_PROTOCOL_VERSIONS
-      : SUPPORTED_RUNTIME_PROTOCOL_VERSIONS.filter((version) => version !== "1.7");
+      : SUPPORTED_RUNTIME_PROTOCOL_VERSIONS.filter(
+          (version) => version !== "1.7" && version !== "1.8",
+        );
   }
 
   initialize(params: InitializeParams): InitializeResult {
@@ -1150,7 +1171,8 @@ export class RuntimeService {
       protocolVersion === "1.4" ||
       protocolVersion === "1.5" ||
       protocolVersion === "1.6" ||
-      protocolVersion === "1.7"
+      protocolVersion === "1.7" ||
+      protocolVersion === "1.8"
     ) {
       const storeLimits = this.attachmentStore?.limits;
       return initializeResultSchema.parse({
@@ -1159,9 +1181,13 @@ export class RuntimeService {
         features: [
           ...legacyFeatures,
           ...(this.attachmentStore !== undefined ? ["attachments" as const] : []),
-          ...(protocolVersion === "1.5" || protocolVersion === "1.6" || protocolVersion === "1.7"
+          ...(protocolVersion === "1.5" ||
+          protocolVersion === "1.6" ||
+          protocolVersion === "1.7" ||
+          protocolVersion === "1.8"
             ? ["app-output" as const]
             : []),
+          ...(protocolVersion === "1.8" ? ["client-ui" as const] : []),
         ],
         limits: {
           ...commonResult.limits,
@@ -1238,6 +1264,32 @@ export class RuntimeService {
     }
     for (const session of this.sessions.values()) {
       session.setUserInputAvailable?.(available);
+    }
+  }
+
+  setClientUiRequester(requester: RuntimeClientUiRequester | undefined): void {
+    this.clientUiRequester = requester;
+  }
+
+  setClientUiAvailable(available: boolean, options: { readonly emitEvent?: boolean } = {}): void {
+    if (this.clientUiAvailable === available) {
+      return;
+    }
+    this.clientUiAvailable = available;
+    const shouldEmit = (options.emitEvent ?? true) && !this.closing;
+    for (const [sessionId, session] of this.sessions.entries()) {
+      session.setClientUiAvailable?.(available);
+      if (shouldEmit && !this.closingThreads.has(sessionId)) {
+        const parsedThreadId = threadIdSchema.safeParse(sessionId);
+        if (parsedThreadId.success) {
+          this.emit(
+            this.ownership.get(sessionId),
+            parsedThreadId.data,
+            this.activeTurns.get(sessionId)?.turnId,
+            { type: "capabilities.changed" },
+          );
+        }
+      }
     }
   }
 
@@ -2117,6 +2169,8 @@ export class RuntimeService {
     this.engine.closeModelSelections?.();
     this.modelConfigController?.close();
     this.setUserInputAvailable(false);
+    this.setClientUiAvailable(false, { emitEvent: false });
+    this.clientUiRequester = undefined;
     for (const turn of this.activeTurns.values()) turn.session.cancel();
     this.closePromise = (async () => {
       await this.mutationRequests.settlePending();
@@ -2214,6 +2268,7 @@ export class RuntimeService {
 
   private finishThread(threadId: string): void {
     this.ownership.get(threadId)?.assert();
+    this.sessions.get(threadId)?.setClientUiHandler?.(undefined);
     this.attachmentStore?.releaseThread(threadIdSchema.parse(threadId));
     this.ownership.get(threadId)?.release();
     this.ownership.delete(threadId);
@@ -2239,7 +2294,43 @@ export class RuntimeService {
       this.finishThread(session.id);
     });
     session.setUserInputAvailable?.(this.userInputAvailable);
+    session.setClientUiHandler?.((operation, context) =>
+      this.forwardClientUiRequest(session.id, operation, context),
+    );
+    session.setClientUiAvailable?.(this.clientUiAvailable);
     this.sessions.set(session.id, session);
+  }
+
+  private async forwardClientUiRequest(
+    sessionId: string,
+    operation: ClientUiOperation,
+    context: {
+      readonly requestId: string;
+      readonly expiresAt: string;
+      readonly signal: AbortSignal;
+    },
+  ): Promise<ClientUiRequestResult> {
+    const activeTurn = this.activeTurns.get(sessionId);
+    const requester = this.clientUiRequester;
+    if (
+      this.closing ||
+      !this.clientUiAvailable ||
+      activeTurn === undefined ||
+      requester === undefined
+    ) {
+      return {
+        status: "unavailable",
+        reason: "当前没有可处理客户端界面请求的活跃轮次或连接",
+      };
+    }
+    return requester({
+      requestId: context.requestId,
+      threadId: activeTurn.threadId,
+      turnId: activeTurn.turnId,
+      operation,
+      expiresAt: context.expiresAt,
+      signal: context.signal,
+    });
   }
 
   private emit(

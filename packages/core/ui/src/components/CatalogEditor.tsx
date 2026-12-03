@@ -179,16 +179,18 @@ function RecordEditor({
   const baselineValue = getAtPath(baseline, path);
   const changed = !sameConfigValue(value, baselineValue);
   const [newKey, setNewKey] = useState("");
+  const suggestionListId = useId();
   const normalizedNewKey = newKey.trim();
-  const canAdd = normalizedNewKey.length > 0 && !entries.some(([key]) => key === normalizedNewKey);
+  const existingKeys = entries.map(([key]) => key);
+  const canAdd = normalizedNewKey.length > 0 && !existingKeys.includes(normalizedNewKey);
   const keyOptions = node.keyOptions;
   const selectableKeys =
-    keyOptions === undefined
+    keyOptions === undefined ? undefined : availableRecordKeyOptions(keyOptions, existingKeys);
+  const keySuggestions = node.keySuggestions;
+  const availableSuggestions =
+    keySuggestions === undefined
       ? undefined
-      : availableRecordKeyOptions(
-          keyOptions,
-          entries.map(([key]) => key),
-        );
+      : availableRecordKeyOptions(keySuggestions, existingKeys);
 
   function addEntry(): void {
     if (!canAdd) return;
@@ -279,7 +281,16 @@ function RecordEditor({
             <span className="sr-only">新条目名称</span>
             <input
               value={newKey}
-              placeholder={`输入${node.title}的名称`}
+              list={
+                availableSuggestions && availableSuggestions.length > 0
+                  ? suggestionListId
+                  : undefined
+              }
+              placeholder={
+                availableSuggestions === undefined
+                  ? `输入${node.title}的名称`
+                  : `输入或选择${node.title}（如 agentName.toolName）`
+              }
               onChange={(event) => setNewKey(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
@@ -288,6 +299,17 @@ function RecordEditor({
                 }
               }}
             />
+            {availableSuggestions && availableSuggestions.length > 0 && (
+              <datalist id={suggestionListId}>
+                {availableSuggestions.map((option) => (
+                  <option
+                    key={option.value}
+                    value={option.value}
+                    label={formatRecordKeyOption(option)}
+                  />
+                ))}
+              </datalist>
+            )}
           </label>
           <button className="secondary-button" type="button" disabled={!canAdd} onClick={addEntry}>
             ＋ 添加命名配置

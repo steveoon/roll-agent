@@ -44,6 +44,11 @@ export default defineCommand({
         "单次运行时长上限，如 90m、6h（60s..24h；缺省 1h，超过后由 daemon 终止并按失败重试）",
     },
     rounds: { type: "string", description: "最多自动执行轮数（正安全整数；省略不限轮数）" },
+    "notify-on-complete": {
+      type: "string",
+      description:
+        "自动调度轮次完成后是否发送通知：inherit（默认，跟随全局）、on（开启）、off（关闭）",
+    },
     now: { type: "boolean", description: "登记后立即触发一次", default: false },
     json: { type: "boolean", description: "JSON 格式输出", default: false },
   },
@@ -99,6 +104,15 @@ export default defineCommand({
       const maxRounds = args.rounds === undefined ? undefined : parseScheduleRounds(args.rounds);
       const maxRunMs =
         args["max-run"] === undefined ? undefined : runtime.parseMaxRunText(args["max-run"]);
+      const rawNotify = args["notify-on-complete"]?.trim().toLowerCase();
+      const allowedNotifyModes = Object.values(runtime.SCHEDULE_COMPLETION_NOTIFICATION_MODES);
+      if (rawNotify !== undefined && !allowedNotifyModes.some((mode) => mode === rawNotify)) {
+        throw new Error(
+          `--notify-on-complete 不支持的值：${rawNotify || "（空值）"}；可选 ${allowedNotifyModes.join("/")}`,
+        );
+      }
+      const notifyOnComplete =
+        rawNotify === undefined ? undefined : allowedNotifyModes.find((mode) => mode === rawNotify);
       const requestedCwd = resolve(args.cwd ?? process.cwd());
       let cwd: string | undefined;
       try {
@@ -123,14 +137,19 @@ export default defineCommand({
           authorityDigest,
           ...(maxRounds === undefined ? {} : { maxRounds }),
           ...(maxRunMs === undefined ? {} : { maxRunMs }),
+          ...(notifyOnComplete === undefined ? {} : { notifyOnComplete }),
         });
         const serialized = serializeSchedule(record);
         if (args.json) {
           printJson(serialized);
           return;
         }
+        const notifyLabel =
+          record.notifyOnComplete === runtime.SCHEDULE_COMPLETION_NOTIFICATION_MODES.inherit
+            ? ""
+            : `，完成通知：${serialized.notifyOnCompleteDisplay}`;
         log.success(
-          `已登记定时任务 ${record.name}（${serialized.trigger}${serialized.maxRun === undefined ? "" : `，单次上限 ${serialized.maxRun}`}），${record.maxRounds === undefined ? "不限轮数" : `最多自动执行 ${String(record.maxRounds)} 轮`}，ID ${record.id}，下次运行 ${serialized.nextRunAt ?? "-"}`,
+          `已登记定时任务 ${record.name}（${serialized.trigger}${serialized.maxRun === undefined ? "" : `，单次上限 ${serialized.maxRun}`}），${record.maxRounds === undefined ? "不限轮数" : `最多自动执行 ${String(record.maxRounds)} 轮`}${notifyLabel}，ID ${record.id}，下次运行 ${serialized.nextRunAt ?? "-"}`,
         );
         log.info("需要 roll schedule daemon 在运行才会触发；用 roll schedule status 查看。");
       } finally {

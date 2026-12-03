@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ConfigurableToolPolicy } from "./configurable-policy.ts";
+import { UnattendedToolPolicy } from "./unattended-policy.ts";
 import type { ToolPolicyContext } from "../types/policy.ts";
 
 function context(toolName: string, extra: Partial<ToolPolicyContext> = {}): ToolPolicyContext {
@@ -76,4 +77,42 @@ test("ConfigurableToolPolicy 精确 auto 可覆盖 destructiveHint", () => {
     policy.check(context("browser_status", { annotations: { destructiveHint: true } })).action,
     "allow",
   );
+});
+
+test("ConfigurableToolPolicy auto 默认对 escapesWorkspaceHint 要求确认，并在无人值守留下待确认记录", () => {
+  const foreground = new ConfigurableToolPolicy({ defaultMode: "auto" });
+  const workspaceDecision = foreground.check(
+    context("bash", { agentName: "roll", annotations: { readOnlyHint: false } }),
+  );
+  assert.equal(workspaceDecision.action, "allow");
+
+  const escapeDecision = foreground.check(
+    context("bash", {
+      agentName: "roll",
+      annotations: { readOnlyHint: false, escapesWorkspaceHint: true },
+    }),
+  );
+  assert.deepEqual(escapeDecision, {
+    action: "confirm",
+    reason: "访问工作目录以外的路径",
+  });
+
+  const unattended = new UnattendedToolPolicy(new ConfigurableToolPolicy({ defaultMode: "auto" }));
+  assert.equal(
+    unattended.check(context("bash", { agentName: "roll", annotations: { readOnlyHint: false } }))
+      .action,
+    "allow",
+  );
+  assert.equal(
+    unattended.check(
+      context("bash", {
+        agentName: "roll",
+        annotations: { readOnlyHint: false, escapesWorkspaceHint: true },
+      }),
+    ).action,
+    "deny",
+  );
+  assert.deepEqual(unattended.deniedConfirmations, [
+    { agentName: "roll", toolName: "bash", input: {}, reason: "访问工作目录以外的路径" },
+  ]);
 });

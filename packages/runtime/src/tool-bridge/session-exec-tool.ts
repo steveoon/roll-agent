@@ -7,11 +7,12 @@ import type { SessionEvent } from "../types/events.ts";
 import type { ToolAnnotations } from "../types/policy.ts";
 import {
   CLASSIFICATION_ANNOTATIONS,
+  isCommandClassification,
   unknownCommandClassifier,
   type CommandClassification,
   type CommandClassifier,
 } from "../types/command-classification.ts";
-import { isWithinWorkdirRoot } from "../bash/workdir.ts";
+import { escapesWorkdirRoot, isWithinWorkdirRoot } from "../bash/workdir.ts";
 import { withAutoApprovedShellEnv } from "../bash/clean-env.ts";
 import { describeOutputDumpRecovery } from "../bash/output-dump.ts";
 import { evaluatePipelineExit } from "../bash/shell-pipe.ts";
@@ -72,8 +73,20 @@ export interface SessionExecDeps {
   readonly onSessionTouched?: (sessionId: number) => void;
 }
 
-function capturedClassification(value: unknown): CommandClassification {
-  return value === "known-safe" || value === "dangerous" ? value : "unknown";
+function capturedClassification(value: unknown): CommandClassification | undefined {
+  return isCommandClassification(value) ? value : undefined;
+}
+
+function approvalReasonForClassification(
+  classification: CommandClassification,
+): string | undefined {
+  if (classification === "dangerous") {
+    return "破坏性操作";
+  }
+  if (classification === "workspace-escape") {
+    return "访问工作目录以外的路径";
+  }
+  return undefined;
 }
 
 const execYieldParam = boundedIntParam({
@@ -166,7 +179,7 @@ async function gateExecCommand(
 ): Promise<NormalizedToolResult | undefined> {
   if (ctx.policy) {
     return gateToolCall(ctx, EXEC_AGENT_NAME, EXEC_COMMAND_NAME, input, annotations, {
-      includePolicyReason: classification === "dangerous",
+      includePolicyReason: classification === "dangerous" || classification === "workspace-escape",
       ...(explanation !== undefined ? { explanation } : {}),
     });
   }
@@ -174,7 +187,7 @@ async function gateExecCommand(
     agentName: EXEC_AGENT_NAME,
     toolName: EXEC_COMMAND_NAME,
     input,
-    reason: classification === "dangerous" ? "破坏性操作" : undefined,
+    reason: approvalReasonForClassification(classification),
     ...(explanation !== undefined ? { explanation } : {}),
   });
   if (!approval.approved) {
@@ -300,14 +313,24 @@ export function buildSessionExecToolset(
     admittedClassification?: CommandClassification,
   ) => {
     const { workdir, yieldMs } = resolveCommandParameters(input);
-    const classification = isWithinWorkdirRoot(settings.workdir, workdir)
-      ? (admittedClassification ?? classifier.classify(input.command, workdir))
-      : "unknown";
+    const withinWorkdir = isWithinWorkdirRoot(settings.workdir, workdir);
+    const workdirEscapes = !withinWorkdir && escapesWorkdirRoot(settings.workdir, workdir);
+    const rawClassification = admittedClassification ?? classifier.classify(input.command, workdir);
+    const classification: CommandClassification =
+      rawClassification === "dangerous"
+        ? "dangerous"
+        : workdirEscapes || rawClassification === "workspace-escape"
+          ? "workspace-escape"
+          : withinWorkdir
+            ? rawClassification
+            : "unknown";
+    const annotations = CLASSIFICATION_ANNOTATIONS[classification];
     return {
       workdir,
+      withinWorkdir,
       yieldMs,
       classification,
-      annotations: CLASSIFICATION_ANNOTATIONS[classification],
+      annotations,
     };
   };
   const commandPlan: ToolExecutionPlan = {

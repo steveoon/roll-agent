@@ -13,10 +13,11 @@ import type { ThinkingLevel } from "../../../llm/providers.ts";
 import { isThinkingLevel, legacyThinkingLevels } from "../../../llm/thinking-levels.ts";
 import type { ChatThinkingDisplay } from "../../../config/schema.ts";
 import { diffDisplayNotice, resolveDiffDisplayToggle } from "../diff-display.ts";
+import { resolveSessionAutoApprove } from "../auto-approve.ts";
 import { useSession } from "./use-session.ts";
 import { CHAT_PHASES, type HistoryItem } from "./state.ts";
-import { StatusLine } from "./status-line.ts";
-import { TextPrompt } from "./text-prompt.ts";
+import { StatusLine, type PendingApprovalBadge } from "./status-line.ts";
+import { TextPrompt, type TextPromptProps } from "./text-prompt.ts";
 import { ConfirmSelect } from "./confirm-select.ts";
 import { UserInputForm } from "./user-input-form.ts";
 import { SlashPopup } from "./slash-popup.ts";
@@ -54,6 +55,8 @@ import { resolveChatLayout } from "./layout.ts";
 import { TranscriptViewport } from "./transcript-viewport.ts";
 import { ScheduleBrowser } from "./schedule-browser.ts";
 import type { ScheduleBrowserPort } from "../schedule-browser.ts";
+import { ApprovalBrowser } from "./approval-browser.ts";
+import { formatStartupApprovalNotice, type ScheduleApprovalPort } from "../approval-browser.ts";
 import type { TranscriptHistorySource } from "./transcript-history.ts";
 import { useTranscriptHistory } from "./use-transcript-history.ts";
 
@@ -116,6 +119,8 @@ export interface ChatAppProps {
   readonly banner?: BannerInfo;
   readonly initialThinkingLevel?: ThinkingLevel;
   readonly initialThinkingDisplay?: ChatThinkingDisplay;
+  readonly initialAutoApprove?: boolean;
+  readonly resolveAutoApprove?: (session: AgentSession) => boolean;
   readonly onThinkingChange?: (level: ThinkingLevel) => void;
   readonly getThinkingLevels?: () => readonly ThinkingLevel[];
   readonly onUserSubmit: (text: string) => void;
@@ -125,6 +130,7 @@ export interface ChatAppProps {
   readonly sessionSwitching?: ChatSessionSwitching;
   readonly modelSwitching?: ChatModelSwitching;
   readonly scheduleBrowser?: ScheduleBrowserPort;
+  readonly approvalBrowser?: ScheduleApprovalPort;
 }
 
 interface SessionPickerState {
@@ -175,6 +181,10 @@ interface ChatSessionViewProps extends Omit<ChatAppProps, "sessionSwitching"> {
   readonly onPickerCancel: () => void;
   readonly onModelChanged: (model: string, thinkingLevel: ThinkingLevel) => void;
   readonly onScheduleContinue: (session: AgentSession) => void;
+  readonly approvalBadge?: PendingApprovalBadge;
+  readonly startupApprovalNotice?: string;
+  readonly onStartupApprovalNoticeShown?: () => void;
+  readonly onRefreshApprovalsCount?: () => void;
 }
 
 export const INK_HINTS = "/exit 退出 · Esc 中断 · / 命令 · ? 快捷键";
@@ -277,6 +287,66 @@ export function ChatApp(props: ChatAppProps): ReactElement {
     [sessionSwitching, activeSession, props.historySource, props.terminalAgentStatus],
   );
 
+  const sessionAutoApprove = props.resolveAutoApprove
+    ? props.resolveAutoApprove(activeSession)
+    : resolveSessionAutoApprove(props.initialAutoApprove === true, activeSession);
+
+  const [approvalBadge, setApprovalBadge] = useState<PendingApprovalBadge>({
+    pendingCount: 0,
+    uncertainCount: 0,
+  });
+  const [startupApprovalNotice, setStartupApprovalNotice] = useState<string | undefined>(undefined);
+  const startupApprovalShownRef = useRef(false);
+  const approvalMountedRef = useRef(true);
+  const approvalRequestRef = useRef(0);
+
+  useEffect(() => {
+    approvalMountedRef.current = true;
+    return () => {
+      approvalMountedRef.current = false;
+    };
+  }, []);
+
+  const refreshApprovalsCount = useCallback(
+    (announceStartup = false) => {
+      const port = props.approvalBrowser;
+      if (port === undefined) return;
+      const requestId = ++approvalRequestRef.current;
+      port
+        .countActionable()
+        .then((summary) => {
+          if (!approvalMountedRef.current || requestId !== approvalRequestRef.current) return;
+          setApprovalBadge({
+            pendingCount: summary.pendingCount,
+            uncertainCount: summary.uncertainCount,
+          });
+          if (announceStartup && !startupApprovalShownRef.current) {
+            const text = formatStartupApprovalNotice(summary);
+            if (text !== undefined) {
+              setStartupApprovalNotice(text);
+            }
+          }
+        })
+        .catch(() => {
+          /* Best-effort status badge & startup notice: never interrupt chat. */
+        });
+    },
+    [props.approvalBrowser],
+  );
+
+  useEffect(() => {
+    refreshApprovalsCount(true);
+  }, [refreshApprovalsCount]);
+
+  const handleStartupApprovalNoticeShown = useCallback(() => {
+    startupApprovalShownRef.current = true;
+    setStartupApprovalNotice(undefined);
+  }, []);
+
+  const handleRefreshApprovalsCount = useCallback(() => {
+    refreshApprovalsCount(false);
+  }, [refreshApprovalsCount]);
+
   return h(ChatSessionView, {
     key: activeSession.id,
     session: activeSession,
@@ -290,6 +360,7 @@ export function ChatApp(props: ChatAppProps): ReactElement {
     ...(props.initialThinkingDisplay !== undefined
       ? { initialThinkingDisplay: props.initialThinkingDisplay }
       : {}),
+    initialAutoApprove: sessionAutoApprove,
     onThinkingChange: changeThinking,
     ...(props.getThinkingLevels !== undefined
       ? { getThinkingLevels: props.getThinkingLevels }
@@ -304,6 +375,15 @@ export function ChatApp(props: ChatAppProps): ReactElement {
     ...(props.getStatus ? { getStatus: props.getStatus } : {}),
     ...(props.viewConversation ? { viewConversation: props.viewConversation } : {}),
     ...(props.scheduleBrowser !== undefined ? { scheduleBrowser: props.scheduleBrowser } : {}),
+    ...(props.approvalBrowser !== undefined
+      ? {
+          approvalBrowser: props.approvalBrowser,
+          approvalBadge,
+          onStartupApprovalNoticeShown: handleStartupApprovalNoticeShown,
+          onRefreshApprovalsCount: handleRefreshApprovalsCount,
+        }
+      : {}),
+    ...(startupApprovalNotice === undefined ? {} : { startupApprovalNotice }),
     picker,
     onOpenPicker: openPicker,
     onPickerSelect: selectSession,
@@ -366,6 +446,9 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
     ...(props.initialThinkingDisplay
       ? { initialThinkingDisplay: props.initialThinkingDisplay }
       : {}),
+    ...(props.initialAutoApprove !== undefined
+      ? { initialAutoApprove: props.initialAutoApprove }
+      : {}),
     ...(props.onThinkingChange ? { onThinkingChange: props.onThinkingChange } : {}),
   });
   // Child input effects have mounted before this parent effect runs. A render() return
@@ -387,7 +470,21 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
   const [modelPicker, setModelPicker] = useState<ModelPickerState | undefined>(undefined);
   const modelPickerRequest = useRef(0);
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [approvalsOpen, setApprovalsOpen] = useState<
+    { readonly includeHistory: boolean } | undefined
+  >(undefined);
   const modelSwitching = props.modelSwitching;
+
+  useEffect(() => {
+    if (props.startupApprovalNotice === undefined) return;
+    commitHistory({
+      kind: "notice",
+      id: randomUUID(),
+      text: props.startupApprovalNotice,
+      tone: "warning",
+    });
+    props.onStartupApprovalNoticeShown?.();
+  }, [props.startupApprovalNotice, props.onStartupApprovalNoticeShown, commitHistory]);
   const notice = (text: string, tone: ChatNotice["tone"] = "warning"): void => {
     commitHistory({ kind: "notice", id: randomUUID(), text, tone });
   };
@@ -579,7 +676,12 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
   const selectedIndex = Math.min(selected, maxIndex);
 
   useInput((input, key) => {
-    if (props.picker !== undefined || modelPicker !== undefined || scheduleOpen) {
+    if (
+      props.picker !== undefined ||
+      modelPicker !== undefined ||
+      scheduleOpen ||
+      approvalsOpen !== undefined
+    ) {
       return;
     }
     if (state.phase === CHAT_PHASES.userInput) {
@@ -729,10 +831,10 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
     setAttachments([]);
   };
 
-  const runSlash = (raw: string): void => {
+  const runSlash: TextPromptProps["onSlashRun"] = (raw, replaceDraft) => {
     handleBannerSettled();
     setTip(undefined);
-    setDraft("");
+    replaceDraft("");
     const text = raw.trim();
     rememberInput(text);
     const parts = text.split(/\s+/);
@@ -869,6 +971,18 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
       }
       return;
     }
+    if (name === "/approvals") {
+      if (parts.length > 2 || (arg !== "" && arg !== "all")) {
+        notice("用法: /approvals [all]");
+        return;
+      }
+      if (props.approvalBrowser === undefined) {
+        notice("当前界面不支持查看定时任务待确认审批");
+      } else {
+        setApprovalsOpen({ includeHistory: arg === "all" });
+      }
+      return;
+    }
     if (name === "/help") {
       notice(helpText(fastModeAvailable), "info");
       return;
@@ -880,14 +994,14 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
     const invocation = parseSkillInvocation(text, availableSkills);
     if (invocation) {
       if (invocation.prompt.length === 0) {
-        setDraft(`${invocation.skills.map((skill) => `/${skill.name}`).join(" ")} `);
+        replaceDraft(`${invocation.skills.map((skill) => `/${skill.name}`).join(" ")} `);
         return;
       }
       handleSubmit(text);
       return;
     }
     commitHistory({ kind: "notice", id: randomUUID(), text: `未知命令 ${name}` });
-    setDraft(text);
+    replaceDraft(text);
   };
 
   const onSlashMove = (direction: 1 | -1): void => {
@@ -904,18 +1018,18 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
       setSelected(0);
     }
   };
-  const onSlashRun = (raw: string): void => {
+  const onSlashRun: TextPromptProps["onSlashRun"] = (raw, replaceDraft) => {
     const token = raw.trim().split(/\s+/, 1)[0] ?? "";
     const exact = SLASH_COMMANDS.some((command) => command.name === token);
     const selectedEntry = matches[selectedIndex];
     if (!exact && selectedEntry?.kind === "skill") {
-      const tokens = state.draft.split(/\s+/);
+      const tokens = raw.split(/\s+/);
       tokens[tokens.length - 1] = selectedEntry.name;
-      setDraft(`${tokens.join(" ")} `);
+      replaceDraft(`${tokens.join(" ")} `);
       setSelected(0);
       return;
     }
-    runSlash(exact ? raw : (selectedEntry?.name ?? raw));
+    runSlash(exact ? raw : (selectedEntry?.name ?? raw), replaceDraft);
   };
 
   const footer =
@@ -1035,6 +1149,22 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
     });
   }
 
+  if (approvalsOpen !== undefined && props.approvalBrowser !== undefined) {
+    return h(ApprovalBrowser, {
+      port: props.approvalBrowser,
+      width: layout.columns,
+      height: layout.renderRows,
+      initialIncludeHistory: approvalsOpen.includeHistory,
+      onClose: () => {
+        setApprovalsOpen(undefined);
+        props.onRefreshApprovalsCount?.();
+      },
+      ...(props.onRefreshApprovalsCount === undefined
+        ? {}
+        : { onMutated: props.onRefreshApprovalsCount }),
+    });
+  }
+
   if (layout.tooSmall) {
     return h(
       Box,
@@ -1093,6 +1223,7 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
             status: state.status,
             width: layout.columns,
             connection,
+            ...(props.approvalBadge === undefined ? {} : { approvals: props.approvalBadge }),
           })
         : h(TurnStatusLine, { activity: turnActivity, width: layout.columns, connection }),
     ),

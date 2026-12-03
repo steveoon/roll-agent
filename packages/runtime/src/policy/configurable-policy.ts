@@ -45,9 +45,13 @@ export class ConfigurableToolPolicy implements ToolPolicy {
     }
 
     if (this.defaultMode === "auto") {
-      return context.annotations?.destructiveHint === true
-        ? { action: "confirm", reason: "破坏性操作" }
-        : { action: "allow" };
+      if (context.annotations?.destructiveHint === true) {
+        return { action: "confirm", reason: "破坏性操作" };
+      }
+      if (context.annotations?.escapesWorkspaceHint === true) {
+        return { action: "confirm", reason: "访问工作目录以外的路径" };
+      }
+      return { action: "allow" };
     }
 
     if (this.defaultMode === "deny") {

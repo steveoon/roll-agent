@@ -46,6 +46,8 @@ test("real CLI finite add --now, completion, JSON views and controls preserve ro
       "30m",
       "--rounds",
       "1",
+      "--notify-on-complete",
+      "on",
       "--now",
       "--json",
     );
@@ -63,6 +65,7 @@ test("real CLI finite add --now, completion, JSON views and controls preserve ro
       assert.ok(record);
       assert.equal(record.maxRounds, 1);
       assert.equal(record.roundsStarted, 0);
+      assert.equal(record.notifyOnComplete, "on");
       const claim = store.claimDue({ workerId: "test", nowMs: Date.now(), limit: 1 })[0];
       assert.ok(claim, "--now must make the first automatic round immediately claimable");
       assert.equal(claim.invocation.mode, "scheduled");

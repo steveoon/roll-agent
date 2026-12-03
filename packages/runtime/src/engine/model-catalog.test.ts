@@ -1,13 +1,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   defaultModelCatalogCachePath,
   lookupCatalogContextWindow,
+  lookupCatalogModelEntry,
   MODEL_CATALOG_PROVIDER_IDS,
   MODEL_CATALOG_REFRESH_RESULTS,
+  MODEL_CATALOG_SCHEMA_VERSION,
   ModelCatalog,
   trimModelCatalog,
   type ModelCatalogData,
@@ -264,4 +274,262 @@ test("ModelCatalog cancels background refresh on shutdown without writing a cach
 
 test("defaultModelCatalogCachePath lives under ~/.roll-agent/cache", () => {
   assert.match(defaultModelCatalogCachePath(), /\.roll-agent[\\/]cache[\\/]model-catalog\.json$/u);
+});
+
+test("trimModelCatalog preserves reasoning metadata and ignores unknown reasoning option types safely", () => {
+  const raw = {
+    "alibaba-cn": {
+      models: {
+        "qwen4-max": {
+          limit: { context: 1_000_000 },
+          reasoning: true,
+          reasoning_options: [
+            { type: "effort", values: ["none", "low", "high", "xhigh"] },
+            { type: "budget_tokens", min: 1, max: 262_144 },
+            { type: "future_control", mode: "adaptive" },
+          ],
+        },
+        "qwen-max": {
+          limit: { context: 32_768 },
+          reasoning: false,
+        },
+      },
+    },
+    xai: {
+      models: {
+        "grok-fixed": {
+          limit: { context: 1_000_000 },
+          reasoning: true,
+          reasoning_options: [],
+        },
+        "grok-future": {
+          limit: { context: 1_000_000 },
+          reasoning: true,
+          reasoning_options: [{ type: "future_only", value: 1 }],
+        },
+      },
+    },
+  };
+
+  const trimmed = trimModelCatalog(raw, "2026-12-01T00:00:00.000Z");
+  assert.equal(trimmed.version, MODEL_CATALOG_SCHEMA_VERSION);
+  assert.deepEqual(trimmed.providers["alibaba-cn"]?.["qwen4-max"], {
+    context: 1_000_000,
+    reasoning: true,
+    reasoningOptions: [
+      { type: "effort", values: ["none", "low", "high", "xhigh"] },
+      { type: "budget_tokens", min: 1, max: 262_144 },
+    ],
+  });
+  assert.deepEqual(trimmed.providers["alibaba-cn"]?.["qwen-max"], {
+    context: 32_768,
+    reasoning: false,
+  });
+  assert.deepEqual(trimmed.providers.xai?.["grok-fixed"], {
+    context: 1_000_000,
+    reasoning: true,
+    reasoningOptions: [],
+  });
+  assert.deepEqual(trimmed.providers.xai?.["grok-future"], {
+    context: 1_000_000,
+    reasoning: true,
+  });
+});
+
+test("lookupCatalogModelEntry normalizes case, Google resource prefixes and valid ISO dates", () => {
+  const data: ModelCatalogData = {
+    version: MODEL_CATALOG_SCHEMA_VERSION,
+    fetchedAt: "2026-12-01T00:00:00.000Z",
+    providers: {
+      openai: {
+        "gpt-5.4": {
+          context: 1_050_000,
+          input: 922_000,
+          reasoning: true,
+          reasoningOptions: [{ type: "effort", values: ["none", "low", "medium", "high"] }],
+        },
+      },
+      google: {
+        "gemini-4-neon": {
+          context: 1_048_576,
+          reasoning: true,
+          reasoningOptions: [{ type: "effort", values: ["low", "medium", "high", "xhigh"] }],
+        },
+      },
+      "alibaba-cn": {
+        "qwen4-max": {
+          context: 1_000_000,
+          reasoning: true,
+          reasoningOptions: [
+            { type: "effort", values: ["none", "low", "high", "xhigh"] },
+            { type: "budget_tokens", min: 1, max: 262_144 },
+          ],
+        },
+      },
+    },
+  };
+
+  assert.equal(lookupCatalogModelEntry(data, "openai", " GPT-5.4-2026-03-05 ")?.context, 1_050_000);
+  assert.equal(lookupCatalogModelEntry(data, "openai", "gpt-5.4-2026-02-30"), undefined);
+  assert.equal(lookupCatalogModelEntry(data, "openai", "gpt-5.4-2026-13-01"), undefined);
+  assert.equal(
+    lookupCatalogModelEntry(
+      data,
+      "google",
+      "projects/demo-prod/locations/global/publishers/google/models/gemini-4-neon",
+    )?.reasoning,
+    true,
+  );
+  assert.equal(lookupCatalogModelEntry(data, "google", "google.gemini-4-neon")?.reasoning, true);
+  assert.equal(lookupCatalogModelEntry(data, "qwen", "Qwen4-Max-2026-11-16")?.reasoning, true);
+});
+
+test("ModelCatalog rejects outdated v1 disk cache in favor of v2 snapshot and forces refresh", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-model-catalog-v1-upgrade-"));
+  try {
+    const cachePath = join(dir, "model-catalog.json");
+    const v2Snapshot: ModelCatalogData = {
+      version: MODEL_CATALOG_SCHEMA_VERSION,
+      fetchedAt: "2026-12-01T00:00:00.000Z",
+      providers: {
+        "alibaba-cn": {
+          "qwen4-max": {
+            context: 1_000_000,
+            reasoning: true,
+            reasoningOptions: [{ type: "toggle" }, { type: "budget_tokens", max: 262_144 }],
+          },
+        },
+      },
+    };
+    // Simulate a fresher v1 disk cache lacking reasoning metadata.
+    writeFileSync(
+      cachePath,
+      JSON.stringify({
+        fetchedAt: "2026-12-01T03:00:00.000Z",
+        providers: {
+          "alibaba-cn": {
+            "qwen4-max": { context: 1_000_000 },
+          },
+        },
+      }),
+    );
+
+    let fetchCount = 0;
+    const catalog = new ModelCatalog({
+      snapshot: v2Snapshot,
+      cachePath,
+      now: () => Date.parse("2026-12-01T04:00:00.000Z"),
+      fetchImpl: async () => {
+        fetchCount += 1;
+        return new Response(
+          JSON.stringify({
+            "alibaba-cn": {
+              models: {
+                "qwen4-max": {
+                  limit: { context: 1_000_000 },
+                  reasoning: true,
+                  reasoning_options: [
+                    { type: "effort", values: ["none", "low", "high", "xhigh"] },
+                    { type: "budget_tokens", min: 1, max: 262_144 },
+                  ],
+                },
+              },
+            },
+          }),
+        );
+      },
+    });
+
+    // Startup immediately falls back to v2 snapshot instead of using schema-outdated v1 cache.
+    assert.equal(catalog.lookupEntry("qwen", "qwen4-max")?.reasoning, true);
+    // Background refresh upgrades the outdated v1 cache even within the 24h TTL.
+    assert.equal(await catalog.refreshIfStale(), MODEL_CATALOG_REFRESH_RESULTS.refreshed);
+    assert.equal(fetchCount, 1);
+    const upgraded = JSON.parse(readFileSync(cachePath, "utf8")) as ModelCatalogData;
+    assert.equal(upgraded.version, MODEL_CATALOG_SCHEMA_VERSION);
+    assert.equal(upgraded.providers["alibaba-cn"]?.["qwen4-max"]?.reasoning, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ModelCatalog adopts fresh v2 disk cache written by another process without redundant fetch and cleans up temp files on write failure", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-model-catalog-multiprocess-"));
+  try {
+    const cachePath = join(dir, "model-catalog.json");
+    const staleSnapshot: ModelCatalogData = {
+      version: MODEL_CATALOG_SCHEMA_VERSION,
+      fetchedAt: "2026-11-01T00:00:00.000Z",
+      providers: {
+        "alibaba-cn": {
+          "qwen4-max": {
+            context: 1_000_000,
+            reasoning: true,
+            reasoningOptions: [{ type: "toggle" }],
+          },
+        },
+      },
+    };
+
+    let fetchCount = 0;
+    const catalog = new ModelCatalog({
+      snapshot: staleSnapshot,
+      cachePath,
+      now: () => Date.parse("2026-12-01T04:00:00.000Z"),
+      fetchImpl: async () => {
+        fetchCount += 1;
+        return new Response(JSON.stringify({}));
+      },
+    });
+
+    // Simulate another process (e.g. concurrent `roll chat` / `roll runtime serve`) refreshing the shared cache file.
+    const peerData: ModelCatalogData = {
+      version: MODEL_CATALOG_SCHEMA_VERSION,
+      fetchedAt: "2026-12-01T03:30:00.000Z",
+      providers: {
+        "alibaba-cn": {
+          "qwen5-max": {
+            context: 2_000_000,
+            reasoning: true,
+            reasoningOptions: [{ type: "effort", values: ["none", "low", "high"] }],
+          },
+        },
+      },
+    };
+    writeFileSync(cachePath, JSON.stringify(peerData));
+
+    assert.equal(await catalog.refreshIfStale(), MODEL_CATALOG_REFRESH_RESULTS.skipped);
+    assert.equal(fetchCount, 0);
+    assert.equal(catalog.lookupEntry("qwen", "qwen5-max")?.context, 2_000_000);
+
+    // Simulate rename failure (target path occupied by a directory) and verify unique `.tmp` cleanup.
+    const blockedDir = join(dir, "blocked");
+    const blockedCachePath = join(blockedDir, "model-catalog.json");
+    mkdirSync(blockedCachePath, { recursive: true });
+    const unwritableCatalog = new ModelCatalog({
+      snapshot: staleSnapshot,
+      cachePath: blockedCachePath,
+      ttlMs: 0,
+      now: () => Date.parse("2026-12-01T04:00:00.000Z"),
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            "alibaba-cn": {
+              models: {
+                "qwen5-max": {
+                  limit: { context: 2_000_000 },
+                  reasoning: true,
+                },
+              },
+            },
+          }),
+        ),
+    });
+
+    assert.equal(await unwritableCatalog.refreshIfStale(), MODEL_CATALOG_REFRESH_RESULTS.failed);
+    assert.equal(unwritableCatalog.lookupEntry("qwen", "qwen4-max")?.context, 1_000_000);
+    assert.deepEqual(readdirSync(blockedDir), ["model-catalog.json"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

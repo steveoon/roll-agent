@@ -667,3 +667,135 @@ test("P1：workdir 逃出会话根目录时 exec_command 强制 unknown 走确�
   assert.equal(result.isError, true);
   await manager.terminateAll();
 });
+
+test(
+  "approval.default=auto 时 exec_command 放行工作区常规操作，越界目标在前台要求确认且在无人值守记录待确认",
+  { skip },
+  async (context) => {
+    const { ConfigurableToolPolicy } = await import("../policy/configurable-policy.ts");
+    const { UnattendedToolPolicy } = await import("../policy/unattended-policy.ts");
+    const { ruleBasedClassifier } = await import("../bash/classifier/index.ts");
+    const { mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+
+    const root = mkdtempSync(join(tmpdir(), "roll-exec-escape-"));
+    const outside = mkdtempSync(join(tmpdir(), "roll-exec-outside-"));
+    context.after(() => {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    });
+    const outsideMarker = join(outside, "marker.txt");
+    writeFileSync(outsideMarker, "fixture-marker");
+    symlinkSync(outsideMarker, join(root, "escape-link.txt"));
+
+    const requests: ApprovalRequest[] = [];
+    const fgManager = new SessionManager({
+      maxSessions: 4,
+      profile,
+      env: process.env,
+      bufferCapacity: 10_000,
+    });
+    const fgToolset = buildSessionExecToolset(
+      { ...settings(), workdir: root },
+      fgManager,
+      new ToolRegistry(),
+      {
+        policy: new ConfigurableToolPolicy({ defaultMode: "auto" }),
+        requestApproval: async (request) => {
+          requests.push(request);
+          return { approved: false };
+        },
+      },
+      { classifier: ruleBasedClassifier },
+    );
+    const fgExec = fgToolset[EXEC_COMMAND_ID]?.execute;
+    assert.ok(fgExec);
+
+    try {
+      const okResult = (await fgExec(
+        { command: "printf workspace-ok", yield_time_ms: 250 } as ExecCommandInput,
+        { toolCallId: "fg-ok", messages: [], context: undefined },
+      )) as NormalizedToolResult;
+      assert.equal(okResult.isError, false);
+      assert.match(String(okResult.output), /workspace-ok/u);
+      assert.equal(requests.length, 0);
+
+      const blockedOutside = (await fgExec(
+        { command: `cat ${outsideMarker}`, yield_time_ms: 250 } as ExecCommandInput,
+        { toolCallId: "fg-esc-1", messages: [], context: undefined },
+      )) as NormalizedToolResult;
+      const blockedLink = (await fgExec(
+        { command: "cat escape-link.txt", yield_time_ms: 250 } as ExecCommandInput,
+        { toolCallId: "fg-esc-2", messages: [], context: undefined },
+      )) as NormalizedToolResult;
+      const blockedWorkdir = (await fgExec(
+        { command: "printf hi", workdir: outside, yield_time_ms: 250 } as ExecCommandInput,
+        { toolCallId: "fg-esc-3", messages: [], context: undefined },
+      )) as NormalizedToolResult;
+      assert.equal(blockedOutside.isError, true);
+      assert.equal(blockedLink.isError, true);
+      assert.equal(blockedWorkdir.isError, true);
+      assert.equal(requests.length, 3);
+      assert.equal(requests[0]?.reason, "访问工作目录以外的路径");
+      assert.equal(requests[1]?.reason, "访问工作目录以外的路径");
+      assert.equal(requests[2]?.reason, "访问工作目录以外的路径");
+    } finally {
+      await fgManager.terminateAll();
+    }
+
+    const unattendedPolicy = new UnattendedToolPolicy(
+      new ConfigurableToolPolicy({ defaultMode: "auto" }),
+    );
+    const bgManager = new SessionManager({
+      maxSessions: 4,
+      profile,
+      env: process.env,
+      bufferCapacity: 10_000,
+    });
+    const bgToolset = buildSessionExecToolset(
+      { ...settings(), workdir: root },
+      bgManager,
+      new ToolRegistry(),
+      {
+        policy: unattendedPolicy,
+        requestApproval: async () => {
+          assert.fail("无人值守不应触发交互确认回调");
+        },
+      },
+      { classifier: ruleBasedClassifier },
+    );
+    const bgExec = bgToolset[EXEC_COMMAND_ID]?.execute;
+    assert.ok(bgExec);
+
+    try {
+      const okBg = (await bgExec(
+        { command: "printf unattended-ok", yield_time_ms: 250 } as ExecCommandInput,
+        { toolCallId: "bg-ok", messages: [], context: undefined },
+      )) as NormalizedToolResult;
+      assert.equal(okBg.isError, false);
+      assert.deepEqual(unattendedPolicy.deniedConfirmations, []);
+
+      const blockedBg = (await bgExec(
+        { command: `grep fixture-marker ${outsideMarker}`, yield_time_ms: 250 } as ExecCommandInput,
+        { toolCallId: "bg-esc", messages: [], context: undefined },
+      )) as NormalizedToolResult;
+      assert.equal(blockedBg.isError, true);
+      assert.equal(bgManager.size(), 0);
+      assert.deepEqual(unattendedPolicy.deniedConfirmations, [
+        {
+          agentName: "roll",
+          toolName: "exec_command",
+          input: {
+            command: `grep fixture-marker ${outsideMarker}`,
+            workdir: root,
+            yield_time_ms: 250,
+          },
+          reason: "访问工作目录以外的路径",
+        },
+      ]);
+    } finally {
+      await bgManager.terminateAll();
+    }
+  },
+);

@@ -8,10 +8,12 @@ import {
 import {
   ThreadModelError,
   type EngineModelSwitch,
+  type ModelCatalog,
   type PreparedThreadEffort,
   type PreparedThreadModel,
   type ThreadModelHost,
 } from "@roll-agent/runtime";
+import type { ModelCatalogData } from "@roll-agent/runtime/model-catalog";
 import type { RollConfig } from "../config/schema.ts";
 import { inspectLlmConfigReadiness } from "../config/helpers.ts";
 import {
@@ -60,6 +62,7 @@ function assertCompactionEffortCompatible(
   config: RollConfig,
   identity: RuntimeModelCatalog["defaultModel"],
   effectiveEffort: ThreadEffortLevel,
+  catalogData?: ModelCatalogData,
 ): void {
   if (config.runtime.compaction.strategy !== "summarize") {
     return;
@@ -67,7 +70,12 @@ function assertCompactionEffortCompatible(
   const explicitCompactionEffort = config.runtime.compaction.thinkingLevel;
   const compactionEffort = explicitCompactionEffort ?? effectiveEffort;
   try {
-    validateStructuredOutputThinkingLevel(identity.provider, identity.model, compactionEffort);
+    validateStructuredOutputThinkingLevel(
+      identity.provider,
+      identity.model,
+      compactionEffort,
+      catalogData,
+    );
   } catch (error) {
     if (explicitCompactionEffort !== undefined) {
       const detail = error instanceof Error ? error.message : String(error);
@@ -83,9 +91,29 @@ function assertCompactionEffortCompatible(
   }
 }
 
+function areEffortCapabilitiesEqual(
+  left: ThreadEffortCapability,
+  right: ThreadEffortCapability,
+): boolean {
+  if (left.kind !== right.kind) {
+    return false;
+  }
+  if (left.kind === "levels" && right.kind === "levels") {
+    return (
+      left.levels.length === right.levels.length &&
+      left.levels.every((level, index) => level === right.levels[index])
+    );
+  }
+  if (left.kind === "toggle" && right.kind === "toggle") {
+    return left.offLevel === right.offLevel && left.onLevel === right.onLevel;
+  }
+  return true;
+}
+
 export function createThreadModelHost(
   config: RollConfig,
   initial: PreparedThreadModel,
+  modelCatalog?: Pick<ModelCatalog, "data">,
 ): ThreadModelHost {
   const configRevision = randomUUID();
   const initialEffort = initial.effort ?? config.runtime.thinkingLevel;
@@ -97,29 +125,56 @@ export function createThreadModelHost(
     }
   }
   identities.set(JSON.stringify([defaultModel.provider, defaultModel.model]), defaultModel);
-  const catalog = runtimeModelCatalogSchema.parse({
-    configRevision,
-    defaultModel,
-    defaultEffort: config.runtime.thinkingLevel,
-    items: [...identities.values()].map((identity) => {
-      const subscription = identity.provider === "chatgpt";
-      const available = subscription
-        ? identity.provider === initial.provider && identity.model === initial.modelName
-        : inspectLlmConfigReadiness(config, identity).configured;
-      const effortCapability: ThreadEffortCapability = subscription
-        ? { kind: "unknown" }
-        : resolveThreadEffortCapability(identity.provider, identity.model);
-      return {
-        ...identity,
-        available,
-        effortCapability,
-        ...(available
-          ? {}
-          : { reason: subscription ? "unsupported-provider" : "unconfigured-provider" }),
-      };
-    }),
-  });
-  function defaultEffortFor(item: RuntimeModelCatalog["items"][number]): ThreadEffortLevel {
+  const identityList = [...identities.values()];
+
+  let cachedSourceData: ModelCatalogData | undefined;
+  let cachedCatalog: RuntimeModelCatalog | undefined;
+
+  function currentCatalogState(): {
+    readonly catalog: RuntimeModelCatalog;
+    readonly catalogData: ModelCatalogData | undefined;
+  } {
+    const catalogData = modelCatalog?.data();
+    if (cachedCatalog !== undefined && cachedSourceData === catalogData) {
+      return { catalog: cachedCatalog, catalogData };
+    }
+    const nextCatalog = runtimeModelCatalogSchema.parse({
+      configRevision,
+      defaultModel,
+      defaultEffort: config.runtime.thinkingLevel,
+      items: identityList.map((identity) => {
+        const subscription = identity.provider === "chatgpt";
+        const available = subscription
+          ? identity.provider === initial.provider && identity.model === initial.modelName
+          : inspectLlmConfigReadiness(config, identity).configured;
+        const effortCapability: ThreadEffortCapability = subscription
+          ? { kind: "unknown" }
+          : resolveThreadEffortCapability(identity.provider, identity.model, catalogData);
+        return {
+          ...identity,
+          available,
+          effortCapability,
+          ...(available
+            ? {}
+            : { reason: subscription ? "unsupported-provider" : "unconfigured-provider" }),
+        };
+      }),
+    });
+    cachedSourceData = catalogData;
+    cachedCatalog = nextCatalog;
+    return { catalog: nextCatalog, catalogData };
+  }
+
+  const startupCapability: ThreadEffortCapability = initial.effortCapability ??
+    currentCatalogState().catalog.items.find(
+      (candidate) =>
+        candidate.provider === initial.provider && candidate.model === initial.modelName,
+    )?.effortCapability ?? { kind: "unknown" };
+
+  function defaultEffortFor(
+    item: RuntimeModelCatalog["items"][number],
+    catalogData: ModelCatalogData | undefined,
+  ): ThreadEffortLevel {
     if (
       item.effortCapability.kind === "unknown" &&
       item.provider === initial.provider &&
@@ -133,11 +188,13 @@ export function createThreadModelHost(
       item.model,
       config.runtime.thinkingLevel,
       config.llm.providers[item.provider]?.baseUrl,
+      catalogData,
     );
   }
   return {
-    catalog: () => catalog,
+    catalog: () => currentCatalogState().catalog,
     validate({ identity, effort, requiresFullModelPrepare }) {
+      const { catalog, catalogData } = currentCatalogState();
       const item = catalog.items.find(
         (candidate) =>
           candidate.provider === identity.provider && candidate.model === identity.model,
@@ -145,7 +202,8 @@ export function createThreadModelHost(
       if (!item?.available) {
         throw new ThreadModelError("model-unavailable");
       }
-      const effectiveEffort = effort.mode === "explicit" ? effort.level : defaultEffortFor(item);
+      const effectiveEffort =
+        effort.mode === "explicit" ? effort.level : defaultEffortFor(item, catalogData);
       if (effort.mode === "explicit") {
         if (
           !isExplicitThreadEffortSupported(
@@ -153,6 +211,7 @@ export function createThreadModelHost(
             identity.provider,
             identity.model,
             effectiveEffort,
+            catalogData,
           )
         ) {
           throw new ThreadModelError(
@@ -175,6 +234,7 @@ export function createThreadModelHost(
           identity.provider,
           identity.model,
           effectiveEffort,
+          catalogData,
         )
       ) {
         throw new ThreadModelError(
@@ -195,6 +255,7 @@ export function createThreadModelHost(
             identity.model,
             providerConfig?.baseUrl,
             effectiveEffort,
+            catalogData,
           );
         } catch (error) {
           throw new ThreadModelError(
@@ -205,7 +266,7 @@ export function createThreadModelHost(
           );
         }
         if (requiresFullModelPrepare) {
-          assertCompactionEffortCompatible(config, identity, effectiveEffort);
+          assertCompactionEffortCompatible(config, identity, effectiveEffort, catalogData);
         }
       }
       return {
@@ -216,23 +277,30 @@ export function createThreadModelHost(
       };
     },
     prepareEffort(current, effectiveEffort): PreparedThreadEffort {
+      const catalogData = modelCatalog?.data();
       const providerConfig = config.llm.providers[current.provider];
       const providerOptions = resolveChatOrSamplingProviderOptions(
         current.provider,
         current.modelName,
         providerConfig?.baseUrl,
         effectiveEffort,
+        catalogData,
       );
       const reasoning = resolveReasoningPresentation(current.model, providerOptions);
       return {
         effort: effectiveEffort,
-        effortCapability: resolveThreadEffortCapability(current.provider, current.modelName),
+        effortCapability: resolveThreadEffortCapability(
+          current.provider,
+          current.modelName,
+          catalogData,
+        ),
         ...(providerOptions ? { providerOptions } : {}),
         ...(reasoning ? { reasoning: reasoning.kind } : {}),
       };
     },
     async prepare(identity, signal, effort) {
       signal.throwIfAborted();
+      const { catalog, catalogData } = currentCatalogState();
       const item = catalog.items.find(
         (candidate) =>
           candidate.available &&
@@ -242,15 +310,16 @@ export function createThreadModelHost(
       if (!item) {
         throw new Error("Configured model is unavailable");
       }
-      const effectiveEffort = effort ?? defaultEffortFor(item);
+      const effectiveEffort = effort ?? defaultEffortFor(item, catalogData);
       if (
         identity.provider === initial.provider &&
         identity.model === initial.modelName &&
-        effectiveEffort === initialEffort
+        effectiveEffort === initialEffort &&
+        areEffortCapabilitiesEqual(item.effortCapability, startupCapability)
       ) {
         return initial;
       }
-      const selection = resolveChatLlmSwitch(config, identity, effectiveEffort);
+      const selection = resolveChatLlmSwitch(config, identity, effectiveEffort, catalogData);
       signal.throwIfAborted();
       return withThreadModelReasoning(selection, {
         effort: effectiveEffort,

@@ -66,7 +66,7 @@ Control 消息不属于 `relayMessageSchemaV11` / `V12` / `V13` / `V14`，Cloud 
 
 冻结 Wire `1.0` 仅旨在维持旧版接口兼容，并不代表其载荷已满足远程威胁模型下的脱敏要求。它仅适用于同等受信任本地边界内的旧版对端，绝不能作为面向不可信云端或浏览器的安全降级路径。凡涉及远程暴露的生产宿主，必须协商 Wire `1.1` 及以上版本（官方 Companion 默认协商 `"1.2"`，在匹配的 Relay 部署下可开启 `"1.3"` 或 `"1.4"`），协商失败时必须直接拒绝连接。
 
-Relay Wire 版本与 npm 包版本、本地 Runtime Protocol 版本（当前最新为 `"1.7"`）各自独立演进。本地 Runtime `1.2–1.7` 的新增字段绝不能绕过投影直接塞入低版本 Wire 帧，每一层都必须按自身版本的注册表校验并转换。
+Relay Wire 版本与 npm 包版本、本地 Runtime Protocol 版本（当前最新为 `"1.8"`）各自独立演进。本地 Runtime `1.2–1.8` 的新增字段绝不能绕过投影直接塞入低版本 Wire 帧，每一层都必须按自身版本的注册表校验并转换。
 
 ## Wire 1.1–1.4 消息与版本扩展
 
@@ -180,7 +180,7 @@ Wire `1.1–1.4` 支持两类远程交互：
 
 以下信息属于设计上保留的远端可见范围：完整对话消息文本、会话标题/模型/时间戳元数据、安全时间线中的流式消息与推理摘要、Turn 状态、工具名称与完成状态摘要、已获授权的 `appOutput` 结果，以及 `thread.capabilities.manifest` 中可能包含的工作目录、操作系统平台、模型、Agent、Skill、工具参数 Schema、规则标识与版本控制元数据。Cloud Relay 与前端应用仍须将它们作为用户私有敏感数据妥善保护。
 
-`authentication.request` 与文件选择器（File Picker）没有远程投影器，也不会在 Companion 中注册对应 handler，始终保持仅限本地使用；Runtime `1.3–1.6` 的持久事件重放不会扩大这一边界，未来若需支持远程调用，必须先通过专项安全设计评审。
+`authentication.request`、`clientUi.request` 与文件选择器（File Picker）没有远程投影器，也不会在 Companion 中注册对应 handler，始终保持仅限本地使用；Runtime `1.3–1.8` 的持久事件重放不会扩大这一边界，未来若需支持远程调用，必须先通过专项安全设计评审。
 
 ## ID 与 cursor
 
@@ -192,7 +192,7 @@ Wire `1.1–1.4` 支持两类远程交互：
 | Runtime mutation `params.requestId` | 一次 Runtime 写操作 | 本地 Runtime 幂等去重键 |
 | Relay `relaySequence` / ACK | 单 Workspace 的 Relay 投递流 | 安全投影帧排序、重投、ACK 与缺口检测 |
 | Runtime process `sequence` | 当前 `runtimeInstanceId` 进程内 | 实时事件进程内排序，不持久化 |
-| Runtime `eventId` / `eventCursor` | 单 Thread 的 durable event 日志 | `1.3–1.6` 持久事件重放、去重与 Snapshot 检查点 |
+| Runtime `eventId` / `eventCursor` | 单 Thread 的 durable event 日志 | `1.3–1.8` 持久事件重放、去重与 Snapshot 检查点 |
 
 上述标识与游标严禁混用：Relay `requestId` 不能充当 `interactionId` 或 Runtime 写操作 `requestId`；Relay `relaySequence` 按 Workspace 安全投影流排序，而 Runtime `eventCursor` 按 Thread 持久日志排序，Relay ACK 绝不能用来确认 Runtime `eventCursor`。
 
@@ -227,7 +227,7 @@ bridge.connect(authenticatedTransport, {
 });
 ```
 
-其中 `responderContext` 是由宿主自行维护的不透明会话上下文，Companion 不会解析其内部字段，也不会仅凭该值完成生产级身份认证或控制权选举。`CompanionInteractionBroker` 同时支持 Runtime `1.2–1.6` 的类型化交互与 Runtime `"1.1"` 的 Approval 兼容门面；若本地 Runtime 未成功注册并确认对应 handler，Broker 会直接按 fail-closed 拒绝，绝不从时间线事件拼凑或回退产生未授权响应。
+其中 `responderContext` 是由宿主自行维护的不透明会话上下文，Companion 不会解析其内部字段，也不会仅凭该值完成生产级身份认证或控制权选举。`CompanionInteractionBroker` 同时支持 Runtime `1.2–1.8` 的类型化交互与 Runtime `"1.1"` 的 Approval 兼容门面；若本地 Runtime 未成功注册并确认对应 handler，Broker 会直接按 fail-closed 拒绝，绝不从时间线事件拼凑或回退产生未授权响应。
 
 `CompanionInteractionBroker` 统一管理未决交互与租约：Approval 持有独立的 `approval` 租约，User Input 则复用所属 Turn 的租约。它在 Runtime handler 触发时发布远程请求帧，并在返回结果、收到取消、超时、Turn 进入终态、释放绑定或关闭桥接器时保证只结算并释放一次。
 
@@ -243,7 +243,7 @@ bridge.connect(authenticatedTransport, {
 - 旧连接周期关闭时会立即中止其正在提交的候选请求，迟到的异步结果不会写入新连接；
 - 调用桥接器的 `close()` 会进入不可逆终态，并立即终止所有仍处于 pending 状态的远程交互。
 
-该内存缓冲区并非持久化 outbox、Interaction WAL 或 Runtime 持久事件日志。Companion 进程重启后必须重新建立 Workspace 状态；若本地 Runtime 协商到了 `1.3–1.6`，本机侧可通过 `runtime.events.resume` 恢复持久事件，否则通过 Snapshot 收敛。Runtime 事件恢复的响应屏障与 Relay ACK 分属两条完全独立的生命周期。
+该内存缓冲区并非持久化 outbox、Interaction WAL 或 Runtime 持久事件日志。Companion 进程重启后必须重新建立 Workspace 状态；若本地 Runtime 协商到了 `1.3–1.8`，本机侧可通过 `runtime.events.resume` 恢复持久事件，否则通过 Snapshot 收敛。Runtime 事件恢复的响应屏障与 Relay ACK 分属两条完全独立的生命周期。
 
 ## Workspace payload cipher
 

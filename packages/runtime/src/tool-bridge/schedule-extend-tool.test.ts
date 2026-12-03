@@ -32,6 +32,7 @@ const admission: ScheduleExtendAdmission = {
     status: "completed",
     maxRounds: 20,
     roundsStarted: 20,
+    notifyOnComplete: "inherit",
     authorityDigest: "v1:old",
     maxRunMs: undefined,
     nextRunAtMs: undefined,

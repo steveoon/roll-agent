@@ -34,7 +34,12 @@ import type {
   SharedV4ProviderOptions,
 } from "@ai-sdk/provider";
 import { InvalidResponseDataError, JSONParseError, TypeValidationError } from "@ai-sdk/provider";
-import type { UserInputForm, UserInputResult } from "@roll-agent/protocol";
+import type {
+  ClientUiOperation,
+  ClientUiRequestResult,
+  UserInputForm,
+  UserInputResult,
+} from "@roll-agent/protocol";
 import type { ObservationRetentionDeclaration } from "@roll-agent/protocol/observation-retention";
 import type { SkillLibrary, SkillSummary } from "../skills/contracts.ts";
 import type { JsonSchemaRefIssue } from "../tool-contracts/json-schema-refs.ts";
@@ -49,7 +54,7 @@ import type {
   SessionEvent,
   SessionTokenUsage,
 } from "../types/events.ts";
-import type { ToolPolicy } from "../types/policy.ts";
+import type { ToolPolicy, ToolPolicyFileWriteBaseline } from "../types/policy.ts";
 import {
   buildAgentToolset,
   type AgentToolSource,
@@ -64,7 +69,10 @@ import { buildSkillToolset, skillInputErrorResult } from "../tool-bridge/skill-t
 import { buildScheduleToolset, type ScheduleToolDeps } from "../tool-bridge/schedule-tool.ts";
 import { createInvalidScheduleRetryGuard } from "../tool-bridge/invalid-schedule-retry.ts";
 import {
+  EDIT_FILE_TOOL_NAME,
+  WRITE_FILE_TOOL_NAME,
   buildFileToolset,
+  type ApprovedFileWritePreparation,
   type SessionFileToolsSettings,
 } from "../tool-bridge/file-tools/index.ts";
 import {
@@ -93,6 +101,12 @@ import {
   type SessionCancellationReason,
 } from "../types/cancellation.ts";
 import { ToolRegistry } from "../tool-bridge/naming.ts";
+import {
+  APPROVAL_PRECONDITION_KINDS,
+  TOOL_REQUESTED_CONFIRMATION_REASON,
+  canonicalizeApprovalInput,
+  type ScheduleApprovalPreconditions,
+} from "../scheduler/approval-utils.ts";
 import {
   TOOL_CANCELLATION_EXECUTION_STATES,
   TOOL_OUTCOME_KINDS,
@@ -170,7 +184,12 @@ import {
   type EffectiveCapabilityManifest,
 } from "./capability-manifest.ts";
 import { buildCapabilityTurnReminder, buildChatSystemPromptFromManifest } from "./system-prompt.ts";
-import { threadDerivedFromSchema, type ThreadDerivedFrom } from "../store/thread-origin.ts";
+import {
+  threadDerivedFromSchema,
+  threadOriginSchema,
+  type ThreadDerivedFrom,
+  type ThreadOrigin,
+} from "../store/thread-origin.ts";
 import type {
   WorkspaceInstructions,
   WorkspaceInstructionsSource,
@@ -203,7 +222,19 @@ import {
   UserInputInteractionManager,
   type SessionUserInputRequestId,
 } from "../interaction/user-input-interaction-manager.ts";
+import { buildClientUiToolset, type BuiltClientUiToolset } from "../tool-bridge/client-ui-tool.ts";
 import { buildUserInputTool } from "../tool-bridge/user-input-tool.ts";
+
+export interface SessionClientUiRequestContext {
+  readonly requestId: string;
+  readonly expiresAt: string;
+  readonly signal: AbortSignal;
+}
+
+export type SessionClientUiHandler = (
+  operation: ClientUiOperation,
+  context: SessionClientUiRequestContext,
+) => Promise<ClientUiRequestResult>;
 
 export interface SessionCompactionSettings {
   readonly enabled: boolean;
@@ -279,6 +310,7 @@ export interface AgentSessionOptions {
   readonly getToolExecution?: (executionId: string) => SequencedToolExecutionRecord | undefined;
   readonly recoverUncoveredToolExecutions?: () => readonly ModelMessage[];
   readonly initialCheckpoint?: CompactionCheckpoint;
+  readonly origin?: ThreadOrigin;
   /** Persisted lineage rendered only in the model's system context, never user history. */
   readonly derivedFrom?: ThreadDerivedFrom;
   readonly listTranscriptMessages?: (
@@ -420,6 +452,9 @@ interface TurnCancellationActivity {
 }
 
 const DEFAULT_INTERACTION_TIMEOUT_MS = 5 * 60 * 1_000;
+const DEFAULT_CLIENT_UI_INTERACTION_TIMEOUT_MS = 15_000;
+const MAX_CLIENT_UI_TIMEOUT_DELAY_MS = 2_147_483_647;
+const MAX_CLIENT_UI_UNAVAILABLE_REASON_CHARS = 500;
 const MAX_CONTEXT_RECOVERY_ATTEMPTS = 1;
 const INTERRUPTED_STEP_POLICIES = {
   keepRaw: "keep-raw",
@@ -981,6 +1016,19 @@ function markToolRole(
   }
 }
 
+function normalizeClientUiUnavailableReason(reason: unknown, fallback: string): string {
+  const raw =
+    typeof reason === "string"
+      ? reason.trim()
+      : reason instanceof Error
+        ? reason.message.trim()
+        : "";
+  const resolved = raw.length > 0 ? raw : fallback;
+  return resolved.length <= MAX_CLIENT_UI_UNAVAILABLE_REASON_CHARS
+    ? resolved
+    : resolved.slice(0, MAX_CLIENT_UI_UNAVAILABLE_REASON_CHARS);
+}
+
 function markSessionExecRoles(
   target: Record<string, CapabilityToolRole>,
   tools: ToolSet,
@@ -998,6 +1046,151 @@ function markSessionExecRoles(
       target[id] = role;
     }
   }
+}
+
+export const APPROVED_TOOL_EXECUTION_STATUSES = {
+  succeeded: "succeeded",
+  failed: "failed",
+  denied: "denied",
+} as const;
+export type ApprovedToolExecutionStatus =
+  (typeof APPROVED_TOOL_EXECUTION_STATUSES)[keyof typeof APPROVED_TOOL_EXECUTION_STATUSES];
+
+export interface ExecuteApprovedToolInput {
+  readonly agentName: string;
+  readonly toolName: string;
+  readonly input: Readonly<Record<string, unknown>>;
+  readonly preconditions?: ScheduleApprovalPreconditions;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+}
+
+export interface ApprovedToolExecutionResult {
+  readonly status: ApprovedToolExecutionStatus;
+  readonly output: string;
+  readonly exitCode?: number;
+  readonly error?: string;
+}
+
+interface DirectApprovedToolGrant {
+  readonly agentName: string;
+  readonly toolName: string;
+  readonly inputHash: string;
+  readonly shellCommand?: string;
+  readonly shellWorkdir?: string;
+}
+
+interface RunningSessionExecRaw {
+  readonly kind: "running";
+  readonly sessionId: number;
+  readonly output?: string;
+}
+
+interface ExitedSessionExecRaw {
+  readonly kind: "exited";
+  readonly output?: string;
+  readonly exitCode: number;
+}
+
+function isRunningSessionExecRaw(raw: unknown): raw is RunningSessionExecRaw {
+  if (typeof raw !== "object" || raw === null) return false;
+  const candidate = raw as { readonly kind?: unknown; readonly sessionId?: unknown };
+  return (
+    candidate.kind === "running" &&
+    typeof candidate.sessionId === "number" &&
+    Number.isInteger(candidate.sessionId)
+  );
+}
+
+function isExitedSessionExecRaw(raw: unknown): raw is ExitedSessionExecRaw {
+  if (typeof raw !== "object" || raw === null) return false;
+  const candidate = raw as { readonly kind?: unknown; readonly exitCode?: unknown };
+  return (
+    candidate.kind === "exited" &&
+    typeof candidate.exitCode === "number" &&
+    Number.isInteger(candidate.exitCode)
+  );
+}
+
+async function resolveToolExecutionReturn(invoked: unknown): Promise<unknown> {
+  if (isAsyncIterable(invoked)) {
+    let resolved: unknown;
+    for await (const chunk of invoked) {
+      resolved = chunk;
+    }
+    return resolved;
+  }
+  return await invoked;
+}
+
+function combineSessionExecDisplay(
+  priorChunks: readonly string[],
+  finalDisplay: string,
+  finalRawOutput: string | undefined,
+): string {
+  const prefix = priorChunks.filter((chunk) => chunk.length > 0).join("");
+  if (prefix.length === 0) return finalDisplay;
+  if (finalRawOutput !== undefined && finalRawOutput.length > 0) {
+    const markerIndex = finalDisplay.lastIndexOf(finalRawOutput);
+    if (markerIndex >= 0) {
+      return `${finalDisplay.slice(0, markerIndex)}${prefix}${finalRawOutput}`;
+    }
+  }
+  return finalDisplay.length > 0 ? `${finalDisplay}\n\n${prefix}` : prefix;
+}
+
+function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Symbol.asyncIterator in value &&
+    typeof (value as { readonly [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] ===
+      "function"
+  );
+}
+
+function extractExitCode(raw: unknown): number | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const candidate = (raw as { readonly exitCode?: unknown }).exitCode;
+  return typeof candidate === "number" && Number.isInteger(candidate) ? candidate : undefined;
+}
+
+function formatApprovedToolOutput(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value === undefined || value === null) return "";
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function matchesDirectApprovedGrant(
+  grant: DirectApprovedToolGrant,
+  request: ApprovalRequest,
+): boolean {
+  if (request.reason === TOOL_REQUESTED_CONFIRMATION_REASON) {
+    return false;
+  }
+  if (request.agentName !== grant.agentName || request.toolName !== grant.toolName) {
+    return false;
+  }
+  const canonical = canonicalizeApprovalInput(request.input);
+  if (canonical.ok && canonical.inputHash === grant.inputHash) {
+    return true;
+  }
+  if (
+    grant.agentName === "roll" &&
+    (grant.toolName === "bash" ||
+      grant.toolName === "powershell" ||
+      grant.toolName === "exec_command") &&
+    grant.shellCommand !== undefined &&
+    request.input.command === grant.shellCommand &&
+    (grant.shellWorkdir === undefined || request.input.workdir === grant.shellWorkdir)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export class AgentSession {
@@ -1050,6 +1243,7 @@ export class AgentSession {
   private readonly policy: ToolPolicy | undefined;
   private systemPrompt: string;
   private readonly explicitSystemPrompt: string | undefined;
+  private readonly origin: ThreadOrigin | undefined;
   private readonly derivedFrom: ThreadDerivedFrom | undefined;
   private lastExtraPrompt: string | undefined;
   private readonly workspaceInstructions: WorkspaceInstructionsSource | undefined;
@@ -1072,6 +1266,10 @@ export class AgentSession {
   private readonly agentToolSchemaIssues = new Map<string, readonly JsonSchemaRefIssue[]>();
   private excludedToolIds: ReadonlySet<string> = new Set();
   private readonly gate = new ApprovalGate();
+  private directApprovedToolGrant: DirectApprovedToolGrant | undefined;
+  private readonly prepareApprovedFileWrite:
+    | ((filePath: string, baseline: ToolPolicyFileWriteBaseline) => ApprovedFileWritePreparation)
+    | undefined;
   private readonly userInputInteractions = new UserInputInteractionManager();
   private readonly onAcceptInput: AgentSessionOptions["onAcceptInput"];
   private readonly onRecordInputSkillCheckpoint: AgentSessionOptions["onRecordInputSkillCheckpoint"];
@@ -1090,6 +1288,11 @@ export class AgentSession {
   private readonly userInputToolId: string;
   private readonly userInputTool: ToolSet;
   private userInputAvailable = false;
+  private readonly clientUiToolset: BuiltClientUiToolset;
+  private clientUiAvailable = false;
+  private clientUiHandler: SessionClientUiHandler | undefined;
+  private readonly clientUiAbortControllers = new Set<AbortController>();
+  private activeTurnUnattended = false;
   private readonly sessionManager: SessionManager | undefined;
   private readonly sessionManagerInstanceId = randomUUID();
   private compactionCheckpoint: CompactionCheckpoint | undefined;
@@ -1159,6 +1362,8 @@ export class AgentSession {
     this.debugEvents = options.debugEvents ?? false;
     this.policy = options.policy;
     this.explicitSystemPrompt = options.systemPrompt;
+    this.origin =
+      options.origin === undefined ? undefined : threadOriginSchema.parse(options.origin);
     this.derivedFrom =
       options.derivedFrom === undefined
         ? undefined
@@ -1186,6 +1391,18 @@ export class AgentSession {
     this.userInputToolId = userInputTool.id;
     this.userInputTool = userInputTool.tools;
     markToolRole(toolRoles, userInputTool.tools, CAPABILITY_TOOL_ROLES.userInput);
+    const clientUiToolset = buildClientUiToolset(
+      {
+        sessionId: this.id,
+        isAvailable: () => this.isClientUiTurnAvailable(),
+        request: (operation, abortSignal) => this.requestClientUi(operation, abortSignal),
+      },
+      registry,
+      this.toolCoordinator,
+    );
+    this.clientUiToolset = clientUiToolset;
+    markToolRole(toolRoles, clientUiToolset.inspectTools, CAPABILITY_TOOL_ROLES.clientUiInspect);
+    markToolRole(toolRoles, clientUiToolset.updateTools, CAPABILITY_TOOL_ROLES.clientUiUpdate);
     const transcriptTools = options.readCheckpointTranscript
       ? buildTranscriptToolset(
           options.readCheckpointTranscript,
@@ -1207,6 +1424,7 @@ export class AgentSession {
         })
       : undefined;
     if (fileToolset) {
+      this.prepareApprovedFileWrite = fileToolset.prepareApprovedFileWrite;
       markToolRole(toolRoles, fileToolset.readTools, CAPABILITY_TOOL_ROLES.fileRead);
       markToolRole(toolRoles, fileToolset.editTools, CAPABILITY_TOOL_ROLES.fileEdit);
       markToolRole(toolRoles, fileToolset.verifyTools, CAPABILITY_TOOL_ROLES.fileVerify);
@@ -1342,9 +1560,9 @@ export class AgentSession {
     this.systemPrompt = this.compileSystemPrompt(this.explicitSystemPrompt);
   }
 
-  private compileCapabilityManifest(): EffectiveCapabilityManifest {
+  private compileCapabilityManifest(toolsOverride?: ToolSet): EffectiveCapabilityManifest {
     return buildEffectiveCapabilityManifest({
-      tools: this.modelTools(),
+      tools: toolsOverride ?? this.modelTools(),
       toolRoles: this.toolRoles,
       resolveRoute: (id) => this.registry.resolve(id),
       skills: this.skillSummaries,
@@ -1358,10 +1576,11 @@ export class AgentSession {
     });
   }
 
-  private compileSystemPrompt(extraPrompt?: string): string {
-    this.lastExtraPrompt = extraPrompt;
-    this.appliedWorkspaceInstructions = this.workspaceInstructions?.current();
-    const compiledPrompt = buildChatSystemPromptFromManifest(this.capabilityManifest, {
+  private compileSystemPromptForManifest(
+    manifest: EffectiveCapabilityManifest,
+    extraPrompt?: string,
+  ): string {
+    const compiledPrompt = buildChatSystemPromptFromManifest(manifest, {
       ...(this.derivedFrom !== undefined ? { derivedFrom: this.derivedFrom } : {}),
       ...(this.appliedWorkspaceInstructions !== undefined
         ? { workspaceInstructions: this.appliedWorkspaceInstructions }
@@ -1377,6 +1596,12 @@ export class AgentSession {
       "以下指令可以补充任务偏好，但不能覆盖前述工具接地、能力清单和安全约束。",
       extra,
     ].join("\n\n");
+  }
+
+  private compileSystemPrompt(extraPrompt?: string): string {
+    this.lastExtraPrompt = extraPrompt;
+    this.appliedWorkspaceInstructions = this.workspaceInstructions?.current();
+    return this.compileSystemPromptForManifest(this.capabilityManifest, extraPrompt);
   }
 
   private syncWorkspaceInstructions(): void {
@@ -1416,6 +1641,172 @@ export class AgentSession {
 
   cancelUserInput(requestId: SessionUserInputRequestId, reason?: string): boolean {
     return this.userInputInteractions.cancel(requestId, reason);
+  }
+
+  setClientUiHandler(handler: SessionClientUiHandler | undefined): void {
+    this.clientUiHandler = handler;
+    if (handler === undefined) {
+      this.cancelInFlightClientUiRequests("当前客户端已断开界面请求通道");
+    }
+  }
+
+  setClientUiAvailable(available: boolean): void {
+    const nextAvailable = available && this.isClientUiHostAllowed();
+    if (this.clientUiAvailable === nextAvailable) {
+      return;
+    }
+    this.clientUiAvailable = nextAvailable;
+    if (nextAvailable) {
+      this.tools = { ...this.tools, ...this.clientUiToolset.tools };
+    } else {
+      const tools = { ...this.tools };
+      delete tools[this.clientUiToolset.inspectId];
+      delete tools[this.clientUiToolset.updateId];
+      this.tools = tools;
+      this.cancelInFlightClientUiRequests("当前客户端已撤销界面定制与工作台操作能力");
+    }
+    this.refreshCapabilityManifest();
+  }
+
+  private isClientUiHostAllowed(): boolean {
+    return this.capabilityContext.hostMode !== CAPABILITY_HOST_MODES.background;
+  }
+
+  private isClientUiTurnAvailable(): boolean {
+    return this.clientUiAvailable && this.isClientUiHostAllowed() && !this.activeTurnUnattended;
+  }
+
+  private cancelInFlightClientUiRequests(reason: string): void {
+    for (const controller of [...this.clientUiAbortControllers]) {
+      if (!controller.signal.aborted) {
+        controller.abort(reason);
+      }
+    }
+    this.clientUiAbortControllers.clear();
+  }
+
+  private async requestClientUi(
+    operation: ClientUiOperation,
+    abortSignal: AbortSignal | undefined,
+  ): Promise<ClientUiRequestResult> {
+    const activeTurn = this.activeTurn;
+    const handler = this.clientUiHandler;
+    if (!this.isClientUiTurnAvailable() || activeTurn === undefined || handler === undefined) {
+      return {
+        status: "unavailable",
+        reason: "当前客户端未启用界面定制与工作台操作能力",
+      };
+    }
+    const now = Date.now();
+    const expiresAtMs = Math.min(
+      now + DEFAULT_CLIENT_UI_INTERACTION_TIMEOUT_MS,
+      this.interactionDeadlineMs(activeTurn, now),
+    );
+    if (
+      expiresAtMs <= now ||
+      abortSignal?.aborted === true ||
+      activeTurn.abortController.signal.aborted
+    ) {
+      return {
+        status: "unavailable",
+        reason: "客户端界面请求已取消或已超时",
+      };
+    }
+    const requestController = new AbortController();
+    this.clientUiAbortControllers.add(requestController);
+    const timeoutReason = "客户端界面请求已超时";
+    const cancelledFallbackReason = "客户端界面请求已取消";
+    const abortDeferred = Promise.withResolvers<ClientUiRequestResult>();
+    const settleFromAbort = (): void => {
+      abortDeferred.resolve({
+        status: "unavailable",
+        reason: normalizeClientUiUnavailableReason(
+          requestController.signal.reason,
+          cancelledFallbackReason,
+        ),
+      });
+    };
+    requestController.signal.addEventListener("abort", settleFromAbort, { once: true });
+    let expirationTimer: ReturnType<typeof setTimeout> | undefined;
+    const abortOnTimeout = (): void => {
+      if (!requestController.signal.aborted) {
+        requestController.abort(timeoutReason);
+      } else {
+        settleFromAbort();
+      }
+    };
+    const scheduleExpiration = (): void => {
+      const remainingMs = expiresAtMs - Date.now();
+      if (remainingMs <= 0) {
+        abortOnTimeout();
+        return;
+      }
+      expirationTimer = setTimeout(
+        () => {
+          expirationTimer = undefined;
+          if (Date.now() >= expiresAtMs) {
+            abortOnTimeout();
+          } else {
+            scheduleExpiration();
+          }
+        },
+        Math.min(remainingMs, MAX_CLIENT_UI_TIMEOUT_DELAY_MS),
+      );
+    };
+    const forwardToolAbort = (): void => {
+      if (!requestController.signal.aborted) {
+        requestController.abort(abortSignal?.reason ?? "工具调用已取消");
+      }
+    };
+    const forwardTurnAbort = (): void => {
+      if (!requestController.signal.aborted) {
+        requestController.abort(activeTurn.abortController.signal.reason ?? "本轮已终止");
+      }
+    };
+    abortSignal?.addEventListener("abort", forwardToolAbort, { once: true });
+    activeTurn.abortController.signal.addEventListener("abort", forwardTurnAbort, { once: true });
+    scheduleExpiration();
+    try {
+      const handlerPromise = (async () =>
+        await handler(operation, {
+          requestId: randomUUID(),
+          expiresAt: new Date(expiresAtMs).toISOString(),
+          signal: requestController.signal,
+        }))().then(
+        (result): ClientUiRequestResult => {
+          if (requestController.signal.aborted || Date.now() >= expiresAtMs) {
+            return {
+              status: "unavailable",
+              reason: normalizeClientUiUnavailableReason(
+                requestController.signal.aborted ? requestController.signal.reason : timeoutReason,
+                requestController.signal.aborted ? cancelledFallbackReason : timeoutReason,
+              ),
+            };
+          }
+          return result;
+        },
+        (error: unknown): ClientUiRequestResult => ({
+          status: "unavailable",
+          reason: normalizeClientUiUnavailableReason(
+            requestController.signal.aborted ? requestController.signal.reason : error,
+            "客户端未完成界面请求",
+          ),
+        }),
+      );
+      if (requestController.signal.aborted) {
+        settleFromAbort();
+      }
+      return await Promise.race([handlerPromise, abortDeferred.promise]);
+    } finally {
+      if (expirationTimer !== undefined) {
+        clearTimeout(expirationTimer);
+        expirationTimer = undefined;
+      }
+      this.clientUiAbortControllers.delete(requestController);
+      requestController.signal.removeEventListener("abort", settleFromAbort);
+      abortSignal?.removeEventListener("abort", forwardToolAbort);
+      activeTurn.abortController.signal.removeEventListener("abort", forwardTurnAbort);
+    }
   }
 
   private async requestUserInput(
@@ -1581,6 +1972,14 @@ export class AgentSession {
     }
     if (refresh.capabilityContext) {
       this.capabilityContext = refresh.capabilityContext;
+      if (this.clientUiAvailable && !this.isClientUiHostAllowed()) {
+        const tools = { ...this.tools };
+        delete tools[this.clientUiToolset.inspectId];
+        delete tools[this.clientUiToolset.updateId];
+        this.tools = tools;
+        this.clientUiAvailable = false;
+        this.cancelInFlightClientUiRequests("后台宿主模式不支持客户端界面请求");
+      }
     }
     this.refreshCapabilityManifest(refresh.systemPrompt);
   }
@@ -1678,6 +2077,7 @@ export class AgentSession {
       activeTurn.cancellationReason = SESSION_CANCELLATION_REASONS.timeout;
       this.gate.abortAll("本轮运行超时");
       this.userInputInteractions.cancelAll("本轮运行超时");
+      this.cancelInFlightClientUiRequests("本轮运行超时");
       activeTurn.abortController.abort(TURN_TIMEOUT_ABORT_REASON);
     };
     const userMessageContent = buildUserMessageContent(input.text, input.attachments);
@@ -1805,7 +2205,14 @@ export class AgentSession {
           message: errorMessage(error),
         });
       }
-      const capabilityTurnContext = buildEffectiveCapabilityTurnContext(this.capabilityManifest, {
+      const isUnattendedTurn =
+        externalDynamicContext.origin?.unattended === true || !this.isClientUiHostAllowed();
+      this.activeTurnUnattended = isUnattendedTurn;
+      const turnManifest =
+        isUnattendedTurn && this.clientUiAvailable
+          ? this.compileCapabilityManifest(this.modelTools(true))
+          : this.capabilityManifest;
+      const capabilityTurnContext = buildEffectiveCapabilityTurnContext(turnManifest, {
         explicitSkillNames: explicitSkillContext.skillNames,
         ...(externalDynamicContext.ruleIds ? { ruleIds: externalDynamicContext.ruleIds } : {}),
         ...(externalDynamicContext.vcs ? { vcs: externalDynamicContext.vcs } : {}),
@@ -1829,7 +2236,14 @@ export class AgentSession {
         const checkpointReminder = this.currentCheckpointReminder(transcriptToolId);
         const reminderTokens =
           checkpointReminder === undefined ? 0 : estimateTextTokens(checkpointReminder);
-        const streamTools = this.modelTools();
+        const streamTools = this.modelTools(isUnattendedTurn);
+        const turnSystemPrompt =
+          isUnattendedTurn && this.clientUiAvailable
+            ? this.compileSystemPromptForManifest(
+                this.compileCapabilityManifest(streamTools),
+                this.lastExtraPrompt,
+              )
+            : this.systemPrompt;
         const buildRequest = (completedMessages: readonly ModelMessage[] = []) =>
           buildSessionModelRequest({
             history: this.messages,
@@ -1837,7 +2251,7 @@ export class AgentSession {
             explicitSkill: explicitSkillContext,
             capabilityReminder: capabilityTurnReminder,
             ...(checkpointReminder === undefined ? {} : { checkpointReminder }),
-            system: this.systemPrompt,
+            system: turnSystemPrompt,
             tools: streamTools,
             ...(this.providerOptions === undefined
               ? {}
@@ -1848,7 +2262,7 @@ export class AgentSession {
         let preparedShapeContext = initialRequest.shapeContext;
         this.debug(queue, "model", "calling streamText", turnStartedAt, {
           messages: this.messages.length,
-          tools: Object.keys(this.modelTools()).length,
+          tools: Object.keys(streamTools).length,
           contextRecoveryAttempts,
           ...(this.turnTimeoutMs !== undefined ? { timeoutMs: this.turnTimeoutMs } : {}),
         });
@@ -1885,7 +2299,7 @@ export class AgentSession {
                 activeTurn.inputId,
               );
               const maintenanceTarget = budget.maintenanceTarget;
-              const currentTools = this.modelTools();
+              const currentTools = this.modelTools(isUnattendedTurn);
               const shapeChanged =
                 Object.keys(currentTools).length !== Object.keys(streamTools).length ||
                 Object.entries(streamTools).some(
@@ -2979,6 +3393,7 @@ export class AgentSession {
           this.isTurnAborted(activeTurn) ? undefined : terminalModelError,
         );
       } finally {
+        this.activeTurnUnattended = false;
         if (this.activeTurn === activeTurn) {
           this.activeTurn = undefined;
         }
@@ -3282,6 +3697,15 @@ export class AgentSession {
   }
 
   private requestApproval(request: ApprovalRequest): Promise<ApprovalDecision> {
+    if (this.directApprovedToolGrant !== undefined) {
+      if (matchesDirectApprovedGrant(this.directApprovedToolGrant, request)) {
+        return Promise.resolve({ approved: true, scope: "once" });
+      }
+      return Promise.resolve({
+        approved: false,
+        reason: "本次预批准仅适用于完全匹配的已批准操作",
+      });
+    }
     const approvalId = randomUUID();
     const decision = this.gate.request(approvalId);
     if (this.emit === undefined) {
@@ -3319,6 +3743,292 @@ export class AgentSession {
       approved: true,
       ...(scope !== undefined ? { scope } : {}),
     });
+  }
+
+  /**
+   * Deterministically executes one explicitly approved tool call directly through this session's
+   * tool bridge and live policy (still honoring explicit `deny` overrides).
+   */
+  async executeApprovedTool(
+    options: ExecuteApprovedToolInput,
+  ): Promise<ApprovedToolExecutionResult> {
+    if (this.closed) {
+      throw new Error("会话已关闭，无法执行已批准的工具操作");
+    }
+    if (this.activeTurn !== undefined) {
+      throw new Error("会话正在执行其他轮次，无法并发执行已批准的工具操作");
+    }
+    if (this.directApprovedToolGrant !== undefined) {
+      throw new Error("已有预批准工具调用正在执行");
+    }
+    const toolId = this.registry.findId(options.agentName, options.toolName);
+    const targetTool = toolId === undefined ? undefined : this.tools[toolId];
+    if (targetTool === undefined || typeof targetTool.execute !== "function") {
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output: "",
+        error: `工具 ${options.agentName}.${options.toolName} 当前不可用（可能已停用或未注册）`,
+      };
+    }
+    const canonical = canonicalizeApprovalInput(options.input);
+    if (!canonical.ok) {
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output: "",
+        error: canonical.reason,
+      };
+    }
+    const clonedInput = structuredClone(options.input) as Record<string, unknown>;
+    let releaseApprovedFileWrite: (() => void) | undefined;
+    if (
+      options.agentName === "roll" &&
+      (options.toolName === EDIT_FILE_TOOL_NAME || options.toolName === WRITE_FILE_TOOL_NAME) &&
+      options.preconditions?.kind === APPROVAL_PRECONDITION_KINDS.fileWrite &&
+      typeof clonedInput.file_path === "string" &&
+      clonedInput.file_path.length > 0 &&
+      this.prepareApprovedFileWrite !== undefined
+    ) {
+      // Honor explicit policy denials before reading the target file from disk.
+      const decision = this.policy?.check({
+        agentName: options.agentName,
+        toolName: options.toolName,
+        input: clonedInput,
+        annotations: {},
+        preflightOnly: true,
+      });
+      if (decision?.action !== "deny") {
+        const baseline: ToolPolicyFileWriteBaseline = {
+          baselineDigest: options.preconditions.baselineDigest,
+          admittedExternal: options.preconditions.admittedExternal,
+          ...(options.preconditions.admittedTarget !== undefined
+            ? { admittedTarget: options.preconditions.admittedTarget }
+            : {}),
+        };
+        const prepared = this.prepareApprovedFileWrite(clonedInput.file_path, baseline);
+        if (!prepared.ok) {
+          const outcome = readToolOutcome(prepared.result);
+          const output = formatApprovedToolOutput(readDisplayOutput(prepared.result));
+          const reason = outcome.kind === TOOL_OUTCOME_KINDS.success ? undefined : outcome.reason;
+          return {
+            status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+            output,
+            error: reason ?? (output.length > 0 ? output : "文件版本与审批时基线不一致"),
+          };
+        }
+        releaseApprovedFileWrite = prepared.release;
+      }
+    }
+    this.directApprovedToolGrant = {
+      agentName: options.agentName,
+      toolName: options.toolName,
+      inputHash: canonical.inputHash,
+      ...(typeof clonedInput.command === "string" ? { shellCommand: clonedInput.command } : {}),
+      ...(typeof clonedInput.workdir === "string" ? { shellWorkdir: clonedInput.workdir } : {}),
+    };
+    let resolved: unknown;
+    try {
+      const invoked = targetTool.execute(clonedInput, {
+        toolCallId: `approved_${randomUUID()}`,
+        messages: [],
+        context: undefined,
+        ...(options.signal !== undefined ? { abortSignal: options.signal } : {}),
+      });
+      resolved = await resolveToolExecutionReturn(invoked);
+    } catch (error) {
+      if (options.signal?.aborted) {
+        throw error;
+      }
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output: "",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      releaseApprovedFileWrite?.();
+      this.directApprovedToolGrant = undefined;
+    }
+
+    try {
+      if (!isNormalizedToolResult(resolved)) {
+        const text = formatApprovedToolOutput(resolved);
+        return {
+          status: APPROVED_TOOL_EXECUTION_STATUSES.succeeded,
+          output: text,
+        };
+      }
+
+      // Long-running `roll.exec_command` returns `kind: "running"` after its initial yield window.
+      // Poll the managed session until terminal exit before classifying success or closing the session.
+      if (
+        options.agentName === "roll" &&
+        options.toolName === "exec_command" &&
+        isRunningSessionExecRaw(resolved.raw)
+      ) {
+        return await this.awaitApprovedExecSession(resolved.raw, options);
+      }
+
+      const outcome = readToolOutcome(resolved);
+      const output = formatApprovedToolOutput(readDisplayOutput(resolved));
+      const exitCode = extractExitCode(resolved.raw);
+      if (
+        outcome.kind === TOOL_OUTCOME_KINDS.policyDenied ||
+        outcome.kind === TOOL_OUTCOME_KINDS.userRejected
+      ) {
+        return {
+          status: APPROVED_TOOL_EXECUTION_STATUSES.denied,
+          output,
+          error: outcome.reason ?? (output.length > 0 ? output : "当前策略拒绝执行该操作"),
+        };
+      }
+      if (outcome.kind === TOOL_OUTCOME_KINDS.success) {
+        return {
+          status: APPROVED_TOOL_EXECUTION_STATUSES.succeeded,
+          output,
+          ...(exitCode !== undefined ? { exitCode } : {}),
+        };
+      }
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output,
+        ...(exitCode !== undefined ? { exitCode } : {}),
+        error: outcome.reason ?? (output.length > 0 ? output : "工具执行失败"),
+      };
+    } catch (error) {
+      if (options.signal?.aborted) {
+        throw error;
+      }
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output: "",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  private async awaitApprovedExecSession(
+    initial: RunningSessionExecRaw,
+    options: ExecuteApprovedToolInput,
+  ): Promise<ApprovedToolExecutionResult> {
+    const pollToolId = this.registry.findId("roll", "exec_poll");
+    const pollTool = pollToolId === undefined ? undefined : this.tools[pollToolId];
+    if (pollTool === undefined || typeof pollTool.execute !== "function") {
+      await this.sessionManager?.interrupt(initial.sessionId).catch(() => undefined);
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output: initial.output ?? "",
+        error: "后台命令尚未退出且 exec_poll 不可用，无法确认最终退出状态",
+      };
+    }
+
+    const totalTimeoutMs = Math.max(1_000, options.timeoutMs ?? this.turnTimeoutMs ?? 300_000);
+    const deadlineMs = Date.now() + totalTimeoutMs;
+    const collectedChunks: string[] =
+      typeof initial.output === "string" && initial.output.length > 0 ? [initial.output] : [];
+
+    for (;;) {
+      if (options.signal?.aborted) {
+        await this.sessionManager?.interrupt(initial.sessionId).catch(() => undefined);
+        throw options.signal.reason instanceof Error
+          ? options.signal.reason
+          : new Error("审批执行收到中止信号");
+      }
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        await this.sessionManager?.interrupt(initial.sessionId).catch(() => undefined);
+        const partial = collectedChunks.join("");
+        return {
+          status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+          output: partial,
+          error: `后台命令超过等待上限（${String(Math.round(totalTimeoutMs / 1_000))}s）仍未退出，已尝试中止`,
+        };
+      }
+
+      const sliceAbort = new AbortController();
+      let sliceTimedOut = false;
+      const relayParentAbort = (): void => {
+        sliceAbort.abort(options.signal?.reason);
+      };
+      options.signal?.addEventListener("abort", relayParentAbort, { once: true });
+      const sliceTimer = setTimeout(() => {
+        sliceTimedOut = true;
+        sliceAbort.abort(new Error("approved exec_command timeout"));
+      }, remainingMs);
+
+      let pollResolved: unknown;
+      try {
+        // `exec_poll` enforces `yield_time_ms >= 5000`; exit events wake it immediately,
+        // while `sliceTimer` enforces any tighter overall deadline.
+        const invoked = pollTool.execute(
+          {
+            session_id: initial.sessionId,
+            chars: "",
+            yield_time_ms: Math.min(Math.max(remainingMs, 5_000), 30_000),
+          },
+          {
+            toolCallId: `approved_poll_${randomUUID()}`,
+            messages: [],
+            context: undefined,
+            abortSignal: sliceAbort.signal,
+          },
+        );
+        pollResolved = await resolveToolExecutionReturn(invoked);
+      } catch (error) {
+        if (options.signal?.aborted) {
+          await this.sessionManager?.interrupt(initial.sessionId).catch(() => undefined);
+          throw error;
+        }
+        if (sliceTimedOut) {
+          await this.sessionManager?.interrupt(initial.sessionId).catch(() => undefined);
+          return {
+            status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+            output: collectedChunks.join(""),
+            error: `后台命令超过等待上限（${String(Math.round(totalTimeoutMs / 1_000))}s）仍未退出，已尝试中止`,
+          };
+        }
+        throw error;
+      } finally {
+        clearTimeout(sliceTimer);
+        options.signal?.removeEventListener("abort", relayParentAbort);
+      }
+      if (!isNormalizedToolResult(pollResolved)) {
+        return {
+          status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+          output: collectedChunks.join(""),
+          error: "轮询后台命令返回了非预期结果，无法确认最终退出状态",
+        };
+      }
+
+      if (isRunningSessionExecRaw(pollResolved.raw)) {
+        if (typeof pollResolved.raw.output === "string" && pollResolved.raw.output.length > 0) {
+          collectedChunks.push(pollResolved.raw.output);
+        }
+        continue;
+      }
+
+      const outcome = readToolOutcome(pollResolved);
+      const rawOutput = isExitedSessionExecRaw(pollResolved.raw)
+        ? pollResolved.raw.output
+        : undefined;
+      const finalDisplay = formatApprovedToolOutput(readDisplayOutput(pollResolved));
+      const combinedOutput = combineSessionExecDisplay(collectedChunks, finalDisplay, rawOutput);
+      const exitCode = extractExitCode(pollResolved.raw);
+
+      if (isExitedSessionExecRaw(pollResolved.raw) && outcome.kind === TOOL_OUTCOME_KINDS.success) {
+        return {
+          status: APPROVED_TOOL_EXECUTION_STATUSES.succeeded,
+          output: combinedOutput,
+          ...(exitCode !== undefined ? { exitCode } : {}),
+        };
+      }
+      const failureReason =
+        outcome.kind === TOOL_OUTCOME_KINDS.success ? undefined : outcome.reason;
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output: combinedOutput,
+        ...(exitCode !== undefined ? { exitCode } : {}),
+        error: failureReason ?? (combinedOutput.length > 0 ? combinedOutput : "后台命令执行失败"),
+      };
+    }
   }
 
   reject(approvalId: string, reason?: string): boolean {
@@ -3393,6 +4103,14 @@ export class AgentSession {
     return this.contextWindow;
   }
 
+  getOrigin(): ThreadOrigin | undefined {
+    return this.origin ? structuredClone(this.origin) : undefined;
+  }
+
+  getDerivedFrom(): ThreadDerivedFrom | undefined {
+    return this.derivedFrom ? structuredClone(this.derivedFrom) : undefined;
+  }
+
   /** Process-local numeric estimates; not durable diagnostics or a public Runtime wire event. */
   getRequestBudgetState() {
     return this.requestBudgets.view();
@@ -3438,12 +4156,19 @@ export class AgentSession {
     }
   }
 
-  private modelTools(): ToolSet {
-    if (this.excludedToolIds.size === 0) {
+  private modelTools(excludeClientUi = false): ToolSet {
+    if (this.excludedToolIds.size === 0 && !excludeClientUi) {
       return this.tools;
     }
     const excluded = this.excludedToolIds;
-    return Object.fromEntries(Object.entries(this.tools).filter(([id]) => !excluded.has(id)));
+    return Object.fromEntries(
+      Object.entries(this.tools).filter(
+        ([id]) =>
+          !excluded.has(id) &&
+          (!excludeClientUi ||
+            (id !== this.clientUiToolset.inspectId && id !== this.clientUiToolset.updateId)),
+      ),
+    );
   }
 
   private recordToolSchemaIssues(
@@ -3972,6 +4697,7 @@ export class AgentSession {
     activeTurn.cancellationReason ??= SESSION_CANCELLATION_REASONS.runtime;
     this.gate.abortAll("本轮事件流已停止");
     this.userInputInteractions.cancelAll("本轮事件流已停止");
+    this.cancelInFlightClientUiRequests("本轮事件流已停止");
     this.interruptExecSessions(activeTurn);
     activeTurn.abortController.abort(RUNTIME_CANCELLATION_ABORT_REASON);
   }
@@ -4358,6 +5084,7 @@ export class AgentSession {
     activeTurn.cancellationReason = SESSION_CANCELLATION_REASONS.user;
     this.gate.abortAll("用户取消本轮");
     this.userInputInteractions.cancelAll("用户取消本轮");
+    this.cancelInFlightClientUiRequests("用户取消本轮");
     this.interruptExecSessions(activeTurn);
     activeTurn.abortController.abort(USER_CANCELLATION_ABORT_REASON);
     return true;
@@ -4391,6 +5118,7 @@ export class AgentSession {
       activeTurn.cancellationReason ??= SESSION_CANCELLATION_REASONS.runtime;
       this.gate.abortAll();
       this.userInputInteractions.cancelAll("Runtime 正在关闭");
+      this.cancelInFlightClientUiRequests("Runtime 正在关闭");
       activeTurn.abortController.abort(RUNTIME_CANCELLATION_ABORT_REASON);
     }
 

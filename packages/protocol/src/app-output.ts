@@ -1,4 +1,4 @@
-import { z } from "zod/v4";
+import * as z from "zod/v4";
 
 /** Independent of a renderer and of the lossy model/display projections. */
 export const APP_OUTPUT_META_KEY = "roll/appOutput";

@@ -30,6 +30,7 @@ export interface UseSessionOptions {
   readonly initialHistory?: readonly HistoryItem[];
   readonly initialThinkingLevel?: ThinkingLevel;
   readonly initialThinkingDisplay?: ChatThinkingDisplay;
+  readonly initialAutoApprove?: boolean;
   readonly onThinkingChange?: (level: ThinkingLevel) => void;
 }
 
@@ -76,6 +77,7 @@ function errorMessage(error: unknown): string {
 }
 
 export function useSession(session: AgentSession, options: UseSessionOptions): UseSessionResult {
+  const initialAutoApprove = options.initialAutoApprove === true;
   const [state, dispatch] = useReducer(
     chatReducer,
     createInitialState(options.model, options.contextWindow, {
@@ -84,12 +86,13 @@ export function useSession(session: AgentSession, options: UseSessionOptions): U
       ...(options.initialThinkingDisplay
         ? { thinkingDisplay: options.initialThinkingDisplay }
         : {}),
+      autoApprove: initialAutoApprove,
     }),
   );
   const onThinkingChange = options.onThinkingChange;
   const decisionRef = useRef<((decision: ConfirmDecision) => void) | null>(null);
   const userInputDecisionRef = useRef<PendingUserInputDecision | null>(null);
-  const autoModeRef = useRef(false);
+  const autoModeRef = useRef(initialAutoApprove);
   const busyRef = useRef(false);
   const preparationRef = useRef<AbortController | undefined>(undefined);
   const terminalAgentStatus = options.terminalAgentStatus;

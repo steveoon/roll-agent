@@ -70,7 +70,7 @@ export async function runRollUi(
   const assetsDirectory = dependencies.assetsDirectory ?? resolveRollUiAssetsDirectory();
   assertRollUiAssetsAvailable(assetsDirectory);
   const companionController = resolveCompanionController();
-  const scheduleController = await resolveScheduleController();
+  const scheduleController = await resolveScheduleController(configPath);
 
   const server = await startRollUiServer({
     chatGptController: createRollUiChatGptController(),
@@ -113,9 +113,13 @@ export function resolveCompanionController(
   }
 }
 
-export async function resolveScheduleController(): Promise<RollUiScheduleController | undefined> {
+export async function resolveScheduleController(
+  configPath?: string,
+): Promise<RollUiScheduleController | undefined> {
   try {
-    return await createDefaultScheduleController();
+    return await createDefaultScheduleController(
+      configPath !== undefined ? { configPath } : undefined,
+    );
   } catch (error) {
     log.warn(`定时任务管理面板不可用：${error instanceof Error ? error.message : String(error)}`);
     return undefined;

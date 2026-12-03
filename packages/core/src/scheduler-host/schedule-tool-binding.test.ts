@@ -460,3 +460,53 @@ test("capture rejects invalid rounds even for direct binding callers", () => {
     ws.close();
   }
 });
+
+test("notifyOnComplete flows through captureCreate, create, idempotency and list", async () => {
+  const ws = createWorkspace();
+  try {
+    const binding = createScheduleToolBinding({ serviceStatePath: ws.serviceStatePath });
+    const inherited = requireAdmission(
+      binding.captureCreate({ name: "巡检", prompt: "检查状态", every: "30m" }, ws.cwd),
+    );
+    assert.equal(inherited.notifyOnComplete, undefined);
+    const createdInherit = await binding.create(inherited);
+    assert.ok(createdInherit.ok);
+    assert.equal(createdInherit.schedule.notifyOnComplete, "inherit");
+
+    const explicitOn = requireAdmission(
+      binding.captureCreate(
+        { name: "巡检", prompt: "检查状态", every: "30m", notifyOnComplete: "on" },
+        ws.cwd,
+      ),
+    );
+    assert.equal(explicitOn.notifyOnComplete, "on");
+    const createdOn = await binding.create(explicitOn);
+    assert.ok(createdOn.ok);
+    assert.equal(createdOn.created, true);
+    assert.notEqual(createdOn.schedule.id, createdInherit.schedule.id);
+    assert.equal(createdOn.schedule.notifyOnComplete, "on");
+
+    const replayOn = await binding.create(explicitOn);
+    assert.ok(replayOn.ok);
+    assert.equal(replayOn.created, false);
+    assert.equal(replayOn.schedule.id, createdOn.schedule.id);
+
+    const listed = await binding.list({}, ws.cwd);
+    assert.ok(listed.ok);
+    assert.equal(
+      listed.schedules.find((item) => item.id === createdInherit.schedule.id)?.notifyOnComplete,
+      "inherit",
+    );
+    assert.equal(
+      listed.schedules.find((item) => item.id === createdOn.schedule.id)?.notifyOnComplete,
+      "on",
+    );
+
+    const stored = readScheduleLedger(ws.dataDir).schedules.find(
+      (item) => item.id === createdOn.schedule.id,
+    );
+    assert.equal(stored?.notifyOnComplete, "on");
+  } finally {
+    ws.close();
+  }
+});

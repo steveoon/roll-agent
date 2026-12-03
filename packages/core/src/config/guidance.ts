@@ -160,6 +160,14 @@ export const CONFIG_GUIDANCE_ENTRIES = [
       "默认值为 `auto`；找不到文件时不注入也不提示。文件超过 32000 字符会被截断并在 stderr 提示一次；每轮开始按修改时间检查变化。",
     example: `chat:\n  instructions: ${DEFAULT_CONFIG.chat.instructions}`,
   },
+  {
+    path: "chat.auto-approve",
+    title: "会话默认开启自动批准",
+    purpose:
+      "控制交互式 `roll chat` 启动时是否自动进入 `⚡ auto` 模式，免逐条确认本次会话中的工具审批请求。",
+    defaultBehavior: `默认值为 \`${String(DEFAULT_CONFIG.chat.autoApprove)}\`；会话内可按 \`Shift+Tab\` 或输入 \`/auto [on|off]\` 切换。原定时任务线程及源自定时任务的讨论会话（含 \`--from-run\`、\`--session\`、\`--last\`、\`/resume\` 与 \`/schedule\` 续聊）不会自动开启，且不影响后台定时任务（无人值守策略请配置 \`runtime.approval\`）。`,
+    example: "chat:\n  auto-approve: true",
+  },
 
   // Chat runtime
   {
@@ -259,6 +267,67 @@ export const CONFIG_GUIDANCE_ENTRIES = [
     example: "scheduler:\n  env:\n    HTTP_PROXY: http://127.0.0.1:7890",
   },
   {
+    path: "scheduler.notifications",
+    title: "定时任务通知",
+    purpose:
+      "控制后台定时任务的推送通道与触发范围，覆盖待确认提醒（默认开启）与可选的自动定时完成通知（默认关闭，支持按任务单独覆盖）。所有通知均严格脱敏，不外发模型正文、完整命令或敏感入参。",
+    defaultBehavior:
+      "默认开启本机系统桌面通知与 30 分钟同拦截动作冷却去重；自动定时完成通知默认关闭；外部 Webhook 默认不启用。",
+    example:
+      "scheduler:\n  notifications:\n    desktop: true\n    on-complete: false\n    cooldown-ms: 1800000",
+  },
+  {
+    path: "scheduler.notifications.desktop",
+    title: "本机系统桌面通知",
+    purpose:
+      "控制定时任务待放行以及启用完成通知后的自动定时完成时，是否发送系统原生桌面通知（macOS 通知中心 / Windows Toast / Linux notify-send）。",
+    defaultBehavior:
+      "默认值为 `true`；设为 `false` 可关闭桌面弹窗，仍可在 CLI 与 Roll UI 查看待确认与运行记录。",
+    example: "scheduler:\n  notifications:\n    desktop: true",
+  },
+  {
+    path: "scheduler.notifications.on-complete",
+    title: "自动定时完成通知",
+    purpose:
+      "控制每个自动调度轮次真正成功收尾（含直接完成与审批放行后真正续跑收尾）时是否发送脱敏完成提醒；不覆盖手动 `run-now`、仅执行不续跑或仍有未决审批的轮次。单个任务可通过创建参数或「定时任务管理」面板单独覆盖为开启或关闭。",
+    defaultBehavior:
+      "默认值为 `false`（关闭，避免高频巡检任务刷屏）；开启后复用同一套桌面与外部 Webhook 通道，且不外发模型输出正文。",
+    example: "scheduler:\n  notifications:\n    on-complete: true",
+  },
+  {
+    path: "scheduler.notifications.cooldown-ms",
+    title: "相同拦截动作通知冷却时间（毫秒）",
+    purpose:
+      "限制同一任务连续多轮命中完全相同拦截动作且旧审批仍待处理时的重复推送频率，避免高频定时任务刷屏（仅作用于待确认提醒）。",
+    defaultBehavior: "默认值为 `1800000`（30 分钟）；设为 `0` 表示每次产生新待确认项都推送。",
+    example: "scheduler:\n  notifications:\n    cooldown-ms: 1800000",
+  },
+  {
+    path: "scheduler.notifications.webhook-url",
+    title: "外部通知 Webhook 地址",
+    purpose: `配置可选的外部推送 Webhook URL（仅支持 http/https，如飞书自定义机器人或通用 HTTP 接收端），用于离开电脑时及时收到定时任务待放行或完成提醒。支持 \`\${ENV_VAR}\` 占位符与 secrets.env。`,
+    defaultBehavior:
+      "默认不配置；配置后以 5 秒超时尽力发送脱敏通知，不影响任务结账。可在「定时任务管理」点击「测试通知」或运行 `roll schedule test-notification` 验证连通性。",
+    example: `scheduler:\n  notifications:\n    webhook-url: \${FEISHU_BOT_WEBHOOK}`,
+  },
+  {
+    path: "scheduler.notifications.webhook-secret",
+    title: "外部通知 Webhook 签名密钥",
+    purpose: `飞书自定义机器人开启「签名校验」安全设置时填写的签名密钥；发送时自动按飞书规范生成秒级 \`timestamp\` 与 HMAC-SHA256 \`sign\`。支持 \`\${ENV_VAR}\` 占位符与 secrets.env。`,
+    defaultBehavior:
+      "默认不配置；仅在 `webhook-format: feishu` 且配置了 `webhook-url` 时生效。启用完成通知时强烈建议使用签名校验，或把机器人自定义关键词设为 `Roll`（完成卡片不含「待放行」字样）。",
+    example: `scheduler:\n  notifications:\n    webhook-secret: \${FEISHU_BOT_SECRET}`,
+  },
+  {
+    path: "scheduler.notifications.webhook-format",
+    title: "外部通知 Webhook 格式",
+    purpose:
+      "指定 Webhook 请求体格式：`json` 发送标准结构化事件负载，`feishu` 发送飞书自定义机器人消息卡片（Card 2.0，自动校验飞书响应体成功回执，配合 `webhook-secret` 支持签名校验）。",
+    defaultBehavior:
+      "默认值为 `json`；仅在配置了 `scheduler.notifications.webhook-url` 时生效。使用飞书自定义关键词校验时建议配置 `Roll`（如只配了 `待放行`，完成通知卡片会因不含该词被飞书拒绝）。",
+    example: "scheduler:\n  notifications:\n    webhook-format: feishu",
+  },
+  {
     path: "runtime.context-window",
     title: "上下文窗口",
     purpose: "手动声明当前 Chat 模型的上下文 token 容量，用于计算自动压缩触发点。",
@@ -314,8 +383,8 @@ export const CONFIG_GUIDANCE_ENTRIES = [
     path: "runtime.approval.default",
     title: "工具默认审批策略",
     purpose:
-      "决定 `roll chat` 未被单独覆盖的工具如何审批：`guarded` 按风险判断，`auto` 放行非破坏性操作，`deny` 拒绝。",
-    defaultBehavior: `默认值为 \`${DEFAULT_CONFIG.runtime.approval.default}\`。此配置不影响 \`roll ask\`。`,
+      "决定 `roll chat` 与后台定时任务中未被单独覆盖的工具如何审批：`guarded` 按风险判断（仅免确认安全只读操作），`auto` 自动放行工作区内的常规 Shell 命令与非破坏性工具（删除等破坏性操作与越界目录仍需确认），`deny` 拒绝。",
+    defaultBehavior: `默认值为 \`${DEFAULT_CONFIG.runtime.approval.default}\`。此配置不影响 \`roll ask\`；若希望交互式 \`roll chat\` 启动即开启全会话免确认（\`⚡ auto\`），可同时开启 \`chat.auto-approve\`。`,
     example: `runtime:\n  approval:\n    default: ${DEFAULT_CONFIG.runtime.approval.default}`,
   },
   {

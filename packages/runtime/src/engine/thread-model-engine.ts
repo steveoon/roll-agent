@@ -160,6 +160,25 @@ function findCatalogItem<TCatalog extends ThreadModelHostCatalog>(
   );
 }
 
+function areThreadEffortCapabilitiesEqual(
+  left: ThreadEffortCapability,
+  right: ThreadEffortCapability,
+): boolean {
+  if (left.kind !== right.kind) {
+    return false;
+  }
+  if (left.kind === "levels" && right.kind === "levels") {
+    return (
+      left.levels.length === right.levels.length &&
+      left.levels.every((level, index) => level === right.levels[index])
+    );
+  }
+  if (left.kind === "toggle" && right.kind === "toggle") {
+    return left.offLevel === right.offLevel && left.onLevel === right.onLevel;
+  }
+  return true;
+}
+
 function defaultValidateTarget(
   catalog: RuntimeModelCatalog,
   input: ThreadModelValidationInput,
@@ -317,7 +336,7 @@ export class ThreadModelEngine {
     this.assertOpen();
     const context = this.contexts.get(threadId);
     if (!context || context.closing) throw new ThreadModelError("unavailable");
-    return context.status;
+    return this.projectStatus(context);
   }
 
   assertThreadModelReady(threadId: string): void {
@@ -397,8 +416,9 @@ export class ThreadModelEngine {
         !isSameAppliedModelInSnapshot,
       );
 
-      const previousActive = isActiveThreadModelV17(context.status.active)
-        ? context.status.active
+      const projectedCurrent = this.projectStatus(context);
+      const previousActive = isActiveThreadModelV17(projectedCurrent.active)
+        ? projectedCurrent.active
         : context.appliedModel && context.session
           ? this.activeV17(context.appliedModel.prepared, context.session, catalog)
           : null;
@@ -731,6 +751,67 @@ export class ThreadModelEngine {
       effort,
       effortCapability,
     };
+  }
+
+  private projectActiveV17(
+    active: ActiveThreadModel,
+    catalog: RuntimeModelCatalog,
+  ): ActiveThreadModel {
+    const catalogCap = findCatalogItem(catalog, active)?.effortCapability;
+    if (
+      catalogCap === undefined ||
+      areThreadEffortCapabilitiesEqual(catalogCap, active.effortCapability)
+    ) {
+      return active;
+    }
+    return {
+      ...active,
+      effortCapability: catalogCap,
+    };
+  }
+
+  private projectStatus(context: ThreadContext): ThreadModelEngineStatus {
+    const current = context.status;
+    if (!isThreadModelStatusV17(current)) {
+      return current;
+    }
+    const catalog = this.host.catalog();
+    if (!isEffortAwareModelCatalog(catalog) || catalog.configRevision !== current.configRevision) {
+      return current;
+    }
+    let nextTarget = current.target;
+    const catalogTargetCap = findCatalogItem(catalog, nextTarget)?.effortCapability;
+    if (
+      catalogTargetCap !== undefined &&
+      !areThreadEffortCapabilitiesEqual(catalogTargetCap, nextTarget.effortCapability)
+    ) {
+      nextTarget = { ...nextTarget, effortCapability: catalogTargetCap };
+    }
+    if (current.status === "applied") {
+      const nextActive = this.projectActiveV17(current.active, catalog);
+      if (nextTarget === current.target && nextActive === current.active) {
+        return current;
+      }
+      const projected: ThreadModelStatus = {
+        ...current,
+        target: nextTarget,
+        active: nextActive,
+      };
+      context.status = projected;
+      return projected;
+    }
+    const nextActive =
+      current.active === null ? null : this.projectActiveV17(current.active, catalog);
+    if (nextTarget === current.target && nextActive === current.active) {
+      return current;
+    }
+    const projected: ThreadModelStatus = {
+      ...current,
+      target: nextTarget,
+      active: nextActive,
+    };
+    context.status = projected;
+    return projected;
   }
 
   private busy(context: ThreadContext): boolean {

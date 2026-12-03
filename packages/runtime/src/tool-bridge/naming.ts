@@ -52,6 +52,15 @@ export class ToolRegistry {
     return this.routes.get(id);
   }
 
+  findId(agentName: string, toolName: string): string | undefined {
+    for (const [id, route] of this.routes) {
+      if (route.agentName === agentName && route.toolName === toolName) {
+        return id;
+      }
+    }
+    return undefined;
+  }
+
   size(): number {
     return this.routes.size;
   }

@@ -33,6 +33,7 @@ import {
   type ConfigValidationIssue,
   type RollConfigCatalog,
   type SaveDraft,
+  type ScheduleApprovalRow,
   type ScheduleRow,
   type ScheduleRunRow,
   type ScheduleStatusSummary,
@@ -300,6 +301,25 @@ export class RollUiApi {
     const candidate = unwrapData(await this.request(`/api/schedule/runs${suffix}`));
     if (!Array.isArray(candidate) || !candidate.every(isScheduleRunRow)) {
       throw apiShapeError("定时任务运行记录响应格式无效");
+    }
+    return candidate;
+  }
+
+  async listScheduleApprovals(
+    query: {
+      readonly scheduleId?: string;
+      readonly includeResolved?: boolean;
+      readonly limit?: number;
+    } = {},
+  ): Promise<readonly ScheduleApprovalRow[]> {
+    const params = new URLSearchParams();
+    if (query.scheduleId !== undefined) params.set("scheduleId", query.scheduleId);
+    if (query.includeResolved === true) params.set("includeResolved", "1");
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    const suffix = params.size > 0 ? `?${params.toString()}` : "";
+    const candidate = unwrapData(await this.request(`/api/schedule/approvals${suffix}`));
+    if (!Array.isArray(candidate) || !candidate.every(isScheduleApprovalRow)) {
+      throw apiShapeError("定时任务待确认列表响应格式无效");
     }
     return candidate;
   }
@@ -695,6 +715,7 @@ function isScheduleStatusSummary(value: unknown): value is ScheduleStatusSummary
     (value.unresolvedPlaceholders === undefined ||
       (Array.isArray(value.unresolvedPlaceholders) &&
         value.unresolvedPlaceholders.every((item) => typeof item === "string"))) &&
+    (value.pendingApprovals === undefined || typeof value.pendingApprovals === "number") &&
     optionalString(value.nextWakeAt)
   );
 }
@@ -733,8 +754,50 @@ function isScheduleRunRow(value: unknown): value is ScheduleRunRow {
     typeof value.maxAttempts === "number" &&
     optionalString(value.error) &&
     optionalString(value.outputExcerpt) &&
+    (value.pendingActions === undefined ||
+      (Array.isArray(value.pendingActions) &&
+        value.pendingActions.every((item) => typeof item === "string"))) &&
     optionalString(value.startedAt) &&
     optionalString(value.finishedAt)
+  );
+}
+
+function isScheduleApprovalRow(value: unknown): value is ScheduleApprovalRow {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.scheduleId === "string" &&
+    typeof value.scheduleName === "string" &&
+    typeof value.invocationId === "string" &&
+    typeof value.attempt === "number" &&
+    typeof value.actionIndex === "number" &&
+    typeof value.cwd === "string" &&
+    typeof value.agentName === "string" &&
+    typeof value.toolName === "string" &&
+    typeof value.tool === "string" &&
+    typeof value.summary === "string" &&
+    typeof value.inputHash === "string" &&
+    typeof value.replayable === "boolean" &&
+    typeof value.decision === "string" &&
+    typeof value.executionStatus === "string" &&
+    typeof value.continuationStatus === "string" &&
+    typeof value.createdAt === "string" &&
+    typeof value.expiresAt === "string" &&
+    typeof value.updatedAt === "string" &&
+    optionalString(value.threadId) &&
+    optionalString(value.inputJson) &&
+    optionalString(value.reason) &&
+    optionalString(value.nonReplayableReason) &&
+    optionalString(value.decidedAt) &&
+    optionalString(value.decisionNote) &&
+    optionalString(value.executionStartedAt) &&
+    optionalString(value.executionFinishedAt) &&
+    (value.executionExitCode === undefined || typeof value.executionExitCode === "number") &&
+    optionalString(value.executionOutputExcerpt) &&
+    optionalString(value.executionError) &&
+    optionalString(value.continuationThreadId) &&
+    optionalString(value.continuationOutputExcerpt) &&
+    optionalString(value.continuationError)
   );
 }
 

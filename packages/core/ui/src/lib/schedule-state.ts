@@ -7,7 +7,11 @@ export const SCHEDULE_ACTION_PATHS = {
   pause: "/api/schedule/pause",
   resume: "/api/schedule/resume",
   extend: "/api/schedule/extend",
+  "notify-on-complete": "/api/schedule/notify-on-complete",
   cancel: "/api/schedule/cancel",
+  approve: "/api/schedule/approvals/approve",
+  reject: "/api/schedule/approvals/reject",
+  "test-notification": "/api/schedule/notifications/test",
 } as const;
 
 export type ScheduleAction = keyof typeof SCHEDULE_ACTION_PATHS;
@@ -36,7 +40,14 @@ const SCHEDULE_ACTION_PRESENTATIONS: Readonly<Record<ScheduleAction, ScheduleAct
     pause: { label: "暂停", progress: "正在暂停任务…" },
     resume: { label: "恢复", progress: "正在恢复任务并按当前配置重新授权…" },
     extend: { label: "追加轮数", progress: "正在追加轮数并按当前配置重新授权…" },
+    "notify-on-complete": { label: "完成通知设置", progress: "正在更新该任务的完成通知策略…" },
     cancel: { label: "取消", progress: "正在取消这次运行…" },
+    approve: { label: "放行并续跑", progress: "正在原任务目录精确执行已批准操作并续跑收尾…" },
+    reject: { label: "拒绝", progress: "正在拒绝该待确认操作…" },
+    "test-notification": {
+      label: "发送测试通知",
+      progress: "正在向已保存配置中的桌面与 Webhook 通道发送测试通知…",
+    },
   };
 
 export function describeScheduleAction(action: ScheduleAction): ScheduleActionPresentation {
@@ -56,6 +67,76 @@ export function describeScheduleActionResult(
   result: Readonly<Record<string, unknown>> | undefined,
 ): ScheduleActionResultPresentation {
   const label = describeScheduleAction(action).label;
+  if (action === "approve") {
+    const outcome = typeof result?.outcome === "string" ? result.outcome : undefined;
+    const error = typeof result?.error === "string" ? result.error : undefined;
+    if (outcome === "completed") {
+      return { tone: "success", message: "已批准操作已成功执行并完成续跑收尾。" };
+    }
+    if (outcome === "needs_confirmation") {
+      return {
+        tone: "warning",
+        message: "已批准操作已成功执行，续跑过程中又遇到新的待确认操作，请继续处理。",
+      };
+    }
+    if (outcome === "continuation-failed") {
+      return {
+        tone: "warning",
+        message: `已批准操作已成功执行，但模型续跑失败：${error ?? "请查看详情"}。`,
+      };
+    }
+    if (outcome === "policy-denied") {
+      return {
+        tone: "warning",
+        message: error ?? "当前配置策略显式拒绝执行该操作（deny）。",
+      };
+    }
+    if (outcome === "uncertain") {
+      return {
+        tone: "warning",
+        message: "执行中断，结果待核实：请人工核查该操作是否已生效。",
+      };
+    }
+    if (outcome === "already-decided") {
+      return { tone: "warning", message: "该待确认项已被处理，未重复执行。" };
+    }
+    if (outcome === "expired") {
+      return { tone: "warning", message: "该待确认项已过期，未执行。" };
+    }
+    if (outcome === "not-replayable") {
+      return { tone: "warning", message: error ?? "该操作不支持离线一键重放。" };
+    }
+    if (outcome === "execution-failed") {
+      return {
+        tone: "warning",
+        message: `操作执行失败：${error ?? "请查看输出详情"}。`,
+      };
+    }
+  }
+  if (action === "reject") {
+    const outcome = typeof result?.outcome === "string" ? result.outcome : undefined;
+    if (outcome === "rejected") {
+      return { tone: "success", message: "已拒绝该待确认操作。" };
+    }
+    return { tone: "warning", message: "该待确认项已非待处理状态，未重复修改。" };
+  }
+  if (action === "notify-on-complete") {
+    const schedule =
+      typeof result?.schedule === "object" && result.schedule !== null
+        ? (result.schedule as Readonly<Record<string, unknown>>)
+        : undefined;
+    const display =
+      typeof schedule?.notifyOnCompleteDisplay === "string"
+        ? schedule.notifyOnCompleteDisplay
+        : undefined;
+    return {
+      tone: "success",
+      message: display ? `已更新完成通知策略为「${display}」。` : "已完成任务完成通知策略更新。",
+    };
+  }
+  if (action === "test-notification") {
+    return formatTestNotificationToast(result);
+  }
   if (action === "extend" && result?.extended === false) {
     return { tone: "success", message: "这次追加轮数已处理，未重复增加额度。" };
   }
@@ -93,6 +174,32 @@ const RUN_STATUS_PRESENTATIONS: Readonly<Record<string, ScheduleRunPresentation>
 
 export function describeRunStatus(status: string): ScheduleRunPresentation {
   return RUN_STATUS_PRESENTATIONS[status] ?? { label: status, tone: "neutral" };
+}
+
+export function describeApprovalStatus(row: {
+  readonly decision: string;
+  readonly executionStatus: string;
+  readonly continuationStatus: string;
+}): ScheduleRunPresentation {
+  if (row.decision === "pending") return { label: "待确认", tone: "warn" };
+  if (row.decision === "rejected") return { label: "已拒绝", tone: "neutral" };
+  if (row.decision === "expired") return { label: "已过期", tone: "neutral" };
+  if (row.executionStatus === "running") return { label: "执行中", tone: "active" };
+  if (row.executionStatus === "uncertain") return { label: "结果待核实", tone: "error" };
+  if (row.executionStatus === "failed") return { label: "执行失败", tone: "error" };
+  if (row.executionStatus === "succeeded") {
+    if (row.continuationStatus === "needs_confirmation") {
+      return { label: "已执行 · 续跑待确认", tone: "warn" };
+    }
+    if (row.continuationStatus === "failed") {
+      return { label: "已执行 · 续跑失败", tone: "warn" };
+    }
+    if (row.continuationStatus === "running") {
+      return { label: "已执行 · 续跑中", tone: "active" };
+    }
+    return { label: "已放行并完成", tone: "ok" };
+  }
+  return { label: "已批准", tone: "ok" };
 }
 
 export type InvocationCancelMode = "cancel" | "kill";
@@ -162,4 +269,86 @@ export function isScheduleUnavailableError(error: unknown): boolean {
     "code" in error &&
     (error as { code: unknown }).code === "schedule_unavailable"
   );
+}
+
+/**
+ * Strips a redundant leading `<tool>:` or `<tool> ` prefix from an approval summary
+ * when the tool badge is already rendered alongside it.
+ */
+export function formatApprovalSummaryTarget(summary: string, tool: string): string | undefined {
+  const trimmed = summary.trim();
+  if (trimmed.length === 0 || trimmed === tool) {
+    return undefined;
+  }
+  const colonPrefix = `${tool}:`;
+  if (trimmed.startsWith(colonPrefix)) {
+    const rest = trimmed.slice(colonPrefix.length).trim();
+    return rest.length > 0 ? rest : undefined;
+  }
+  const spacePrefix = `${tool} `;
+  if (trimmed.startsWith(spacePrefix)) {
+    const rest = trimmed.slice(spacePrefix.length).trim();
+    return rest.length > 0 ? rest : undefined;
+  }
+  return trimmed;
+}
+
+export function formatApprovalInputPreview(inputJson: string): string {
+  try {
+    return JSON.stringify(JSON.parse(inputJson), null, 2);
+  } catch {
+    return inputJson;
+  }
+}
+
+interface TestChannelPayload {
+  readonly attempted: boolean;
+  readonly ok: boolean;
+  readonly skippedReason?: string;
+  readonly error?: string;
+}
+
+function readTestChannel(value: unknown): TestChannelPayload | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  if (typeof record.attempted !== "boolean" || typeof record.ok !== "boolean") {
+    return undefined;
+  }
+  return {
+    attempted: record.attempted,
+    ok: record.ok,
+    ...(typeof record.skippedReason === "string" ? { skippedReason: record.skippedReason } : {}),
+    ...(typeof record.error === "string" ? { error: record.error } : {}),
+  };
+}
+
+function formatTestChannelPart(label: string, channel: TestChannelPayload | undefined): string {
+  if (channel === undefined) return `${label}：未知`;
+  if (!channel.attempted) return `${label}：未启用`;
+  if (channel.ok) return `${label}：已发送`;
+  return `${label}：失败（${channel.error ?? "未知错误"}）`;
+}
+
+function formatTestNotificationToast(
+  result: Readonly<Record<string, unknown>> | undefined,
+): ScheduleActionResultPresentation {
+  const desktop = readTestChannel(result?.desktop);
+  const webhook = readTestChannel(result?.webhook);
+  const format = typeof result?.webhookFormat === "string" ? result.webhookFormat : "webhook";
+  const parts = [
+    formatTestChannelPart("桌面通知", desktop),
+    formatTestChannelPart(`Webhook (${format})`, webhook),
+  ];
+  if (desktop !== undefined && webhook !== undefined && !desktop.attempted && !webhook.attempted) {
+    return {
+      tone: "warning",
+      message: "未启用任何通知通道：请在「定时任务」配置中开启桌面通知或设置 Webhook 地址后保存。",
+    };
+  }
+  if (result?.ok === true) {
+    return { tone: "success", message: `测试通知已发送（${parts.join("；")}）。` };
+  }
+  return { tone: "warning", message: `测试通知未全部成功（${parts.join("；")}）。` };
 }

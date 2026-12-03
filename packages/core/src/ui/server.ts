@@ -52,6 +52,7 @@ const COMPANION_LOG_STREAM_FAILURE_CODE = "companion_log_stream_failed";
 const COMPANION_ERROR_MESSAGE_LIMIT = 500;
 const SCHEDULE_API_PREFIX = "/api/schedule/";
 const SCHEDULE_RUNS_PATH = "/api/schedule/runs";
+const SCHEDULE_APPROVALS_PATH = "/api/schedule/approvals";
 const SCHEDULE_ERROR_MESSAGE_LIMIT = 500;
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -153,9 +154,25 @@ const SCHEDULE_MUTATIONS: Readonly<Record<string, ScheduleMutation>> = {
     requiresBody: true,
     run: (controller, body) => controller.extendSchedule(body),
   },
+  "/api/schedule/notify-on-complete": {
+    requiresBody: true,
+    run: (controller, body) => controller.setNotifyOnComplete(body),
+  },
   "/api/schedule/cancel": {
     requiresBody: true,
     run: (controller, body) => controller.cancelInvocation(body),
+  },
+  "/api/schedule/approvals/approve": {
+    requiresBody: true,
+    run: (controller, body) => controller.approveApproval(body),
+  },
+  "/api/schedule/approvals/reject": {
+    requiresBody: true,
+    run: (controller, body) => controller.rejectApproval(body),
+  },
+  "/api/schedule/notifications/test": {
+    requiresBody: false,
+    run: (controller) => controller.testNotification(),
   },
 };
 
@@ -482,6 +499,23 @@ async function handleScheduleRequest(
       ...(limit === null ? {} : { limit: Number(limit) }),
     };
     sendData(response, await runScheduleOperation(() => controller.listRuns(runsRequest)));
+    return;
+  }
+  if (pathname === SCHEDULE_APPROVALS_PATH) {
+    if (method !== "GET") throw methodNotAllowed("GET");
+    const query = new URL(request.url ?? "/", runtime.origin).searchParams;
+    const scheduleId = query.get("scheduleId");
+    const limit = query.get("limit");
+    const includeResolved = query.get("includeResolved");
+    const approvalsRequest = {
+      ...(scheduleId === null ? {} : { scheduleId }),
+      ...(limit === null ? {} : { limit: Number(limit) }),
+      ...(includeResolved === "1" || includeResolved === "true" ? { includeResolved: true } : {}),
+    };
+    sendData(
+      response,
+      await runScheduleOperation(() => controller.listApprovals(approvalsRequest)),
+    );
     return;
   }
   const read = SCHEDULE_READS[pathname];

@@ -69,7 +69,10 @@ function Harness(props: HarnessProps): ReactElement {
       props.sink.slashMoves.push(direction);
     },
     onSlashComplete: () => {},
-    onSlashRun: () => {},
+    onSlashRun: (value, replaceDraft) => {
+      props.sink.submitted.push(value);
+      replaceDraft("");
+    },
   });
 }
 
@@ -354,6 +357,18 @@ test("enter submits the full value even with cursor mid-string", async () => {
   await type(stdin, "ab", "\x1b[D", "\r");
   assert.deepEqual(sink.submitted, ["ab"]);
   unmount();
+});
+
+test("consecutive slash commands start with a fresh buffer before the parent renders", async () => {
+  const sink = makeSink();
+  const { stdin, unmount } = render(h(Harness, { sink, ignoreChanges: true }));
+  try {
+    await delay(10);
+    await type(stdin, "/approvals bogus", "\r", "/approvals all", "\r");
+    assert.deepEqual(sink.submitted, ["/approvals bogus", "/approvals all"]);
+  } finally {
+    unmount();
+  }
 });
 
 test("slash popup arrows take priority over cursor movement", async () => {

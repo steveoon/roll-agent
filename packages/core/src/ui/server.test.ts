@@ -885,6 +885,22 @@ describe("startRollUiServer schedule routes", () => {
       kill: true,
     });
     assert.equal(cancel.status, 200);
+    const notify = await mutate(
+      server,
+      "/api/schedule/notify-on-complete",
+      session.cookie,
+      session.csrfToken,
+      { id: "sched-1", notifyOnComplete: "on" },
+    );
+    assert.equal(notify.status, 200);
+    const tested = await mutate(
+      server,
+      "/api/schedule/notifications/test",
+      session.cookie,
+      session.csrfToken,
+      undefined,
+    );
+    assert.equal(tested.status, 200);
 
     assert.deepEqual(schedule.calls, [
       "getStatus",
@@ -896,12 +912,15 @@ describe("startRollUiServer schedule routes", () => {
       "uninstallService",
       "pauseSchedule",
       "cancelInvocation",
+      "setNotifyOnComplete",
+      "testNotification",
     ]);
     assert.deepEqual(schedule.requests, [
       { scheduleId: "sched-1", limit: 5 },
       {},
       { id: "sched-1" },
       { id: "inv-1", kill: true },
+      { id: "sched-1", notifyOnComplete: "on" },
     ]);
   });
 
@@ -1008,6 +1027,10 @@ function createFakeScheduleController(
       requests.push(request);
       return record("listRuns", []);
     },
+    listApprovals: (request) => {
+      requests.push(request);
+      return record("listApprovals", []);
+    },
     installService: () => record("installService", { ok: true }),
     restartService: () => record("restartService", { ok: true }),
     uninstallService: () => record("uninstallService", { ok: true }),
@@ -1023,10 +1046,29 @@ function createFakeScheduleController(
       requests.push(request);
       return record("extendSchedule", { ok: true });
     },
+    setNotifyOnComplete: (request) => {
+      requests.push(request);
+      return record("setNotifyOnComplete", { ok: true });
+    },
     cancelInvocation: (request) => {
       requests.push(request);
       return record("cancelInvocation", { ok: true });
     },
+    approveApproval: (request) => {
+      requests.push(request);
+      return record("approveApproval", { ok: true, outcome: "completed" });
+    },
+    rejectApproval: (request) => {
+      requests.push(request);
+      return record("rejectApproval", { ok: true, outcome: "rejected" });
+    },
+    testNotification: () =>
+      record("testNotification", {
+        ok: true,
+        webhookFormat: "feishu",
+        desktop: { attempted: true, ok: true },
+        webhook: { attempted: true, ok: true },
+      }),
   };
   return { controller: { ...base, ...overrides }, calls, requests };
 }

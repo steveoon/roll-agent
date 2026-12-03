@@ -1,133 +1,56 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
-import { z } from "zod";
+import {
+  catalogSchemaVersion,
+  hasCatalogModels,
+  isUsableCachedModelCatalog,
+  lookupCatalogContextWindow,
+  lookupCatalogModelEntry,
+  MODEL_CATALOG_PROVIDER_IDS,
+  MODEL_CATALOG_SCHEMA_VERSION,
+  MODEL_CATALOG_SNAPSHOT,
+  MODEL_CATALOG_SOURCE_URL,
+  modelCatalogDataSchema,
+  modelCatalogEntrySchema,
+  modelCatalogReasoningOptionSchema,
+  normalizeGoogleModelId,
+  isValidIsoCalendarDateSuffix,
+  parseCachedModelCatalog,
+  trimModelCatalog,
+  type ModelCatalogData,
+  type ModelCatalogEntry,
+  type ModelCatalogLimit,
+  type ModelCatalogProviderId,
+  type ModelCatalogReasoningOption,
+} from "./model-catalog-data.ts";
 
-export const MODEL_CATALOG_SOURCE_URL = "https://models.dev/api.json";
-
-export const MODEL_CATALOG_PROVIDER_IDS = [
-  "openai",
-  "anthropic",
-  "google",
-  "deepseek",
-  "xai",
-  "alibaba-cn",
-  "alibaba",
-] as const;
-
-export type ModelCatalogProviderId = (typeof MODEL_CATALOG_PROVIDER_IDS)[number];
-
-const CATALOG_PROVIDER_KEYS: Readonly<Record<string, readonly ModelCatalogProviderId[]>> = {
-  openai: ["openai"],
-  anthropic: ["anthropic"],
-  google: ["google"],
-  deepseek: ["deepseek"],
-  xai: ["xai"],
-  qwen: ["alibaba-cn", "alibaba"],
+export {
+  catalogSchemaVersion,
+  hasCatalogModels,
+  isUsableCachedModelCatalog,
+  isValidIsoCalendarDateSuffix,
+  lookupCatalogContextWindow,
+  lookupCatalogModelEntry,
+  MODEL_CATALOG_PROVIDER_IDS,
+  MODEL_CATALOG_SCHEMA_VERSION,
+  MODEL_CATALOG_SNAPSHOT,
+  MODEL_CATALOG_SOURCE_URL,
+  modelCatalogDataSchema,
+  modelCatalogEntrySchema,
+  modelCatalogReasoningOptionSchema,
+  normalizeGoogleModelId,
+  parseCachedModelCatalog,
+  trimModelCatalog,
 };
-
-const modelCatalogLimitSchema = z.object({
-  context: z.number().int().positive(),
-  input: z.number().int().positive().optional(),
-});
-
-export const modelCatalogDataSchema = z.object({
-  fetchedAt: z.string().datetime(),
-  providers: z.record(z.string(), z.record(z.string(), modelCatalogLimitSchema)),
-});
-
-export type ModelCatalogLimit = z.infer<typeof modelCatalogLimitSchema>;
-export type ModelCatalogData = z.infer<typeof modelCatalogDataSchema>;
-
-const rawCatalogSchema = z.record(
-  z.string(),
-  z.object({ models: z.record(z.string(), z.object({ limit: z.unknown().optional() })) }),
-);
-
-function isCatalogProviderId(value: string): value is ModelCatalogProviderId {
-  return MODEL_CATALOG_PROVIDER_IDS.some((candidate) => candidate === value);
-}
-
-export function trimModelCatalog(raw: unknown, fetchedAt: string): ModelCatalogData {
-  const parsed = rawCatalogSchema.parse(raw);
-  const providers: Record<string, Record<string, ModelCatalogLimit>> = {};
-  for (const [providerId, provider] of Object.entries(parsed)) {
-    if (!isCatalogProviderId(providerId)) {
-      continue;
-    }
-    const models: Record<string, ModelCatalogLimit> = {};
-    for (const [modelId, model] of Object.entries(provider.models)) {
-      const limit = modelCatalogLimitSchema.safeParse(model.limit);
-      if (limit.success) {
-        models[modelId] = {
-          context: limit.data.context,
-          ...(limit.data.input !== undefined ? { input: limit.data.input } : {}),
-        };
-      }
-    }
-    if (Object.keys(models).length > 0) {
-      providers[providerId] = models;
-    }
-  }
-  const data = modelCatalogDataSchema.parse({ fetchedAt, providers });
-  if (!hasCatalogModels(data)) {
-    throw new Error("model catalog contains no supported models");
-  }
-  return data;
-}
-
-function catalogModelCount(data: ModelCatalogData): number {
-  return Object.values(data.providers).reduce(
-    (count, models) => count + Object.keys(models).length,
-    0,
-  );
-}
-
-function hasCatalogModels(data: ModelCatalogData): boolean {
-  return catalogModelCount(data) > 0;
-}
-
-const DATE_SUFFIX_PATTERN = /-\d{8}$/u;
-const LATEST_SUFFIX = "-latest";
-
-function modelNameCandidates(modelName: string): readonly string[] {
-  const candidates = [modelName];
-  let current = modelName;
-  while (true) {
-    const next = current.endsWith(LATEST_SUFFIX)
-      ? current.slice(0, -LATEST_SUFFIX.length)
-      : DATE_SUFFIX_PATTERN.test(current)
-        ? current.replace(DATE_SUFFIX_PATTERN, "")
-        : undefined;
-    if (next === undefined || next.length === 0) {
-      return candidates;
-    }
-    candidates.push(next);
-    current = next;
-  }
-}
-
-export function lookupCatalogContextWindow(
-  data: ModelCatalogData,
-  provider: string,
-  modelName: string,
-): number | undefined {
-  const keys = CATALOG_PROVIDER_KEYS[provider] ?? [provider];
-  const candidates = modelNameCandidates(modelName);
-  for (const key of keys) {
-    const models = data.providers[key];
-    if (!models) {
-      continue;
-    }
-    for (const candidate of candidates) {
-      const limit = models[candidate];
-      if (limit) {
-        return limit.input ?? limit.context;
-      }
-    }
-  }
-  return undefined;
-}
+export type {
+  ModelCatalogData,
+  ModelCatalogEntry,
+  ModelCatalogLimit,
+  ModelCatalogProviderId,
+  ModelCatalogReasoningOption,
+};
 
 export const MODEL_CATALOG_REFRESH_RESULTS = {
   skipped: "skipped",
@@ -156,21 +79,10 @@ export function defaultModelCatalogCachePath(): string {
 
 function readCachedCatalog(cachePath: string): ModelCatalogData | undefined {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(cachePath, "utf8"));
-    const result = modelCatalogDataSchema.safeParse(parsed);
-    return result.success && hasCatalogModels(result.data) ? result.data : undefined;
+    return parseCachedModelCatalog(readFileSync(cachePath, "utf8"));
   } catch {
     return undefined;
   }
-}
-
-function isUsableCachedCatalog(
-  cached: ModelCatalogData,
-  snapshot: ModelCatalogData,
-  nowMs: number,
-): boolean {
-  const fetchedAtMs = Date.parse(cached.fetchedAt);
-  return fetchedAtMs <= nowMs && fetchedAtMs > Date.parse(snapshot.fetchedAt);
 }
 
 export class ModelCatalog {
@@ -197,8 +109,14 @@ export class ModelCatalog {
     }
     const cached = this.cachePath === undefined ? undefined : readCachedCatalog(this.cachePath);
     this.current =
-      cached && isUsableCachedCatalog(cached, this.snapshot, this.now()) ? cached : this.snapshot;
+      cached && isUsableCachedModelCatalog(cached, this.snapshot, this.now())
+        ? cached
+        : this.snapshot;
     return this.current;
+  }
+
+  lookupEntry(provider: string, modelName: string): ModelCatalogEntry | undefined {
+    return lookupCatalogModelEntry(this.data(), provider, modelName);
   }
 
   lookup(provider: string, modelName: string): number | undefined {
@@ -212,10 +130,17 @@ export class ModelCatalog {
       return MODEL_CATALOG_REFRESH_RESULTS.skipped;
     }
     const nowMs = this.now();
+    const cached = readCachedCatalog(cachePath);
+    if (cached !== undefined && isUsableCachedModelCatalog(cached, this.snapshot, nowMs)) {
+      this.current = cached;
+    }
+    const cacheSchemaOutdated =
+      cached !== undefined && catalogSchemaVersion(cached) < catalogSchemaVersion(this.snapshot);
     const ageMs = nowMs - Date.parse(this.data().fetchedAt);
-    if (ageMs >= 0 && ageMs < this.ttlMs) {
+    if (!cacheSchemaOutdated && ageMs >= 0 && ageMs < this.ttlMs) {
       return MODEL_CATALOG_REFRESH_RESULTS.skipped;
     }
+    let tempPath: string | undefined;
     try {
       const response = await this.fetchImpl(MODEL_CATALOG_SOURCE_URL, {
         signal: signal
@@ -228,13 +153,22 @@ export class ModelCatalog {
       const next = trimModelCatalog(await response.json(), new Date(nowMs).toISOString());
       signal?.throwIfAborted();
       mkdirSync(dirname(cachePath), { recursive: true });
-      const tempPath = `${cachePath}.tmp`;
+      tempPath = `${cachePath}.${randomUUID()}.tmp`;
       writeFileSync(tempPath, JSON.stringify(next));
       renameSync(tempPath, cachePath);
+      tempPath = undefined;
       this.current = next;
       return MODEL_CATALOG_REFRESH_RESULTS.refreshed;
     } catch {
       return MODEL_CATALOG_REFRESH_RESULTS.failed;
+    } finally {
+      if (tempPath !== undefined) {
+        try {
+          rmSync(tempPath, { force: true });
+        } catch {
+          // Best-effort cleanup of unrenamed temp file.
+        }
+      }
     }
   }
 }

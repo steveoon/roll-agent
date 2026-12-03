@@ -21,7 +21,14 @@ import {
   trackedGroupsFromPersisted,
   type InvocationTreeTeardown,
 } from "../../scheduler-host/invocation-tree.ts";
+import { INVOCATION_MODES } from "@roll-agent/runtime";
 import { createScheduledTurnRunner } from "../../scheduler-host/run-scheduled-turn.ts";
+import {
+  COMPLETION_NOTIFICATION_SOURCES,
+  dispatchApprovalNotifications,
+  dispatchCompletionNotifications,
+  summarizeScheduleRoundsForNotification,
+} from "../../scheduler-host/notifications.ts";
 import { installStopSignals } from "../../scheduler-host/stop-signals.ts";
 import { log } from "../utils/output.ts";
 import {
@@ -92,6 +99,7 @@ export default defineCommand({
         const previousExecutorPid = previous?.executor?.pid;
         const persistedGroups = previous?.treeTrackedGroups ?? [];
         const ledger = new ProcessGroupLedger();
+        let resolvedTurnConfig: RollConfig | undefined;
         const result = await executeInvocation({
           store,
           invocationId: args.invocation,
@@ -101,6 +109,7 @@ export default defineCommand({
             let config: RollConfig;
             try {
               config = loadScheduleConfig(schedule).config;
+              resolvedTurnConfig = config;
             } catch (error) {
               return {
                 status: "failed",
@@ -121,6 +130,43 @@ export default defineCommand({
               stopSignal: stop.controller.signal,
               onShellCommandSpawn: (child) => ledger.track(child),
             })(schedule, invocation);
+          },
+          onApprovalsCreated: async (schedule, approvals) => {
+            const config = resolvedTurnConfig ?? loadScheduleConfig(schedule).config;
+            await dispatchApprovalNotifications({
+              store,
+              approvals,
+              config: config.scheduler.notifications,
+              deps: { warn: (message) => log.warn(message) },
+            });
+          },
+          onInvocationCompleted: async ({ schedule, invocation, completedAtMs }) => {
+            if (invocation.mode !== INVOCATION_MODES.scheduled) {
+              return;
+            }
+            const config = resolvedTurnConfig ?? loadScheduleConfig(schedule).config;
+            const rounds = summarizeScheduleRoundsForNotification(schedule, invocation);
+            await dispatchCompletionNotifications({
+              store,
+              completion: {
+                source: COMPLETION_NOTIFICATION_SOURCES.scheduled,
+                scheduleId: schedule.id,
+                scheduleName: schedule.name,
+                invocationId: invocation.id,
+                attempt: invocation.attempt,
+                completedAtMs,
+                ...(invocation.startedAtMs !== undefined
+                  ? { durationMs: Math.max(0, completedAtMs - invocation.startedAtMs) }
+                  : {}),
+                ...(rounds !== undefined ? { rounds } : {}),
+              },
+              notifyOnComplete: schedule.notifyOnComplete,
+              config: config.scheduler.notifications,
+              deps: {
+                warn: (message) => log.warn(message),
+                now: () => completedAtMs,
+              },
+            });
           },
           stopSignal: stop.controller.signal,
           trackedGroups: (report) =>

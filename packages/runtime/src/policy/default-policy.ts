@@ -82,6 +82,10 @@ export class DefaultToolPolicy implements ToolPolicy {
       return { action: "confirm", reason: "破坏性操作" };
     }
 
+    if (annotations?.escapesWorkspaceHint === true) {
+      return { action: "confirm", reason: "访问工作目录以外的路径" };
+    }
+
     if (hasToken(tokens, WRITE_VERB_SET)) {
       return { action: "confirm", reason: "写/发送类操作" };
     }
