@@ -83,6 +83,12 @@ import { diffDisplayNotice, resolveDiffDisplayToggle } from "../chat/diff-displa
 import { resolveSessionAutoApprove } from "../chat/auto-approve.ts";
 import { runBasicScheduleBrowser } from "../chat/basic-schedule-browser.ts";
 import type { ScheduleBrowserPort } from "../chat/schedule-browser.ts";
+import { runBasicApprovalBrowser } from "../chat/basic-approval-browser.ts";
+import {
+  formatStartupApprovalNotice,
+  type ScheduleApprovalPort,
+} from "../chat/approval-browser.ts";
+import { createScheduleApprovalPort } from "../../scheduler-host/schedule-approval-port.ts";
 import {
   backfillScheduledThreads,
   continueScheduledThread,
@@ -148,6 +154,7 @@ interface ReplIo {
   readonly sessionPicker?: typeof clackSessionPicker;
   readonly onActiveSessionChange?: (session: AgentSession) => void;
   readonly scheduleBrowser?: ScheduleBrowserPort;
+  readonly approvalBrowser?: ScheduleApprovalPort;
 }
 
 function printChatJson(result: ChatCommandResult): void {
@@ -489,6 +496,17 @@ export async function runRepl(
   let availableSkills = session.getSkillSummaries();
   session.setUserInputAvailable(true);
   log.info("进入多轮对话（输入 exit / quit 或 Ctrl-C 退出，/compact 手动压缩上下文）");
+  if (io.approvalBrowser !== undefined) {
+    try {
+      const approvalSummary = await io.approvalBrowser.countActionable();
+      const startupNotice = formatStartupApprovalNotice(approvalSummary);
+      if (startupNotice !== undefined) {
+        log.warn(startupNotice);
+      }
+    } catch {
+      /* Best-effort startup reminder: never interrupt chat startup. */
+    }
+  }
 
   let lastConnectionFailure: string | undefined;
   const reportConnectionFailure = () => {
@@ -635,6 +653,29 @@ export async function runRepl(
           availableSkills = session.getSkillSummaries();
           titled = true;
           log.info(`已基于执行快照创建讨论 ${session.id}；当前工作目录：${process.cwd()}`);
+        }
+        continue;
+      }
+      if (input === "/approvals" || input.startsWith("/approvals ")) {
+        const arg = input.slice("/approvals".length).trim().toLowerCase();
+        if (arg !== "" && arg !== "all") {
+          log.warn("用法: /approvals [all]");
+          continue;
+        }
+        if (io.approvalBrowser === undefined) {
+          log.info("当前入口不支持定时任务待确认审批");
+          continue;
+        }
+        rl.pause();
+        try {
+          await runBasicApprovalBrowser(io.approvalBrowser, {
+            input: io.input,
+            output: io.output,
+            initialIncludeHistory: arg === "all",
+            ...(io.signal ? { signal: io.signal } : {}),
+          });
+        } catch (error) {
+          log.error(`查看失败：${error instanceof Error ? error.message : String(error)}`);
         }
         continue;
       }
@@ -1100,6 +1141,7 @@ export default defineCommand({
         return text;
       };
       const scheduleBrowser = createScheduleBrowserPort({ config, runtime, engine: chatEngine });
+      const approvalBrowser = createScheduleApprovalPort({ config, runtime });
       const resumeSession = async (
         threadId: string,
         assignToCurrentProject = false,
@@ -1271,6 +1313,7 @@ export default defineCommand({
               onThinkingChange: modelControls.onThinkingChange,
               resumeSession,
               scheduleBrowser,
+              approvalBrowser,
               onActiveSessionChange: (next) => {
                 session = next;
                 sessionForCleanup = next;
@@ -1336,6 +1379,7 @@ export default defineCommand({
             signal: signalScope.signal,
             resumeSession,
             scheduleBrowser,
+            approvalBrowser,
             onActiveSessionChange: (next) => {
               session = next;
               sessionForCleanup = next;

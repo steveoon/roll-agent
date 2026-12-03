@@ -71,6 +71,11 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { kind: "command", name: "/view", description: "只读查看会话：/view <session-id>" },
   { kind: "command", name: "/status", description: "查看项目、配置来源和有效模型" },
   { kind: "command", name: "/schedule", description: "查看定时任务及历次执行记录" },
+  {
+    kind: "command",
+    name: "/approvals",
+    description: "查看并处理定时任务待确认操作（/approvals [all]）",
+  },
   { kind: "command", name: "/help", description: "列出可用命令" },
   { kind: "command", name: "/exit", description: "退出对话" },
 ];

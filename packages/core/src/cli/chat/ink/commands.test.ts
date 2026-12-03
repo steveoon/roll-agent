@@ -114,6 +114,14 @@ test("filterSlashEntries matches /resume", () => {
   );
 });
 
+test("filterSlashEntries matches /approvals", () => {
+  const entries = filterSlashEntries("/app");
+  assert.deepEqual(
+    entries.map((entry) => entry.name),
+    ["/approvals"],
+  );
+});
+
 test("filterSlashEntries 子串命中 skill 名称中间的单词", () => {
   const skills = [
     { name: "roll-zhipin-unread-reply", description: "回复未读消息", source: "user" },

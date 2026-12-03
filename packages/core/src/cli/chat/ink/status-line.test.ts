@@ -122,3 +122,30 @@ test("StatusLine keeps a one-column gutter so the model id lines up with the pro
   assert.match(frame, /^ qwen3\.7-plus/u);
   unmount();
 });
+
+test("composeStatusSegments renders pending and uncertain approval badges without dropping on narrow screens", () => {
+  const zero = composeStatusSegments(BUSY_STATUS, 200, undefined, {
+    pendingCount: 0,
+    uncertainCount: 0,
+  });
+  assert.ok(!zero.some((segment) => segment.key === "approvals"));
+
+  const wide = composeStatusSegments(BUSY_STATUS, 220, undefined, {
+    pendingCount: 2,
+    uncertainCount: 0,
+  }).find((segment) => segment.key === "approvals");
+  assert.equal(wide?.props.color, "yellow");
+  assert.match(wide?.text ?? "", /2 待确认 \(\/approvals\)/);
+
+  const narrow = composeStatusSegments(BUSY_STATUS, 40, undefined, {
+    pendingCount: 2,
+    uncertainCount: 0,
+  }).find((segment) => segment.key === "approvals");
+  assert.match(narrow?.text ?? "", /2 待确认$/);
+
+  const uncertain = composeStatusSegments(BUSY_STATUS, 220, undefined, {
+    pendingCount: 0,
+    uncertainCount: 1,
+  }).find((segment) => segment.key === "approvals");
+  assert.match(uncertain?.text ?? "", /1 待核实 \(\/approvals\)/);
+});

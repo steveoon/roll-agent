@@ -55,10 +55,16 @@ export interface StatusSegmentView {
   readonly props: SegmentProps;
 }
 
+export interface PendingApprovalBadge {
+  readonly pendingCount: number;
+  readonly uncertainCount: number;
+}
+
 export function composeStatusSegments(
   status: StatusState,
   width: number,
   connection?: ChatConnectionSnapshot,
+  approvals?: PendingApprovalBadge,
 ): StatusSegmentView[] {
   const parts = computeUsageParts(
     status.turnUsage,
@@ -89,6 +95,18 @@ export function composeStatusSegments(
       key: "auto",
       full: `${GLYPHS.auto} auto-approve`,
       compact: `${GLYPHS.auto} auto`,
+      props: { color: "yellow" },
+    });
+  }
+  if (approvals !== undefined && (approvals.pendingCount > 0 || approvals.uncertainCount > 0)) {
+    const label =
+      approvals.pendingCount > 0
+        ? `${String(approvals.pendingCount)} 待确认`
+        : `${String(approvals.uncertainCount)} 待核实`;
+    specs.push({
+      key: "approvals",
+      full: `${GLYPHS.warning} ${label} (/approvals)`,
+      compact: `${GLYPHS.warning} ${label}`,
       props: { color: "yellow" },
     });
   }
@@ -159,15 +177,18 @@ export function StatusLine({
   status,
   width,
   connection,
+  approvals,
 }: {
   readonly status: StatusState;
   readonly width: number;
   readonly connection?: ChatConnectionSnapshot | undefined;
+  readonly approvals?: PendingApprovalBadge | undefined;
 }): ReactElement {
   const segments = composeStatusSegments(
     status,
     Math.max(1, width - STATUS_HORIZONTAL_PADDING),
     connection,
+    approvals,
   );
   return h(
     Box,

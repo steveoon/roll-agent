@@ -19,6 +19,7 @@ import { log } from "../../utils/output.ts";
 import { createChatTerminalOutput } from "./terminal-output.ts";
 import { DISABLE_MOUSE_TRACKING } from "./mouse-input.ts";
 import { createFileHintFlagStore } from "./hint-flags.ts";
+import type { ScheduleApprovalPort } from "../approval-browser.ts";
 import type { ScheduleBrowserPort } from "../schedule-browser.ts";
 import {
   createTranscriptHistorySource,
@@ -69,6 +70,7 @@ export interface RunInkReplOptions {
   readonly onActiveSessionChange?: (session: AgentSession) => void;
   readonly modelSwitching?: ChatModelSwitching;
   readonly scheduleBrowser?: ScheduleBrowserPort;
+  readonly approvalBrowser?: ScheduleApprovalPort;
 }
 
 export async function runInkRepl(
@@ -202,6 +204,9 @@ export async function runInkRepl(
         ...(options.getStatus ? { getStatus: options.getStatus } : {}),
         ...(options.viewConversation ? { viewConversation: options.viewConversation } : {}),
         ...(scheduleBrowser === undefined ? {} : { scheduleBrowser }),
+        ...(options.approvalBrowser === undefined
+          ? {}
+          : { approvalBrowser: options.approvalBrowser }),
       }),
       {
         stdout: terminalOutput.stdout,
