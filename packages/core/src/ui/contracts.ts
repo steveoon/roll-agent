@@ -109,6 +109,7 @@ export interface RollUiScheduleController {
   pauseSchedule(request: unknown): Awaitable<unknown>;
   resumeSchedule(request: unknown): Awaitable<unknown>;
   extendSchedule(request: unknown): Awaitable<unknown>;
+  setNotifyOnComplete(request: unknown): Awaitable<unknown>;
   cancelInvocation(request: unknown): Awaitable<unknown>;
   approveApproval(request: unknown): Awaitable<unknown>;
   rejectApproval(request: unknown): Awaitable<unknown>;

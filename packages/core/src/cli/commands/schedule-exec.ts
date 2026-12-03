@@ -21,8 +21,14 @@ import {
   trackedGroupsFromPersisted,
   type InvocationTreeTeardown,
 } from "../../scheduler-host/invocation-tree.ts";
+import { INVOCATION_MODES } from "@roll-agent/runtime";
 import { createScheduledTurnRunner } from "../../scheduler-host/run-scheduled-turn.ts";
-import { dispatchApprovalNotifications } from "../../scheduler-host/notifications.ts";
+import {
+  COMPLETION_NOTIFICATION_SOURCES,
+  dispatchApprovalNotifications,
+  dispatchCompletionNotifications,
+  summarizeScheduleRoundsForNotification,
+} from "../../scheduler-host/notifications.ts";
 import { installStopSignals } from "../../scheduler-host/stop-signals.ts";
 import { log } from "../utils/output.ts";
 import {
@@ -132,6 +138,34 @@ export default defineCommand({
               approvals,
               config: config.scheduler.notifications,
               deps: { warn: (message) => log.warn(message) },
+            });
+          },
+          onInvocationCompleted: async ({ schedule, invocation, completedAtMs }) => {
+            if (invocation.mode !== INVOCATION_MODES.scheduled) {
+              return;
+            }
+            const config = resolvedTurnConfig ?? loadScheduleConfig(schedule).config;
+            const rounds = summarizeScheduleRoundsForNotification(schedule, invocation);
+            await dispatchCompletionNotifications({
+              store,
+              completion: {
+                source: COMPLETION_NOTIFICATION_SOURCES.scheduled,
+                scheduleId: schedule.id,
+                scheduleName: schedule.name,
+                invocationId: invocation.id,
+                attempt: invocation.attempt,
+                completedAtMs,
+                ...(invocation.startedAtMs !== undefined
+                  ? { durationMs: Math.max(0, completedAtMs - invocation.startedAtMs) }
+                  : {}),
+                ...(rounds !== undefined ? { rounds } : {}),
+              },
+              notifyOnComplete: schedule.notifyOnComplete,
+              config: config.scheduler.notifications,
+              deps: {
+                warn: (message) => log.warn(message),
+                now: () => completedAtMs,
+              },
             });
           },
           stopSignal: stop.controller.signal,

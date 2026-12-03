@@ -35,6 +35,7 @@ import {
   SCHEDULE_APPROVAL_CONTINUATION_STATUSES,
   SCHEDULE_APPROVAL_DECISIONS,
   SCHEDULE_APPROVAL_EXECUTION_STATUSES,
+  SCHEDULE_COMPLETION_NOTIFICATION_MODES,
   TRACKED_LEADER_STATES,
   SCHEDULE_STATUSES,
   SCHEDULE_STORE_ERROR_CODES,
@@ -74,6 +75,7 @@ import {
   type RecordInvocationTreeInput,
   type RegisterThreadReferenceInput,
   type RemoveScheduleOptions,
+  type ScheduleCompletionNotificationMode,
   type ScheduleRecord,
   type ScheduleStatus,
   type ScheduleThreadReference,
@@ -82,7 +84,7 @@ import {
 } from "./types.ts";
 
 const BUSY_TIMEOUT_MS = 15_000;
-const READABLE_SCHEMA_VERSIONS: readonly number[] = [5, 6, 7, 8, 9, 10, SCHEMA_VERSION];
+const READABLE_SCHEMA_VERSIONS: readonly number[] = [5, 6, 7, 8, 9, 10, 11, SCHEMA_VERSION];
 const TERMINAL_STATUS_PLACEHOLDERS = INVOCATION_TERMINAL_STATUSES.map(() => "?").join(", ");
 
 const LIVENESS_PROBE_RESULTS = {
@@ -153,6 +155,7 @@ interface ScheduleRow {
   readonly max_run_ms: unknown;
   readonly max_rounds?: unknown;
   readonly rounds_started?: unknown;
+  readonly notify_on_complete?: unknown;
   readonly next_run_at: number | null;
   readonly last_run_at: number | null;
   readonly last_error: string | null;
@@ -185,6 +188,8 @@ interface InvocationRow {
   readonly tree_tracked_pgids: string | null;
   readonly tree_unsettled: number | null;
   readonly tree_survivor_pids: string | null;
+  readonly completion_notified_attempt?: number | null;
+  readonly round_number?: number | null;
 }
 
 interface ScheduleThreadReferenceRow {
@@ -522,6 +527,11 @@ function toInvocationRecord(row: InvocationRow): InvocationRecord {
     scheduledForMs: row.scheduled_for,
     attempt: row.attempt,
     maxAttempts: row.max_attempts,
+    ...(typeof row.round_number === "number" &&
+    Number.isSafeInteger(row.round_number) &&
+    row.round_number >= 1
+      ? { roundNumber: row.round_number }
+      : {}),
     executor: toExecutorIdentity(row),
     claimedBy: row.claimed_by ?? undefined,
     leaseUntilMs: row.lease_until ?? undefined,
@@ -553,6 +563,28 @@ interface LiveInvocationRow extends InvocationRow {
 
 function isScheduleStatus(value: string): value is ScheduleStatus {
   return Object.values(SCHEDULE_STATUSES).some((status) => status === value);
+}
+
+function isScheduleCompletionNotificationMode(
+  value: unknown,
+): value is ScheduleCompletionNotificationMode {
+  return (
+    typeof value === "string" &&
+    Object.values(SCHEDULE_COMPLETION_NOTIFICATION_MODES).some((mode) => mode === value)
+  );
+}
+
+function validateNotifyOnComplete(value: unknown): ScheduleCompletionNotificationMode {
+  if (value === undefined || value === null) {
+    return SCHEDULE_COMPLETION_NOTIFICATION_MODES.inherit;
+  }
+  if (!isScheduleCompletionNotificationMode(value)) {
+    throw new ScheduleStoreError(
+      SCHEDULE_STORE_ERROR_CODES.invalid,
+      `notifyOnComplete 必须是 ${Object.values(SCHEDULE_COMPLETION_NOTIFICATION_MODES).join("/")}`,
+    );
+  }
+  return value;
 }
 
 function toScheduleRecord(row: ScheduleRow, db: DatabaseSync): ScheduleRecord {
@@ -603,6 +635,7 @@ function toScheduleRecord(row: ScheduleRow, db: DatabaseSync): ScheduleRecord {
     maxRunMs: validateMaxRunMs(row.max_run_ms),
     maxRounds,
     roundsStarted,
+    notifyOnComplete: validateNotifyOnComplete(row.notify_on_complete),
     ...(lastScheduledRun === undefined ? {} : { lastScheduledRun }),
     nextRunAtMs: row.next_run_at ?? undefined,
     lastRunAtMs: row.last_run_at ?? undefined,
@@ -656,6 +689,7 @@ function validateCreateInput(input: CreateScheduleInput): {
   readonly trigger: TriggerSpec;
   readonly maxRunMs: number | undefined;
   readonly maxRounds: number | undefined;
+  readonly notifyOnComplete: ScheduleCompletionNotificationMode;
 } {
   if (input.hostContext !== undefined) parseHostContext(input.hostContext);
   const name = input.name.trim();
@@ -686,6 +720,7 @@ function validateCreateInput(input: CreateScheduleInput): {
     trigger: trigger.data,
     maxRunMs: validateMaxRunMs(input.maxRunMs),
     maxRounds: validateMaxRounds(input.maxRounds),
+    notifyOnComplete: validateNotifyOnComplete(input.notifyOnComplete),
   };
 }
 
@@ -824,6 +859,7 @@ export class ScheduleStore {
            max_run_ms INTEGER,
            max_rounds INTEGER CHECK (max_rounds IS NULL OR (typeof(max_rounds) = 'integer' AND max_rounds BETWEEN 1 AND 9007199254740991)),
            rounds_started INTEGER NOT NULL DEFAULT 0 CHECK (typeof(rounds_started) = 'integer' AND rounds_started BETWEEN 0 AND 9007199254740991),
+           notify_on_complete TEXT NOT NULL DEFAULT 'inherit' CHECK (notify_on_complete IN ('inherit', 'on', 'off')),
            next_run_at INTEGER,
            last_run_at INTEGER,
            last_error TEXT,
@@ -855,6 +891,8 @@ export class ScheduleStore {
            tree_tracked_pgids TEXT,
            tree_unsettled INTEGER NOT NULL DEFAULT 0,
            tree_survivor_pids TEXT,
+           completion_notified_attempt INTEGER,
+           round_number INTEGER,
            UNIQUE (schedule_id, mode, scheduled_for)
          );
          CREATE INDEX IF NOT EXISTS idx_schedules_due
@@ -945,6 +983,18 @@ export class ScheduleStore {
         const scheduleColumns = this.db.prepare("PRAGMA table_info(schedules)").all();
         if (!scheduleColumns.some((column) => column.name === "host_context")) {
           this.db.exec("ALTER TABLE schedules ADD COLUMN host_context TEXT");
+        }
+        if (!scheduleColumns.some((column) => column.name === "notify_on_complete")) {
+          this.db.exec(
+            "ALTER TABLE schedules ADD COLUMN notify_on_complete TEXT NOT NULL DEFAULT 'inherit' CHECK (notify_on_complete IN ('inherit', 'on', 'off'))",
+          );
+        }
+        const invocationColumns = this.db.prepare("PRAGMA table_info(invocations)").all();
+        if (!invocationColumns.some((column) => column.name === "completion_notified_attempt")) {
+          this.db.exec("ALTER TABLE invocations ADD COLUMN completion_notified_attempt INTEGER");
+        }
+        if (!invocationColumns.some((column) => column.name === "round_number")) {
+          this.db.exec("ALTER TABLE invocations ADD COLUMN round_number INTEGER");
         }
         const approvalColumns = this.db.prepare("PRAGMA table_info(schedule_approvals)").all();
         if (!approvalColumns.some((column) => column.name === "preconditions_json")) {
@@ -1099,7 +1149,7 @@ export class ScheduleStore {
           `SELECT * FROM schedules
             WHERE status = ? AND prompt = ? AND cwd = ? AND trigger_json = ?
               AND COALESCE(max_run_ms, ${defaultMaxRunMs}) = COALESCE(?, ${defaultMaxRunMs})
-              AND max_rounds IS ? AND host_context IS ?`,
+              AND max_rounds IS ? AND host_context IS ? AND notify_on_complete = ?`,
         )
         .get(
           SCHEDULE_STATUSES.active,
@@ -1109,6 +1159,7 @@ export class ScheduleStore {
           valid.maxRunMs ?? null,
           valid.maxRounds ?? null,
           input.hostContext ?? null,
+          valid.notifyOnComplete,
         ) as ScheduleRow | undefined;
       if (existing !== undefined) {
         const nextDigest = input.authorityDigest ?? null;
@@ -1172,8 +1223,8 @@ export class ScheduleStore {
       .prepare(
         `INSERT INTO schedules
            (id, name, prompt, cwd, trigger_json, status, authority_digest, max_run_ms,
-            next_run_at, created_at, updated_at, max_rounds, host_context)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            next_run_at, created_at, updated_at, max_rounds, host_context, notify_on_complete)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1189,8 +1240,24 @@ export class ScheduleStore {
         nowMs,
         valid.maxRounds ?? null,
         input.hostContext ?? null,
+        valid.notifyOnComplete,
       );
     return this.requireSchedule(id);
+  }
+
+  setScheduleNotifyOnComplete(
+    id: string,
+    mode: ScheduleCompletionNotificationMode,
+    nowMs: number = Date.now(),
+  ): ScheduleRecord | undefined {
+    const validated = validateNotifyOnComplete(mode);
+    return this.transaction(() => {
+      const result = this.db
+        .prepare("UPDATE schedules SET notify_on_complete = ?, updated_at = ? WHERE id = ?")
+        .run(validated, nowMs, id);
+      if (result.changes !== 1) return undefined;
+      return this.requireSchedule(id);
+    });
   }
 
   setAuthorityDigest(id: string, digest: string, nowMs: number = Date.now()): boolean {
@@ -1994,12 +2061,13 @@ export class ScheduleStore {
         }
         const id = randomUUID();
         const token = randomUUID();
+        const roundNumber = schedule.roundsStarted + 1;
         const inserted = this.db
           .prepare(
             `INSERT OR IGNORE INTO invocations
                (id, schedule_id, mode, status, scheduled_for, attempt, max_attempts, claimed_by,
-                ownership_token, lease_until, created_at)
-             VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+                ownership_token, lease_until, created_at, round_number)
+             VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
@@ -2012,6 +2080,7 @@ export class ScheduleStore {
             token,
             input.nowMs + this.claimLeaseMs,
             input.nowMs,
+            roundNumber,
           );
         // An extension after clock rollback can revisit a slot already in the ledger.
         // Skip that slot without spending quota, but always move the trigger forward.
@@ -3164,6 +3233,114 @@ export class ScheduleStore {
       )
       .get(scheduleId, inputHash, SCHEDULE_APPROVAL_DECISIONS.pending, sinceMs);
     return row !== undefined;
+  }
+
+  /**
+   * Atomically claims the right to emit a completion notification for one automatic scheduled
+   * invocation attempt (`(invocationId, attempt)`). Runs inside `BEGIN IMMEDIATE` so concurrent
+   * approval continuations settling in parallel windows guarantee at-most-once delivery.
+   *
+   * For runs that required approvals (`schedule_approvals` rows on the same `(invocationId, attempt)`),
+   * every approval in the round must have settled cleanly (`approved` + `succeeded` + continuation
+   * `completed` or chained `needs_confirmation`) and at least one continuation must have reached
+   * `completed`, so rejected/expired/failed/skipped items never emit a misleading whole-round success
+   * regardless of user decision order.
+   */
+  claimInvocationCompletionNotification(
+    invocationId: string,
+    attempt: number,
+    _nowMs: number = Date.now(),
+  ): boolean {
+    if (!Number.isSafeInteger(attempt) || attempt < 1) {
+      return false;
+    }
+    return this.transaction(() => {
+      const row = this.db
+        .prepare(
+          "SELECT mode, status, attempt, completion_notified_attempt FROM invocations WHERE id = ?",
+        )
+        .get(invocationId) as
+        | {
+            readonly mode: string;
+            readonly status: string;
+            readonly attempt: number;
+            readonly completion_notified_attempt: number | null;
+          }
+        | undefined;
+      if (
+        row === undefined ||
+        row.mode !== INVOCATION_MODES.scheduled ||
+        row.attempt !== attempt ||
+        (row.status !== INVOCATION_STATUSES.completed &&
+          row.status !== INVOCATION_STATUSES.needsConfirmation)
+      ) {
+        return false;
+      }
+      if (row.completion_notified_attempt !== null && row.completion_notified_attempt >= attempt) {
+        return false;
+      }
+      if (!this.hasApprovalsTable()) {
+        if (row.status === INVOCATION_STATUSES.needsConfirmation) {
+          return false;
+        }
+      } else {
+        const incompleteApproval = this.db
+          .prepare(
+            `SELECT 1 FROM schedule_approvals
+              WHERE invocation_id = ?
+                AND attempt = ?
+                AND NOT (
+                  decision = ?
+                  AND execution_status = ?
+                  AND continuation_status IN (?, ?)
+                )
+              LIMIT 1`,
+          )
+          .get(
+            invocationId,
+            attempt,
+            SCHEDULE_APPROVAL_DECISIONS.approved,
+            SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded,
+            SCHEDULE_APPROVAL_CONTINUATION_STATUSES.completed,
+            SCHEDULE_APPROVAL_CONTINUATION_STATUSES.needsConfirmation,
+          );
+        if (incompleteApproval !== undefined) {
+          return false;
+        }
+        if (row.status === INVOCATION_STATUSES.needsConfirmation) {
+          const completedContinuation = this.db
+            .prepare(
+              `SELECT 1 FROM schedule_approvals
+                WHERE invocation_id = ?
+                  AND attempt = ?
+                  AND decision = ?
+                  AND execution_status = ?
+                  AND continuation_status = ?
+                LIMIT 1`,
+            )
+            .get(
+              invocationId,
+              attempt,
+              SCHEDULE_APPROVAL_DECISIONS.approved,
+              SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded,
+              SCHEDULE_APPROVAL_CONTINUATION_STATUSES.completed,
+            );
+          if (completedContinuation === undefined) {
+            return false;
+          }
+        }
+      }
+      const result = this.db
+        .prepare(
+          `UPDATE invocations
+              SET completion_notified_attempt = ?
+            WHERE id = ?
+              AND attempt = ?
+              AND (completion_notified_attempt IS NULL OR completion_notified_attempt < ?)`,
+        )
+        .run(attempt, invocationId, attempt, attempt);
+      return result.changes === 1;
+    });
   }
 
   markApprovalsNotified(ids: readonly string[], nowMs: number = Date.now()): number {

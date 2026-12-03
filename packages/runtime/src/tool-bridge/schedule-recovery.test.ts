@@ -21,6 +21,7 @@ const valid = {
   cwd: null,
   rounds: 2,
   maxRun: null,
+  notifyOnComplete: null,
 };
 
 function fixture(

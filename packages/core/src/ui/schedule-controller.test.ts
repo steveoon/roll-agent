@@ -534,6 +534,19 @@ test("schedule-controller 暴露 pendingApprovals、listApprovals、approveAppro
 
     const afterStatus = (await controller.getStatus()) as { pendingApprovals: number };
     assert.equal(afterStatus.pendingApprovals, 0);
+
+    // 切换任务级完成通知策略并校验非法值拒绝
+    const updatedNotify = (await controller.setNotifyOnComplete({
+      id: schedule.id,
+      notifyOnComplete: "on",
+    })) as { ok: boolean; schedule: { notifyOnComplete: string; notifyOnCompleteDisplay: string } };
+    assert.equal(updatedNotify.ok, true);
+    assert.equal(updatedNotify.schedule.notifyOnComplete, "on");
+    assert.equal(updatedNotify.schedule.notifyOnCompleteDisplay, "开启");
+    await assert.rejects(
+      async () => await controller.setNotifyOnComplete({ id: schedule.id, notifyOnComplete: "bogus" }),
+      /inherit\/on\/off/u,
+    );
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

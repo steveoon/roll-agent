@@ -3639,6 +3639,31 @@ kbd,
   white-space: nowrap;
 }
 
+.schedule-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.schedule-notify-select {
+  height: 28px;
+  padding: 0 8px;
+  color: var(--fg);
+  background: var(--surface-2, rgb(255 255 255 / 4%));
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: var(--font-xs);
+  cursor: pointer;
+}
+
+.schedule-notify-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .schedule-item-main {
   display: flex;
   flex-direction: column;

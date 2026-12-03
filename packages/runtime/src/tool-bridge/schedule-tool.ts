@@ -7,7 +7,11 @@ import type {
   ScheduleToolPort,
 } from "../host-contracts/schedule-tools.ts";
 import { buildScheduleExtendTools } from "./schedule-extend-tool.ts";
-import { SCHEDULE_STATUSES } from "../scheduler/types.ts";
+import {
+  SCHEDULE_COMPLETION_NOTIFICATION_MODES,
+  SCHEDULE_STATUSES,
+  type ScheduleCompletionNotificationMode,
+} from "../scheduler/types.ts";
 import { systemTimeZone } from "../scheduler/calendar.ts";
 import { computeNextRunAtMs } from "../scheduler/trigger.ts";
 import { scheduleCreateInputSchema, toScheduleCreateRequest } from "./schedule-create-input.ts";
@@ -92,6 +96,16 @@ function renderReadiness(readiness: ScheduleExecutionReadiness): string {
   return `\n${readiness.warnings.map((warning) => `注意：${warning.message}。`).join("\n")}`;
 }
 
+const NOTIFY_ON_COMPLETE_LABELS = {
+  [SCHEDULE_COMPLETION_NOTIFICATION_MODES.inherit]: "跟随全局设置",
+  [SCHEDULE_COMPLETION_NOTIFICATION_MODES.on]: "开启（每轮自动完成后通知）",
+  [SCHEDULE_COMPLETION_NOTIFICATION_MODES.off]: "关闭",
+} as const satisfies Record<ScheduleCompletionNotificationMode, string>;
+
+function describeNotifyOnComplete(mode: ScheduleCompletionNotificationMode | undefined): string {
+  return NOTIFY_ON_COMPLETE_LABELS[mode ?? SCHEDULE_COMPLETION_NOTIFICATION_MODES.inherit];
+}
+
 function buildCreateConfirmationDetails(
   admission: ScheduleCreateAdmission,
 ): Record<string, unknown> {
@@ -127,6 +141,7 @@ function buildCreateConfirmationDetails(
       admission.maxRounds === undefined
         ? "不限轮数"
         : `最多自动执行 ${String(admission.maxRounds)} 轮`,
+    notifyOnComplete: describeNotifyOnComplete(admission.notifyOnComplete),
     lifecycle:
       admission.maxRounds === undefined
         ? "会持续运行，直到暂停或删除；创建时记录当前权限边界"
@@ -309,8 +324,14 @@ export function buildScheduleToolset(
                 item.status === "active" && item.nextRunAt !== undefined
                   ? `，下次 ${formatLocalTime(item.nextRunAt, item.timeZone)}（${item.timeZone ?? systemTimeZone()}）`
                   : "";
+              const notifyNote =
+                item.notifyOnComplete === SCHEDULE_COMPLETION_NOTIFICATION_MODES.on
+                  ? "，完成通知：开启"
+                  : item.notifyOnComplete === SCHEDULE_COMPLETION_NOTIFICATION_MODES.off
+                    ? "，完成通知：关闭"
+                    : "";
               const errorNote = item.lastError === undefined ? "" : `，最近错误：${item.lastError}`;
-              return `- ${item.name}（${item.status}，${item.trigger}，${item.roundsDisplay}${nextNote}）id=${item.id}\n  内容：${item.promptExcerpt}${errorNote}`;
+              return `- ${item.name}（${item.status}，${item.trigger}，${item.roundsDisplay}${notifyNote}${nextNote}）id=${item.id}\n  内容：${item.promptExcerpt}${errorNote}`;
             });
             const pagingNote = outcome.hasMore
               ? `\n共 ${String(outcome.total)} 个，仅显示 ${String(outcome.schedules.length)} 个；用 offset/limit 翻页。`

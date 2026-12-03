@@ -13,12 +13,18 @@ import {
   prepareScheduleApprovalActions,
 } from "@roll-agent/runtime";
 import {
+  COMPLETION_NOTIFICATION_SOURCES,
   buildFeishuApprovalCard,
+  buildFeishuCompletionCard,
   buildFeishuTestCard,
   buildRedactedApprovalNotification,
+  buildRedactedCompletionNotification,
   computeFeishuWebhookSign,
   dispatchApprovalNotifications,
+  dispatchCompletionNotifications,
+  resolveCompletionNotificationEnabled,
   sendTestApprovalNotification,
+  summarizeScheduleRoundsForNotification,
   type DesktopNotificationMessage,
   type FeishuInteractiveCard,
 } from "./notifications.ts";
@@ -125,6 +131,7 @@ test("通知冷却防刷屏：相同任务相同拦截指纹在冷却窗口内�
       approvals: first,
       config: {
         desktop: true,
+        onComplete: false,
         cooldownMs: 30 * 60 * 1_000,
         webhookUrl: "https://hook.example.test/feishu",
         webhookFormat: "feishu",
@@ -156,6 +163,7 @@ test("通知冷却防刷屏：相同任务相同拦截指纹在冷却窗口内�
       approvals: second,
       config: {
         desktop: true,
+        onComplete: false,
         cooldownMs: 30 * 60 * 1_000,
         webhookUrl: "https://hook.example.test/feishu",
         webhookFormat: "feishu",
@@ -178,6 +186,7 @@ test("通知冷却防刷屏：相同任务相同拦截指纹在冷却窗口内�
       approvals: third,
       config: {
         desktop: true,
+        onComplete: false,
         cooldownMs: 30 * 60 * 1_000,
         webhookUrl: "https://hook.example.test/json",
         webhookFormat: "json",
@@ -225,6 +234,7 @@ test("飞书 Webhook 支持 HMAC-SHA256 签名校验，并在 HTTP 200 业务码
       approvals: first,
       config: {
         desktop: false,
+        onComplete: false,
         cooldownMs: 30 * 60 * 1_000,
         webhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/test-key",
         webhookSecret: secret,
@@ -257,6 +267,7 @@ test("飞书 Webhook 支持 HMAC-SHA256 签名校验，并在 HTTP 200 业务码
       approvals: retry,
       config: {
         desktop: false,
+        onComplete: false,
         cooldownMs: 30 * 60 * 1_000,
         webhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/test-key",
         webhookSecret: secret,
@@ -285,6 +296,7 @@ test("sendTestApprovalNotification 逐通道验证连通性、未解析占位符
   const okResult = await sendTestApprovalNotification({
     config: {
       desktop: true,
+      onComplete: false,
       cooldownMs: 1_800_000,
       webhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/ok",
       webhookSecret: "sec-123",
@@ -325,6 +337,7 @@ test("sendTestApprovalNotification 逐通道验证连通性、未解析占位符
   const unresolvedResult = await sendTestApprovalNotification({
     config: {
       desktop: false,
+      onComplete: false,
       cooldownMs: 1_800_000,
       webhookUrl: `\${FEISHU_BOT_WEBHOOK}`,
       webhookFormat: "feishu",
@@ -345,6 +358,7 @@ test("sendTestApprovalNotification 逐通道验证连通性、未解析占位符
   const feishuErr = await sendTestApprovalNotification({
     config: {
       desktop: false,
+      onComplete: false,
       cooldownMs: 1_800_000,
       webhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/bad-sign",
       webhookSecret: "wrong-secret",
@@ -364,6 +378,7 @@ test("sendTestApprovalNotification 逐通道验证连通性、未解析占位符
   const noneEnabled = await sendTestApprovalNotification({
     config: {
       desktop: false,
+      onComplete: false,
       cooldownMs: 1_800_000,
       webhookFormat: "json",
     },
@@ -424,6 +439,7 @@ test("飞书 Webhook 对 HTTP 200 非飞书回执（HTML/空体/缺成功码）�
     const htmlTest = await sendTestApprovalNotification({
       config: {
         desktop: false,
+        onComplete: false,
         cooldownMs: 30 * 60 * 1_000,
         webhookUrl: hookUrl,
         webhookFormat: "feishu",
@@ -440,6 +456,7 @@ test("飞书 Webhook 对 HTTP 200 非飞书回执（HTML/空体/缺成功码）�
       approvals: first,
       config: {
         desktop: false,
+        onComplete: false,
         cooldownMs: 30 * 60 * 1_000,
         webhookUrl: hookUrl,
         webhookFormat: "feishu",
@@ -459,6 +476,7 @@ test("飞书 Webhook 对 HTTP 200 非飞书回执（HTML/空体/缺成功码）�
       const res = await sendTestApprovalNotification({
         config: {
           desktop: false,
+          onComplete: false,
           cooldownMs: 30 * 60 * 1_000,
           webhookUrl: hookUrl,
           webhookFormat: "feishu",
@@ -476,6 +494,7 @@ test("飞书 Webhook 对 HTTP 200 非飞书回执（HTML/空体/缺成功码）�
       approvals: retry,
       config: {
         desktop: false,
+        onComplete: false,
         cooldownMs: 30 * 60 * 1_000,
         webhookUrl: hookUrl,
         webhookFormat: "feishu",
@@ -491,6 +510,7 @@ test("飞书 Webhook 对 HTTP 200 非飞书回执（HTML/空体/缺成功码）�
     const v2Test = await sendTestApprovalNotification({
       config: {
         desktop: false,
+        onComplete: false,
         cooldownMs: 30 * 60 * 1_000,
         webhookUrl: hookUrl,
         webhookFormat: "feishu",
@@ -504,6 +524,7 @@ test("飞书 Webhook 对 HTTP 200 非飞书回执（HTML/空体/缺成功码）�
       const jsonTest = await sendTestApprovalNotification({
         config: {
           desktop: false,
+          onComplete: false,
           cooldownMs: 30 * 60 * 1_000,
           webhookUrl: hookUrl,
           webhookFormat: "json",
@@ -622,4 +643,196 @@ test("飞书消息卡片针对不可重放项、多条混合、截断、特殊�
   assert.match(unsignedJson, /待放行/u);
   assert.equal(unsignedJson.includes('"fields"'), false);
   assert.equal(unsignedJson.includes('"corner_radius"'), false);
+
+  // 5. 开启完成通知时的测试卡片仍包含 Roll 与 待放行，并说明自动调度完成也会推送
+  const withCompleteTestCard = buildFeishuTestCard({
+    timestampMs: Date.parse("2026-12-03T06:30:00.000Z"),
+    signEnabled: true,
+    onComplete: true,
+  });
+  const withCompleteJson = JSON.stringify(withCompleteTestCard);
+  assert.match(withCompleteJson, /Roll/u);
+  assert.match(withCompleteJson, /待放行/u);
+  assert.match(withCompleteJson, /自动调度完成/u);
+});
+
+test("完成通知三态开关解析、脱敏卡片呈现（常规与续跑不同查看入口）及每轮原子单次派发", async () => {
+  // 1. 全局 × 任务级 6 种组合
+  assert.equal(resolveCompletionNotificationEnabled({ onComplete: false }, undefined), false);
+  assert.equal(resolveCompletionNotificationEnabled({ onComplete: false }, "inherit"), false);
+  assert.equal(resolveCompletionNotificationEnabled({ onComplete: false }, "on"), true);
+  assert.equal(resolveCompletionNotificationEnabled({ onComplete: false }, "off"), false);
+  assert.equal(resolveCompletionNotificationEnabled({ onComplete: true }, "inherit"), true);
+  assert.equal(resolveCompletionNotificationEnabled({ onComplete: true }, "on"), true);
+  assert.equal(resolveCompletionNotificationEnabled({ onComplete: true }, "off"), false);
+
+  // 2. 常规自动调度完成：有限轮数最后一轮（第 20/20 轮），卡片走 inspect/最近运行//schedule，不外发正文
+  const finishedRounds = summarizeScheduleRoundsForNotification(
+    { maxRounds: 20 },
+    { roundNumber: 20 },
+  );
+  assert.deepEqual(finishedRounds, { round: 20, max: 20, isFinal: true });
+  assert.equal(summarizeScheduleRoundsForNotification({ maxRounds: 2 }, undefined), undefined);
+  const scheduledBuilt = buildRedactedCompletionNotification({
+    source: COMPLETION_NOTIFICATION_SOURCES.scheduled,
+    scheduleId: "sch_daily",
+    scheduleName: "早间日报汇总",
+    invocationId: "inv_daily_1",
+    attempt: 1,
+    completedAtMs: Date.parse("2026-12-03T00:02:18.000Z"),
+    durationMs: 18_200,
+    rounds: finishedRounds,
+  });
+  const scheduledCard = buildFeishuCompletionCard(scheduledBuilt.payload);
+  const scheduledCardJson = JSON.stringify(scheduledCard);
+  assert.equal(scheduledCard.schema, "2.0");
+  assert.equal(scheduledCard.header.template, "green");
+  assert.equal(scheduledCard.header.title.content, "Roll 定时任务已完成");
+  assert.equal(scheduledCard.header.subtitle?.content, "早间日报汇总");
+  assert.equal(scheduledCard.header.text_tag_list?.[0]?.text.content, "第 20/20 轮 · 最后一轮");
+  assert.match(scheduledBuilt.desktop.body, /第 20\/20 轮（最后一轮）/u);
+  assert.match(scheduledCardJson, /耗时 18s/u);
+  assert.match(scheduledCardJson, /roll schedule inspect inv_daily_1/u);
+  assert.match(scheduledCardJson, /定时任务管理 → 最近运行/u);
+  assert.match(scheduledCardJson, /\/schedule/u);
+  assert.match(scheduledCardJson, /结果正文未外发/u);
+  assert.equal(scheduledCardJson.includes('"fields"'), false);
+  assert.equal(scheduledCardJson.includes('"corner_radius"'), false);
+
+  // 3. 延迟放行的第 1/2 轮审批续跑完成：顶栏标「续跑完成」与「第 1/2 轮」（不标最后一轮），入口指向 roll chat --view
+  const delayedRoundOne = summarizeScheduleRoundsForNotification(
+    { maxRounds: 2 },
+    { roundNumber: 1 },
+  );
+  assert.deepEqual(delayedRoundOne, { round: 1, max: 2, isFinal: false });
+  const contBuilt = buildRedactedCompletionNotification({
+    source: COMPLETION_NOTIFICATION_SOURCES.approvalContinuation,
+    scheduleId: "sch_clean",
+    scheduleName: "清理旧产物",
+    invocationId: "inv_clean_1",
+    attempt: 1,
+    completedAtMs: Date.parse("2026-12-03T06:30:00.000Z"),
+    durationMs: 65_000,
+    rounds: delayedRoundOne,
+    approvalId: "apr_1",
+    continuationThreadId: "thr_cont_999",
+  });
+  const contCard = buildFeishuCompletionCard(contBuilt.payload);
+  const contCardJson = JSON.stringify(contCard);
+  assert.equal(contCard.header.text_tag_list?.[0]?.text.content, "续跑完成");
+  assert.equal(contCard.header.text_tag_list?.[1]?.text.content, "第 1/2 轮");
+  assert.equal(contCardJson.includes("最后一轮"), false);
+  assert.equal(contCardJson.includes("已结束"), false);
+  assert.match(contBuilt.desktop.body, /第 1\/2 轮/u);
+  assert.equal(contBuilt.desktop.body.includes("最后一轮"), false);
+  assert.match(contCardJson, /耗时 1m 5s/u);
+  assert.match(contCardJson, /roll chat --view thr_cont_999/u);
+  assert.match(contCardJson, /定时任务管理 → 待确认操作（显示历史记录）/u);
+  assert.match(contCardJson, /\/approvals all/u);
+  assert.equal(contCardJson.includes("roll schedule inspect"), false);
+
+  // 4. dispatchCompletionNotifications：遵守统一通道（仅开桌面也可收到续跑完成）且同一轮原子只发一次
+  const dir = mkdtempSync(join(tmpdir(), "roll-notify-complete-dispatch-"));
+  const store = new ScheduleStore(dir);
+  try {
+    const schedule = store.createSchedule(
+      {
+        name: "每日汇总",
+        prompt: "汇总",
+        cwd: dir,
+        trigger: createIntervalTrigger("1d"),
+        fireImmediately: true,
+        notifyOnComplete: "on",
+      },
+      200_000,
+    );
+    const [claim] = store.claimDue({ workerId: "w1", nowMs: 200_000, limit: 1 });
+    assert.ok(claim);
+    store.beginInvocation(claim.invocation.id, claim.ownershipToken, 200_010, {
+      pid: process.pid,
+      startToken: "tok-c",
+    });
+    store.completeInvocation({
+      id: claim.invocation.id,
+      ownershipToken: claim.ownershipToken,
+      status: INVOCATION_STATUSES.completed,
+      nowMs: 205_000,
+      threadId: "t-done",
+      outputExcerpt: "SECRET_BODY_MUST_NOT_LEAK",
+    });
+
+    const desktops: DesktopNotificationMessage[] = [];
+    const webhooks: Array<Record<string, unknown>> = [];
+    const first = await dispatchCompletionNotifications({
+      store,
+      completion: {
+        source: COMPLETION_NOTIFICATION_SOURCES.scheduled,
+        scheduleId: schedule.id,
+        scheduleName: schedule.name,
+        invocationId: claim.invocation.id,
+        attempt: 1,
+        completedAtMs: 205_000,
+        durationMs: 4_990,
+      },
+      notifyOnComplete: "on",
+      config: {
+        desktop: true,
+        onComplete: false,
+        cooldownMs: 1_800_000,
+        webhookUrl: "https://hook.example.test/json",
+        webhookFormat: "json",
+      },
+      deps: {
+        now: () => 205_000,
+        sendDesktop: async (msg) => {
+          desktops.push(msg);
+        },
+        fetchFn: (async (_url, init) => {
+          webhooks.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return new Response("ok", { status: 200 });
+        }) as typeof fetch,
+      },
+    });
+    assert.deepEqual(first, { enabled: true, claimed: true, desktopSent: true, webhookSent: true });
+    assert.equal(desktops.length, 1);
+    assert.equal(webhooks.length, 1);
+    assert.equal(webhooks[0]?.event, "schedule.run_completed");
+    assert.equal(JSON.stringify(webhooks[0]).includes("SECRET_BODY_MUST_NOT_LEAK"), false);
+    assert.equal((desktops[0]?.body ?? "").includes("SECRET_BODY_MUST_NOT_LEAK"), false);
+
+    // 同一 (invocationId, attempt) 再次派发：原子 CAS 拒绝重复发送
+    const duplicate = await dispatchCompletionNotifications({
+      store,
+      completion: {
+        source: COMPLETION_NOTIFICATION_SOURCES.scheduled,
+        scheduleId: schedule.id,
+        scheduleName: schedule.name,
+        invocationId: claim.invocation.id,
+        attempt: 1,
+        completedAtMs: 205_001,
+      },
+      notifyOnComplete: "on",
+      config: {
+        desktop: true,
+        onComplete: true,
+        cooldownMs: 1_800_000,
+        webhookFormat: "json",
+      },
+      deps: {
+        sendDesktop: async (msg) => {
+          desktops.push(msg);
+        },
+      },
+    });
+    assert.deepEqual(duplicate, {
+      enabled: true,
+      claimed: false,
+      desktopSent: false,
+      webhookSent: false,
+    });
+    assert.equal(desktops.length, 1);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

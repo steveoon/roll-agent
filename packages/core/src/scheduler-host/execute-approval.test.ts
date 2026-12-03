@@ -1402,3 +1402,652 @@ test("runtime.approval.default=deny 预检直接返回 policyDenied 且不消费
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("审批续跑完成通知：双窗口最后两审批并发收尾每轮仅发一次、仅开桌面亦可达、跳过续跑/手跑/任务关闭均不误报、多轮 A→C 收尾正常触发", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "roll-completion-approval-e2e-")));
+  const workdir = join(root, "workspace");
+  const ledgerDir = join(root, "scheduler");
+  const threadsDir = join(root, "threads");
+  const previousHome = process.env.HOME;
+  process.env.HOME = root;
+
+  try {
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(workdir, { recursive: true });
+
+    const seedThread = async (threadId: string, title: string) => {
+      const threadStore = new runtime.ThreadStore(threadsDir);
+      try {
+        const engine = new runtime.ConversationEngine({
+          settings: {
+            maxSteps: 4,
+            turnTimeoutMs: 30_000,
+            compaction: DEFAULT_CONFIG.runtime.compaction,
+            shell: { ...DEFAULT_CONFIG.runtime.shell, enabled: false },
+            instructions: "off",
+          },
+          provider: "test",
+          modelName: "scripted-model",
+          model: createScriptedModel(() => textReplyParts("seed")).model,
+          sources: [],
+          store: threadStore,
+          hostMode: "background",
+          workdir,
+        });
+        const session = await engine.createSession({ id: threadId, title });
+        await session.close();
+        await engine.dispose();
+      } finally {
+        threadStore.close();
+      }
+    };
+
+    // 场景 1：双窗口并发收尾同轮最后两个审批 A & B（两个独立 ScheduleStore 连接同时执行 executeScheduledApproval）
+    await seedThread("thr-concurrent", "[定时] 双审批并发");
+    const store1 = new ScheduleStore(ledgerDir);
+    const store2 = new ScheduleStore(ledgerDir);
+    try {
+      const schedConcurrent = store1.createSchedule(
+        {
+          name: "双审批并发",
+          prompt: "执行 A 和 B",
+          cwd: workdir,
+          trigger: createIntervalTrigger("1h"),
+          fireImmediately: true,
+          notifyOnComplete: "on",
+        },
+        10_000,
+      );
+      const [claim] = store1.claimDue({ workerId: "w1", nowMs: 10_000, limit: 1 });
+      assert.ok(claim);
+      store1.beginInvocation(claim.invocation.id, claim.ownershipToken, 10_010, {
+        pid: process.pid,
+        startToken: "tok-conc",
+      });
+      store1.completeInvocation({
+        id: claim.invocation.id,
+        ownershipToken: claim.ownershipToken,
+        status: "needs_confirmation",
+        nowMs: 10_020,
+        threadId: "thr-concurrent",
+        threadsDir,
+        outputExcerpt: "wait",
+        pendingActions: ["roll.bash", "roll.bash"],
+        pendingApprovalActions: runtime.prepareScheduleApprovalActions([
+          {
+            agentName: "roll",
+            toolName: "bash",
+            input: { command: `touch "${join(workdir, "a.done")}"`, workdir },
+            reason: "需要确认 A",
+          },
+          {
+            agentName: "roll",
+            toolName: "bash",
+            input: { command: `touch "${join(workdir, "b.done")}"`, workdir },
+            reason: "需要确认 B",
+          },
+        ]),
+      });
+      const [approvalA, approvalB] = store1.listApprovalsByInvocation(
+        claim.invocation.id,
+        1,
+        10_025,
+      );
+      assert.ok(approvalA && approvalB);
+
+      const base = makeConfig(root, { "roll.bash": "confirm" });
+      const notifyConfig: RollConfig = {
+        ...base,
+        scheduler: {
+          ...base.scheduler,
+          notifications: {
+            desktop: true,
+            onComplete: false, // 由任务 notifyOnComplete="on" 覆盖开启
+            cooldownMs: 1_800_000,
+            webhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/conc",
+            webhookFormat: "feishu",
+          },
+        },
+      };
+
+      const desktops: DesktopNotificationMessage[] = [];
+      const feishuBodies: Array<Record<string, unknown>> = [];
+      const sharedNotifyDeps = {
+        sendDesktop: async (msg: DesktopNotificationMessage) => {
+          desktops.push(msg);
+        },
+        fetchFn: (async (_url: string | URL | Request, init?: RequestInit) => {
+          feishuBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return new Response(JSON.stringify({ code: 0 }), { status: 200 });
+        }) as typeof fetch,
+      };
+      const fakeResolveLlm = async () => ({
+        provider: "test",
+        modelName: "scripted-model",
+        model: createScriptedModel(() => textReplyParts("SECRET_CONT_BODY_NEVER_LEAK")).model,
+        toolSchemaPolicy: () => true,
+      });
+
+      const [resA, resB] = await Promise.all([
+        executeScheduledApproval({
+          store: store1,
+          runtime,
+          approvalId: approvalA.id,
+          loadConfigForApproval: () => notifyConfig,
+          resolveLlm: fakeResolveLlm,
+          notificationDeps: sharedNotifyDeps,
+          now: () => 11_000,
+        }),
+        executeScheduledApproval({
+          store: store2,
+          runtime,
+          approvalId: approvalB.id,
+          loadConfigForApproval: () => notifyConfig,
+          resolveLlm: fakeResolveLlm,
+          notificationDeps: sharedNotifyDeps,
+          now: () => 11_005,
+        }),
+      ]);
+      assert.equal(resA.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(resB.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(existsSync(join(workdir, "a.done")), true);
+      assert.equal(existsSync(join(workdir, "b.done")), true);
+      // 并发双窗口收尾，桌面与飞书均严格只发 1 次，且绝不泄露续跑正文
+      assert.equal(desktops.length, 1);
+      assert.equal(feishuBodies.length, 1);
+      assert.equal(feishuBodies[0]?.msg_type, "interactive");
+      const cardJson = JSON.stringify(feishuBodies[0]?.card);
+      assert.match(cardJson, /Roll 定时任务已完成/u);
+      assert.match(cardJson, /续跑完成/u);
+      assert.match(cardJson, /roll chat --view /u);
+      assert.equal(cardJson.includes("SECRET_CONT_BODY_NEVER_LEAK"), false);
+      assert.equal((desktops[0]?.body ?? "").includes("SECRET_CONT_BODY_NEVER_LEAK"), false);
+
+      // 场景 2：仅开桌面（无 Webhook）+ 多轮连续审批 A → C：A 续跑产生 C 时不发完成通知，C 续跑完成时仅发 1 次桌面完成提醒
+      await seedThread("thr-chain", "[定时] 多轮连续审批");
+      store1.createSchedule(
+        {
+          name: "多轮连续审批",
+          prompt: "A 然后 C",
+          cwd: workdir,
+          trigger: createIntervalTrigger("1h"),
+          fireImmediately: true,
+          notifyOnComplete: "inherit",
+        },
+        20_000,
+      );
+      const [chainClaim] = store1.claimDue({ workerId: "w1", nowMs: 20_000, limit: 1 });
+      assert.ok(chainClaim);
+      store1.beginInvocation(chainClaim.invocation.id, chainClaim.ownershipToken, 20_010, {
+        pid: process.pid,
+        startToken: "tok-chain",
+      });
+      store1.completeInvocation({
+        id: chainClaim.invocation.id,
+        ownershipToken: chainClaim.ownershipToken,
+        status: "needs_confirmation",
+        nowMs: 20_020,
+        threadId: "thr-chain",
+        threadsDir,
+        outputExcerpt: "wait-a",
+        pendingActions: ["roll.bash"],
+        pendingApprovalActions: runtime.prepareScheduleApprovalActions([
+          {
+            agentName: "roll",
+            toolName: "bash",
+            input: { command: `touch "${join(workdir, "chain-a.done")}"`, workdir },
+            reason: "阶段 A",
+          },
+        ]),
+      });
+      const [chainA] = store1.listApprovalsByInvocation(chainClaim.invocation.id, 1, 20_025);
+      assert.ok(chainA);
+
+      const desktopOnlyConfig: RollConfig = {
+        ...base,
+        scheduler: {
+          ...base.scheduler,
+          notifications: {
+            desktop: true,
+            onComplete: true,
+            cooldownMs: 1_800_000,
+            webhookFormat: "json",
+          },
+        },
+      };
+      const chainDesktops: DesktopNotificationMessage[] = [];
+      const chainStep1 = await executeScheduledApproval({
+        store: store1,
+        runtime,
+        approvalId: chainA.id,
+        loadConfigForApproval: () => desktopOnlyConfig,
+        resolveLlm: async () => ({
+          provider: "test",
+          modelName: "scripted-model",
+          model: createScriptedModel((_opts, callIdx) =>
+            callIdx === 0
+              ? toolCallParts("tc-c", "roll__bash", {
+                  command: `touch "${join(workdir, "chain-c.done")}"`,
+                  workdir,
+                })
+              : textReplyParts("需要继续确认 C"),
+          ).model,
+          toolSchemaPolicy: () => true,
+        }),
+        notificationDeps: {
+          sendDesktop: async (msg) => {
+            chainDesktops.push(msg);
+          },
+        },
+        now: () => 21_000,
+      });
+      assert.equal(chainStep1.outcome, EXECUTE_APPROVAL_OUTCOMES.needsConfirmation);
+      assert.equal(chainStep1.followUpApprovals?.length, 1);
+      // 仅收到 C 的待放行桌面通知，没有收到完成通知
+      assert.equal(chainDesktops.filter((m) => m.title.includes("完成")).length, 0);
+
+      const chainC = chainStep1.followUpApprovals![0]!;
+      const chainStep2 = await executeScheduledApproval({
+        store: store1,
+        runtime,
+        approvalId: chainC.id,
+        loadConfigForApproval: () => desktopOnlyConfig,
+        resolveLlm: async () => ({
+          provider: "test",
+          modelName: "scripted-model",
+          model: createScriptedModel(() => textReplyParts("全部收尾完毕")).model,
+          toolSchemaPolicy: () => true,
+        }),
+        notificationDeps: {
+          sendDesktop: async (msg) => {
+            chainDesktops.push(msg);
+          },
+        },
+        now: () => 22_000,
+      });
+      assert.equal(chainStep2.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      const completionDesktops = chainDesktops.filter((m) => m.title.includes("续跑完成"));
+      assert.equal(completionDesktops.length, 1);
+      assert.match(completionDesktops[0]?.title ?? "", /多轮连续审批/u);
+
+      // 场景 3：仅执行不续跑（skipContinuation）与手动 run-now（mode=manual）与任务关闭（notifyOnComplete=off）均不发完成通知
+      const offDesktops: DesktopNotificationMessage[] = [];
+      const manualInv = store1.enqueueManualInvocation(schedConcurrent.id, 30_000);
+      const [manualClaim] = store1.claimDue({ workerId: "w1", nowMs: 30_000, limit: 1 });
+      assert.ok(manualClaim && manualClaim.invocation.id === manualInv.id);
+      store1.beginInvocation(manualInv.id, manualClaim.ownershipToken, 30_010, {
+        pid: process.pid,
+        startToken: "tok-manual",
+      });
+      await seedThread("thr-manual", "[定时] 手动运行");
+      store1.completeInvocation({
+        id: manualInv.id,
+        ownershipToken: manualClaim.ownershipToken,
+        status: "needs_confirmation",
+        nowMs: 30_020,
+        threadId: "thr-manual",
+        threadsDir,
+        outputExcerpt: "manual-wait",
+        pendingActions: ["roll.bash"],
+        pendingApprovalActions: runtime.prepareScheduleApprovalActions([
+          {
+            agentName: "roll",
+            toolName: "bash",
+            input: { command: `touch "${join(workdir, "manual.done")}"`, workdir },
+            reason: "手动试跑",
+          },
+        ]),
+      });
+      const [manualApproval] = store1.listApprovalsByInvocation(manualInv.id, 1, 30_025);
+      assert.ok(manualApproval);
+      const manualRes = await executeScheduledApproval({
+        store: store1,
+        runtime,
+        approvalId: manualApproval.id,
+        loadConfigForApproval: () => desktopOnlyConfig,
+        resolveLlm: fakeResolveLlm,
+        notificationDeps: {
+          sendDesktop: async (msg) => {
+            offDesktops.push(msg);
+          },
+        },
+        now: () => 31_000,
+      });
+      assert.equal(manualRes.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(offDesktops.length, 0);
+
+      // skipContinuation（仅执行不续跑）不发完成通知
+      const schedSkip = store1.createSchedule(
+        {
+          name: "仅执行不续跑任务",
+          prompt: "p",
+          cwd: workdir,
+          trigger: createIntervalTrigger("1h"),
+          fireImmediately: true,
+          notifyOnComplete: "on",
+        },
+        35_000,
+      );
+      const [skipClaim] = store1.claimDue({ workerId: "w1", nowMs: 35_000, limit: 1 });
+      assert.ok(skipClaim && skipClaim.schedule.id === schedSkip.id);
+      store1.beginInvocation(skipClaim.invocation.id, skipClaim.ownershipToken, 35_010, {
+        pid: process.pid,
+        startToken: "tok-skip",
+      });
+      await seedThread("thr-skip", "[定时] 仅执行不续跑任务");
+      store1.completeInvocation({
+        id: skipClaim.invocation.id,
+        ownershipToken: skipClaim.ownershipToken,
+        status: "needs_confirmation",
+        nowMs: 35_020,
+        threadId: "thr-skip",
+        threadsDir,
+        outputExcerpt: "skip-wait",
+        pendingActions: ["roll.bash"],
+        pendingApprovalActions: runtime.prepareScheduleApprovalActions([
+          {
+            agentName: "roll",
+            toolName: "bash",
+            input: { command: `touch "${join(workdir, "skip.done")}"`, workdir },
+            reason: "跳过续跑测试",
+          },
+        ]),
+      });
+      const [skipApproval] = store1.listApprovalsByInvocation(skipClaim.invocation.id, 1, 35_025);
+      assert.ok(skipApproval);
+      const skipRes = await executeScheduledApproval({
+        store: store1,
+        runtime,
+        approvalId: skipApproval.id,
+        skipContinuation: true,
+        loadConfigForApproval: () => desktopOnlyConfig,
+        resolveLlm: fakeResolveLlm,
+        notificationDeps: {
+          sendDesktop: async (msg) => {
+            offDesktops.push(msg);
+          },
+        },
+        now: () => 36_000,
+      });
+      assert.equal(skipRes.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(skipRes.approval.continuationStatus, "skipped");
+      assert.equal(existsSync(join(workdir, "skip.done")), true);
+      assert.equal(offDesktops.length, 0);
+
+      // notifyOnComplete="off" 抑制全局 onComplete=true
+      const schedOff = store1.createSchedule(
+        {
+          name: "关闭完成通知的任务",
+          prompt: "p",
+          cwd: workdir,
+          trigger: createIntervalTrigger("1h"),
+          fireImmediately: true,
+          notifyOnComplete: "off",
+        },
+        40_000,
+      );
+      const [offClaim] = store1.claimDue({ workerId: "w1", nowMs: 40_000, limit: 1 });
+      assert.ok(offClaim && offClaim.schedule.id === schedOff.id);
+      store1.beginInvocation(offClaim.invocation.id, offClaim.ownershipToken, 40_010, {
+        pid: process.pid,
+        startToken: "tok-off",
+      });
+      await seedThread("thr-off", "[定时] 关闭完成通知的任务");
+      store1.completeInvocation({
+        id: offClaim.invocation.id,
+        ownershipToken: offClaim.ownershipToken,
+        status: "needs_confirmation",
+        nowMs: 40_020,
+        threadId: "thr-off",
+        threadsDir,
+        outputExcerpt: "off-wait",
+        pendingActions: ["roll.bash"],
+        pendingApprovalActions: runtime.prepareScheduleApprovalActions([
+          {
+            agentName: "roll",
+            toolName: "bash",
+            input: { command: `touch "${join(workdir, "off.done")}"`, workdir },
+            reason: "关闭测试",
+          },
+        ]),
+      });
+      const [offApproval] = store1.listApprovalsByInvocation(offClaim.invocation.id, 1, 40_025);
+      assert.ok(offApproval);
+      const offRes = await executeScheduledApproval({
+        store: store1,
+        runtime,
+        approvalId: offApproval.id,
+        loadConfigForApproval: () => desktopOnlyConfig,
+        resolveLlm: fakeResolveLlm,
+        notificationDeps: {
+          sendDesktop: async (msg) => {
+            offDesktops.push(msg);
+          },
+        },
+        now: () => 41_000,
+      });
+      assert.equal(offRes.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(offDesktops.length, 0);
+
+      // 场景 4：同轮两项审批部分拒绝（先拒 A 再批 B vs 先批 B 再拒 A）两种顺序均不误报整轮完成
+      const mixedJsonEvents: Array<Record<string, unknown>> = [];
+      const mixedDesktops: DesktopNotificationMessage[] = [];
+      const mixedJsonConfig: RollConfig = {
+        ...base,
+        scheduler: {
+          ...base.scheduler,
+          notifications: {
+            desktop: true,
+            onComplete: true,
+            cooldownMs: 1_800_000,
+            webhookUrl: "https://hook.example.test/mixed",
+            webhookFormat: "json",
+          },
+        },
+      };
+      const mixedDeps = {
+        sendDesktop: async (msg: DesktopNotificationMessage) => {
+          mixedDesktops.push(msg);
+        },
+        fetchFn: (async (_url: string | URL | Request, init?: RequestInit) => {
+          mixedJsonEvents.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return new Response("ok", { status: 200 });
+        }) as typeof fetch,
+      };
+      const setupTwoWriteApprovals = async (tag: string, nowBase: number) => {
+        const sched = store1.createSchedule(
+          {
+            name: `MIXED-${tag}`,
+            prompt: "写两个文件",
+            cwd: workdir,
+            trigger: createIntervalTrigger("1h"),
+            maxRounds: 1,
+            fireImmediately: true,
+            notifyOnComplete: "on",
+          },
+          nowBase,
+        );
+        const [cl] = store1.claimDue({ workerId: "w1", nowMs: nowBase, limit: 1 });
+        assert.ok(cl && cl.schedule.id === sched.id);
+        store1.beginInvocation(cl.invocation.id, cl.ownershipToken, nowBase + 10, {
+          pid: process.pid,
+          startToken: `tok-${tag}`,
+        });
+        await seedThread(`thr-mixed-${tag}`, `[定时] MIXED-${tag}`);
+        store1.completeInvocation({
+          id: cl.invocation.id,
+          ownershipToken: cl.ownershipToken,
+          status: "needs_confirmation",
+          nowMs: nowBase + 20,
+          threadId: `thr-mixed-${tag}`,
+          threadsDir,
+          outputExcerpt: "wait-two",
+          pendingActions: ["roll.bash", "roll.bash"],
+          pendingApprovalActions: runtime.prepareScheduleApprovalActions([
+            {
+              agentName: "roll",
+              toolName: "bash",
+              input: { command: `touch "${join(workdir, `mixed-${tag}-a.done`)}"`, workdir },
+              reason: "配置要求确认",
+            },
+            {
+              agentName: "roll",
+              toolName: "bash",
+              input: { command: `touch "${join(workdir, `mixed-${tag}-b.done`)}"`, workdir },
+              reason: "配置要求确认",
+            },
+          ]),
+        });
+        const [apA, apB] = store1.listApprovalsByInvocation(cl.invocation.id, 1, nowBase + 25);
+        assert.ok(apA && apB);
+        return { apA, apB };
+      };
+
+      // 顺序 1：先拒绝 A，再批准 B 并续跑完成 → 0 次完成通知
+      const order1 = await setupTwoWriteApprovals("reject-then-approve", 50_000);
+      const rej1 = store1.rejectApproval({ id: order1.apA.id, note: "跳过 A", nowMs: 50_100 });
+      assert.equal(rej1.outcome, "rejected");
+      const app1 = await executeScheduledApproval({
+        store: store1,
+        runtime,
+        approvalId: order1.apB.id,
+        loadConfigForApproval: () => mixedJsonConfig,
+        resolveLlm: fakeResolveLlm,
+        notificationDeps: mixedDeps,
+        now: () => 50_200,
+      });
+      assert.equal(app1.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(existsSync(join(workdir, "mixed-reject-then-approve-a.done")), false);
+      assert.equal(existsSync(join(workdir, "mixed-reject-then-approve-b.done")), true);
+      assert.equal(mixedDesktops.length, 0);
+      assert.equal(mixedJsonEvents.length, 0);
+
+      // 顺序 2：先批准 B 并续跑完成，再拒绝 A → 最终账本一致，同样 0 次完成通知
+      const order2 = await setupTwoWriteApprovals("approve-then-reject", 60_000);
+      const app2 = await executeScheduledApproval({
+        store: store1,
+        runtime,
+        approvalId: order2.apB.id,
+        loadConfigForApproval: () => mixedJsonConfig,
+        resolveLlm: fakeResolveLlm,
+        notificationDeps: mixedDeps,
+        now: () => 60_100,
+      });
+      assert.equal(app2.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      const rej2 = store1.rejectApproval({ id: order2.apA.id, note: "跳过 A", nowMs: 60_200 });
+      assert.equal(rej2.outcome, "rejected");
+      assert.equal(existsSync(join(workdir, "mixed-approve-then-reject-a.done")), false);
+      assert.equal(existsSync(join(workdir, "mixed-approve-then-reject-b.done")), true);
+      assert.equal(mixedDesktops.length, 0);
+      assert.equal(mixedJsonEvents.length, 0);
+
+      // 场景 5：共 2 轮任务：第 1 轮挂起等审批、第 2 轮自动完成（任务累计 2/2 已结束），之后再放行第 1 轮，
+      // 补发的第 1 轮必须携带 rounds={round:1,max:2,isFinal:false}，桌面与飞书绝不将其说成第 2/2 轮或最后一轮
+      const lateSched = store1.createSchedule(
+        {
+          name: "REPLAY",
+          prompt: "每分钟一次共两轮",
+          cwd: workdir,
+          trigger: createIntervalTrigger("1m"),
+          maxRounds: 2,
+          fireImmediately: true,
+          notifyOnComplete: "on",
+        },
+        70_000,
+      );
+      const [round1Claim] = store1.claimDue({ workerId: "w1", nowMs: 70_000, limit: 1 });
+      assert.ok(round1Claim && round1Claim.schedule.id === lateSched.id);
+      assert.equal(round1Claim.invocation.roundNumber, 1);
+      store1.beginInvocation(round1Claim.invocation.id, round1Claim.ownershipToken, 70_010, {
+        pid: process.pid,
+        startToken: "tok-late-r1",
+      });
+      await seedThread("thr-late-r1", "[定时] REPLAY");
+      store1.completeInvocation({
+        id: round1Claim.invocation.id,
+        ownershipToken: round1Claim.ownershipToken,
+        status: "needs_confirmation",
+        nowMs: 70_020,
+        threadId: "thr-late-r1",
+        threadsDir,
+        outputExcerpt: "round 1 waiting",
+        pendingActions: ["roll.bash"],
+        pendingApprovalActions: runtime.prepareScheduleApprovalActions([
+          {
+            agentName: "roll",
+            toolName: "bash",
+            input: { command: `touch "${join(workdir, "late-r1.done")}"`, workdir },
+            reason: "配置要求确认",
+          },
+        ]),
+      });
+      const [round1Approval] = store1.listApprovalsByInvocation(
+        round1Claim.invocation.id,
+        1,
+        70_025,
+      );
+      assert.ok(round1Approval);
+
+      // 第 2 轮自动触发并直接完成（任务累计 roundsStarted 变为 2，status 变为 completed）
+      const [round2Claim] = store1.claimDue({ workerId: "w1", nowMs: 130_000, limit: 1 });
+      assert.ok(round2Claim && round2Claim.schedule.id === lateSched.id);
+      assert.equal(round2Claim.invocation.roundNumber, 2);
+      store1.beginInvocation(round2Claim.invocation.id, round2Claim.ownershipToken, 130_010, {
+        pid: process.pid,
+        startToken: "tok-late-r2",
+      });
+      store1.completeInvocation({
+        id: round2Claim.invocation.id,
+        ownershipToken: round2Claim.ownershipToken,
+        status: "completed",
+        nowMs: 130_050,
+        threadId: "thr-late-r2",
+        outputExcerpt: "round 2 done",
+      });
+      const exhaustedSchedule = store1.getSchedule(lateSched.id);
+      assert.equal(exhaustedSchedule?.roundsStarted, 2);
+      assert.equal(exhaustedSchedule?.status, "completed");
+
+      // 现在才放行第 1 轮审批：验证 JSON 与桌面/飞书卡片均准确显示第 1/2 轮，而非第 2/2 轮或最后一轮
+      const lateDesktops: DesktopNotificationMessage[] = [];
+      const lateJsonPayloads: Array<Record<string, unknown>> = [];
+      const lateRes = await executeScheduledApproval({
+        store: store1,
+        runtime,
+        approvalId: round1Approval.id,
+        loadConfigForApproval: () => mixedJsonConfig,
+        resolveLlm: fakeResolveLlm,
+        notificationDeps: {
+          sendDesktop: async (msg) => {
+            lateDesktops.push(msg);
+          },
+          fetchFn: (async (_url: string | URL | Request, init?: RequestInit) => {
+            lateJsonPayloads.push(
+              JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+            );
+            return new Response("ok", { status: 200 });
+          }) as typeof fetch,
+        },
+        now: () => 131_000,
+      });
+      assert.equal(lateRes.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(lateDesktops.length, 1);
+      assert.equal(lateJsonPayloads.length, 1);
+      assert.deepEqual(lateJsonPayloads[0]?.rounds, { round: 1, max: 2, isFinal: false });
+      assert.match(lateDesktops[0]?.body ?? "", /第 1\/2 轮/u);
+      assert.equal((lateDesktops[0]?.body ?? "").includes("第 2/2 轮"), false);
+      assert.equal((lateDesktops[0]?.body ?? "").includes("最后一轮"), false);
+      assert.equal((lateDesktops[0]?.body ?? "").includes("已结束"), false);
+    } finally {
+      store1.close();
+      store2.close();
+    }
+  } finally {
+    if (previousHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previousHome;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+});

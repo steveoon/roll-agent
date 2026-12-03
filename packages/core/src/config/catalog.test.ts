@@ -99,7 +99,12 @@ describe("buildRollConfigCatalog", () => {
     };
     visit(catalog.root);
 
-    assert.equal(leaves.length, 78);
+    assert.equal(leaves.length, 79);
+    const onComplete = leaves.find(
+      (leaf) => leaf.path.join(".") === "scheduler.notifications.onComplete",
+    );
+    assert.ok(onComplete);
+    assert.equal(onComplete.kind, "boolean");
     const webhookSecret = leaves.find(
       (leaf) => leaf.path.join(".") === "scheduler.notifications.webhookSecret",
     );

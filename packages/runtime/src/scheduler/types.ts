@@ -8,6 +8,14 @@ export const SCHEDULE_STATUSES = {
 } as const;
 export type ScheduleStatus = (typeof SCHEDULE_STATUSES)[keyof typeof SCHEDULE_STATUSES];
 
+export const SCHEDULE_COMPLETION_NOTIFICATION_MODES = {
+  inherit: "inherit",
+  on: "on",
+  off: "off",
+} as const;
+export type ScheduleCompletionNotificationMode =
+  (typeof SCHEDULE_COMPLETION_NOTIFICATION_MODES)[keyof typeof SCHEDULE_COMPLETION_NOTIFICATION_MODES];
+
 export const INVOCATION_MODES = { scheduled: "scheduled", manual: "manual" } as const;
 export type InvocationMode = (typeof INVOCATION_MODES)[keyof typeof INVOCATION_MODES];
 
@@ -145,6 +153,7 @@ export interface ScheduleRecord {
   readonly maxRunMs: number | undefined;
   readonly maxRounds: number | undefined;
   readonly roundsStarted: number;
+  readonly notifyOnComplete: ScheduleCompletionNotificationMode;
   /** Latest automatic invocation, never a manual run; absent after history retention. */
   readonly lastScheduledRun?: Pick<InvocationRecord, "status" | "treeUnsettled">;
   readonly nextRunAtMs: number | undefined;
@@ -162,6 +171,8 @@ export interface InvocationRecord {
   readonly scheduledForMs: number;
   readonly attempt: number;
   readonly maxAttempts: number;
+  /** 1-based automatic round index captured at claim time; absent for manual runs or pre-v12 rows. */
+  readonly roundNumber?: number;
   readonly executor: ExecutorIdentity | undefined;
   readonly claimedBy: string | undefined;
   readonly leaseUntilMs: number | undefined;
@@ -242,6 +253,7 @@ export interface CreateScheduleInput {
   readonly authorityDigest?: string;
   readonly maxRunMs?: number;
   readonly maxRounds?: number;
+  readonly notifyOnComplete?: ScheduleCompletionNotificationMode;
 }
 
 export interface EnqueueManualInvocationOptions {

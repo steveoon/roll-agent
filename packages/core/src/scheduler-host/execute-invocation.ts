@@ -109,6 +109,11 @@ export interface ExecuteInvocationOptions {
     schedule: ScheduleRecord,
     approvals: readonly ScheduleApprovalRecord[],
   ) => Promise<void> | void;
+  readonly onInvocationCompleted?: (input: {
+    readonly schedule: ScheduleRecord;
+    readonly invocation: InvocationRecord;
+    readonly completedAtMs: number;
+  }) => Promise<void> | void;
   readonly executor?: ExecutorIdentity;
   readonly now?: () => number;
   readonly maxOutputExcerptChars?: number;
@@ -329,6 +334,23 @@ export async function executeInvocation(
       } catch {
         /* Best-effort notification must never fail invocation settlement. */
       }
+    }
+  }
+  if (
+    outcome.status === SCHEDULED_TURN_STATUSES.completed &&
+    options.stopSignal?.aborted !== true &&
+    options.onInvocationCompleted !== undefined
+  ) {
+    const latestSchedule = options.store.getSchedule(begun.schedule.id) ?? begun.schedule;
+    const latestInvocation = options.store.getInvocation(options.invocationId) ?? begun.invocation;
+    try {
+      await options.onInvocationCompleted({
+        schedule: latestSchedule,
+        invocation: latestInvocation,
+        completedAtMs,
+      });
+    } catch {
+      /* Best-effort notification must never fail invocation settlement. */
     }
   }
   return { kind: outcome.status, invocationId: options.invocationId, threadId: outcome.threadId };

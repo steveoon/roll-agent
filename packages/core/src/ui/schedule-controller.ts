@@ -1,5 +1,11 @@
-import { REJECT_APPROVAL_OUTCOMES, SCHEDULE_STATUSES } from "@roll-agent/runtime";
-import type { ScheduleStore, ScheduleRecord } from "@roll-agent/runtime";
+import {
+  REJECT_APPROVAL_OUTCOMES,
+  SCHEDULE_COMPLETION_NOTIFICATION_MODES,
+  SCHEDULE_STATUSES,
+  type ScheduleCompletionNotificationMode,
+  type ScheduleRecord,
+  type ScheduleStore,
+} from "@roll-agent/runtime";
 import {
   serializeApproval,
   serializeInvocation,
@@ -48,6 +54,7 @@ export type ScheduleLedger = Pick<
   | "reconcileStaleRunningApprovals"
   | "rejectApproval"
   | "setScheduleStatus"
+  | "setScheduleNotifyOnComplete"
   | "resumeSchedule"
   | "extendSchedule"
   | "finalizeCancellation"
@@ -158,6 +165,23 @@ function parseCancelRequest(request: unknown): CancelRequest {
     throw new RollUiScheduleRequestError("kill 必须是布尔值。");
   }
   return { id, kill };
+}
+
+function parseNotifyOnCompleteRequest(request: unknown): {
+  readonly id: string;
+  readonly notifyOnComplete: ScheduleCompletionNotificationMode;
+} {
+  if (!isRecord(request)) {
+    throw new RollUiScheduleRequestError("请求需要包含定时任务完成通知参数的 JSON 对象。");
+  }
+  const id = parseId(request.id, "定时任务 id");
+  const mode = request.notifyOnComplete;
+  const allowed = Object.values(SCHEDULE_COMPLETION_NOTIFICATION_MODES);
+  const matched = typeof mode === "string" ? allowed.find((item) => item === mode) : undefined;
+  if (matched === undefined) {
+    throw new RollUiScheduleRequestError(`notifyOnComplete 必须是 ${allowed.join("/")}。`);
+  }
+  return { id, notifyOnComplete: matched };
 }
 
 function parseExtendRequest(request: unknown) {
@@ -417,6 +441,25 @@ export function createRollUiScheduleController(
             requestId: parsed.requestId,
             authorityChanged: result.extended && schedule.authorityDigest !== digest,
             schedule: serializeSchedule(result.schedule),
+          };
+        }),
+      );
+    },
+    setNotifyOnComplete: async (request) => {
+      const parsed = parseNotifyOnCompleteRequest(request);
+      return mutate(() =>
+        withLedger((ledger) => {
+          const updated = ledger.setScheduleNotifyOnComplete(
+            parsed.id,
+            parsed.notifyOnComplete,
+            Date.now(),
+          );
+          if (updated === undefined) {
+            throw new Error(`定时任务 ${parsed.id} 不存在；刷新列表后重试`);
+          }
+          return {
+            ok: true as const,
+            schedule: serializeSchedule(updated),
           };
         }),
       );

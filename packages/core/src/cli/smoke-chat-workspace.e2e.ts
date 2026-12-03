@@ -321,6 +321,7 @@ globalThis.fetch = (input, options) => {
                         cwd: b,
                         rounds: 1,
                         maxRun: "1m",
+                        notifyOnComplete: null,
                       }),
                     },
                   },

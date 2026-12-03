@@ -780,3 +780,423 @@ test("ScheduleStore 兼容缺 preconditions_json 列的早期 v11 账本：只�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("ScheduleStore v11→v12 只读兼容与自动迁移：旧库缺 notify_on_complete 兜底 inherit，写打开无缝迁移并支持任务级覆盖", () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-sched-v11-to-v12-"));
+  try {
+    const dbPath = join(dir, "schedules.db");
+    const raw = new DatabaseSync(dbPath);
+    raw.exec(`
+      PRAGMA user_version = 11;
+      CREATE TABLE schedules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        trigger_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        authority_digest TEXT,
+        host_context TEXT,
+        max_run_ms INTEGER,
+        max_rounds INTEGER,
+        rounds_started INTEGER NOT NULL DEFAULT 0,
+        next_run_at INTEGER,
+        last_run_at INTEGER,
+        last_error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE invocations (
+        id TEXT PRIMARY KEY,
+        schedule_id TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        scheduled_for INTEGER NOT NULL,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 3,
+        executor_pid INTEGER,
+        executor_start_token TEXT,
+        executor_probed_at INTEGER,
+        claimed_by TEXT,
+        ownership_token TEXT,
+        lease_until INTEGER,
+        retry_at INTEGER,
+        thread_id TEXT,
+        output_excerpt TEXT,
+        error TEXT,
+        pending_actions_json TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        started_at INTEGER,
+        finished_at INTEGER,
+        tree_tracked_pgids TEXT,
+        tree_unsettled INTEGER NOT NULL DEFAULT 0,
+        tree_survivor_pids TEXT
+      );
+      INSERT INTO schedules (
+        id, name, prompt, cwd, trigger_json, status, rounds_started, created_at, updated_at
+      ) VALUES (
+        'sched_v11', '旧版巡检', 'check', '/tmp', '{"kind":"interval","everyMs":60000}', 'active', 1, 1000, 1000
+      );
+      INSERT INTO invocations (
+        id, schedule_id, mode, status, scheduled_for, attempt, max_attempts, created_at
+      ) VALUES (
+        'inv_v11', 'sched_v11', 'scheduled', 'needs_confirmation', 1000, 1, 3, 1000
+      );
+    `);
+    raw.close();
+
+    // 只读打开 v11 账本不改版本号，且 notifyOnComplete 安全兜底 inherit、旧 invocation 无 roundNumber
+    const ro = new ScheduleStore(dir, { readOnly: true });
+    try {
+      const legacy = ro.getSchedule("sched_v11");
+      assert.equal(legacy?.notifyOnComplete, "inherit");
+      assert.equal(ro.getInvocation("inv_v11")?.roundNumber, undefined);
+    } finally {
+      ro.close();
+    }
+    const checkVersion = new DatabaseSync(dbPath, { readOnly: true });
+    assert.equal(
+      (checkVersion.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+      11,
+    );
+    checkVersion.close();
+
+    // 写打开自动迁移至 v12，支持更新 notifyOnComplete 并补齐 round_number 列（旧行仍为 undefined）
+    const rw = new ScheduleStore(dir);
+    try {
+      assert.equal(rw.getInvocation("inv_v11")?.roundNumber, undefined);
+      const updated = rw.setScheduleNotifyOnComplete("sched_v11", "on", 2_000);
+      assert.equal(updated?.notifyOnComplete, "on");
+      const dupWithDifferentNotify = rw.createScheduleIdempotent(
+        {
+          name: "旧版巡检",
+          prompt: "check",
+          cwd: "/tmp",
+          trigger: createIntervalTrigger("1m"),
+          notifyOnComplete: "off",
+        },
+        2_500,
+      );
+      assert.equal(dupWithDifferentNotify.created, true);
+      assert.equal(dupWithDifferentNotify.schedule.notifyOnComplete, "off");
+    } finally {
+      rw.close();
+    }
+    const migratedVersion = new DatabaseSync(dbPath, { readOnly: true });
+    assert.equal(
+      (migratedVersion.prepare("PRAGMA user_version").get() as { user_version: number })
+        .user_version,
+      SCHEDULER_SCHEMA_VERSION,
+    );
+    migratedVersion.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ScheduleStore.claimInvocationCompletionNotification 原子 CAS 保证双窗口并发收尾每轮最多一次，且阻止未决项与手动 run-now", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-sched-completion-claim-"));
+  const store1 = new ScheduleStore(dir);
+  const store2 = new ScheduleStore(dir);
+  try {
+    const schedule = store1.createSchedule(
+      {
+        name: "并发双审批收尾",
+        prompt: "执行 A 和 B",
+        cwd: dir,
+        trigger: createIntervalTrigger("1h"),
+        fireImmediately: true,
+        notifyOnComplete: "on",
+      },
+      1_000,
+    );
+
+    // 1. 自动调度轮次同时产生 A、B 两个待审批项，且 claimDue 持久化 1-based roundNumber
+    const [claim] = store1.claimDue({ workerId: "w1", nowMs: 1_000, limit: 1 });
+    assert.ok(claim);
+    assert.equal(claim.invocation.roundNumber, 1);
+    store1.beginInvocation(claim.invocation.id, claim.ownershipToken, 1_010, {
+      pid: process.pid,
+      startToken: "tok-1",
+    });
+    store1.completeInvocation({
+      id: claim.invocation.id,
+      ownershipToken: claim.ownershipToken,
+      status: INVOCATION_STATUSES.needsConfirmation,
+      nowMs: 1_020,
+      threadId: "t-1",
+      threadsDir: dir,
+      outputExcerpt: "needs approval",
+      pendingActions: ["roll.bash", "roll.write_file"],
+      pendingApprovalActions: prepareScheduleApprovalActions([
+        { agentName: "roll", toolName: "bash", input: { command: "echo a" }, reason: "cmd" },
+        {
+          agentName: "roll",
+          toolName: "write_file",
+          input: { file_path: "a.txt", content: "hi" },
+          reason: "write",
+        },
+      ]),
+    });
+    const approvals = store1.listApprovalsByInvocation(claim.invocation.id, 1, 1_025);
+    assert.equal(approvals.length, 2);
+    const [a, b] = approvals;
+    assert.ok(a && b);
+
+    // 窗口 1 完成 A 并续跑成功，但 B 仍在 pending：不能认领完成通知
+    store1.beginApprovalExecution({
+      id: a.id,
+      executor: { pid: process.pid, startToken: "tok-a" },
+      nowMs: 1_030,
+    });
+    store1.finishApprovalExecution({
+      id: a.id,
+      status: SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded,
+      continuationStatus: SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running,
+      nowMs: 1_040,
+    });
+    store1.finishApprovalContinuation({
+      id: a.id,
+      status: SCHEDULE_APPROVAL_CONTINUATION_STATUSES.completed,
+      threadId: "t-cont-a",
+      nowMs: 1_050,
+    });
+    assert.equal(
+      store1.claimInvocationCompletionNotification(claim.invocation.id, 1, 1_050),
+      false,
+    );
+
+    // 窗口 2 批准并完成 B；此时两个连接并发尝试认领同一轮的完成通知，必须严格有且仅有 1 个成功
+    store2.beginApprovalExecution({
+      id: b.id,
+      executor: { pid: process.pid, startToken: "tok-b" },
+      nowMs: 1_060,
+    });
+    store2.finishApprovalExecution({
+      id: b.id,
+      status: SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded,
+      continuationStatus: SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running,
+      nowMs: 1_070,
+    });
+    store2.finishApprovalContinuation({
+      id: b.id,
+      status: SCHEDULE_APPROVAL_CONTINUATION_STATUSES.completed,
+      threadId: "t-cont-b",
+      nowMs: 1_080,
+    });
+    const [win1, win2] = await Promise.all([
+      Promise.resolve().then(() =>
+        store1.claimInvocationCompletionNotification(claim.invocation.id, 1, 1_081),
+      ),
+      Promise.resolve().then(() =>
+        store2.claimInvocationCompletionNotification(claim.invocation.id, 1, 1_081),
+      ),
+    ]);
+    assert.equal(Number(win1) + Number(win2), 1);
+    assert.equal(
+      store1.claimInvocationCompletionNotification(claim.invocation.id, 1, 1_082),
+      false,
+    );
+
+    // 2. 手动 run-now 无 roundNumber 且即使成功完成也绝不能认领完成通知
+    const manual = store1.enqueueManualInvocation(schedule.id, 2_000);
+    assert.equal(manual.roundNumber, undefined);
+    const [manualClaim] = store1.claimDue({ workerId: "w1", nowMs: 2_001, limit: 1 });
+    assert.ok(manualClaim);
+    assert.equal(manualClaim.invocation.roundNumber, undefined);
+    store1.beginInvocation(manual.id, manualClaim.ownershipToken, 2_002, {
+      pid: process.pid,
+      startToken: "tok-m",
+    });
+    store1.completeInvocation({
+      id: manual.id,
+      ownershipToken: manualClaim.ownershipToken,
+      status: INVOCATION_STATUSES.completed,
+      nowMs: 2_010,
+      threadId: "t-manual",
+      outputExcerpt: "manual done",
+    });
+    assert.equal(store1.claimInvocationCompletionNotification(manual.id, 1, 2_010), false);
+  } finally {
+    store1.close();
+    store2.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ScheduleStore.claimInvocationCompletionNotification 对部分拒绝/过期/失败/跳过顺序无关地拦截，且保留 A→C 连续放行与多轮 roundNumber", () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-sched-completion-partial-"));
+  const store = new ScheduleStore(dir);
+  try {
+    const createTwoApprovalRound = (name: string, startMs: number) => {
+      const sched = store.createSchedule(
+        {
+          name,
+          prompt: "执行两项写文件",
+          cwd: dir,
+          trigger: createIntervalTrigger("1m"),
+          maxRounds: 2,
+          fireImmediately: true,
+          notifyOnComplete: "on",
+        },
+        startMs,
+      );
+      const [claim] = store.claimDue({ workerId: "w1", nowMs: startMs, limit: 1 });
+      assert.ok(claim);
+      store.beginInvocation(claim.invocation.id, claim.ownershipToken, startMs + 10, {
+        pid: process.pid,
+        startToken: `tok-${name}`,
+      });
+      store.completeInvocation({
+        id: claim.invocation.id,
+        ownershipToken: claim.ownershipToken,
+        status: INVOCATION_STATUSES.needsConfirmation,
+        nowMs: startMs + 20,
+        threadId: `t-${name}`,
+        threadsDir: dir,
+        outputExcerpt: "wait",
+        pendingActions: ["roll.write_file", "roll.write_file"],
+        pendingApprovalActions: prepareScheduleApprovalActions([
+          {
+            agentName: "roll",
+            toolName: "write_file",
+            input: { file_path: `${name}-a.txt`, content: "a" },
+            reason: "配置要求确认",
+          },
+          {
+            agentName: "roll",
+            toolName: "write_file",
+            input: { file_path: `${name}-b.txt`, content: "b" },
+            reason: "配置要求确认",
+          },
+        ]),
+        approvalTtlMs: 1_000,
+      });
+      const approvals = store.listApprovalsByInvocation(claim.invocation.id, 1, startMs + 25);
+      assert.equal(approvals.length, 2);
+      return { sched, claim, a: approvals[0]!, b: approvals[1]! };
+    };
+
+    const completeApproval = (
+      id: string,
+      nowMs: number,
+      status: "completed" | "needs_confirmation" | "skipped" | "failed" = "completed",
+    ) => {
+      store.beginApprovalExecution({
+        id,
+        executor: { pid: process.pid, startToken: `exec-${id}` },
+        nowMs,
+      });
+      store.finishApprovalExecution({
+        id,
+        status: SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded,
+        continuationStatus:
+          status === "skipped"
+            ? SCHEDULE_APPROVAL_CONTINUATION_STATUSES.skipped
+            : SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running,
+        nowMs: nowMs + 10,
+      });
+      if (status !== "skipped") {
+        store.finishApprovalContinuation({
+          id,
+          status,
+          threadId: `cont-${id}`,
+          nowMs: nowMs + 20,
+        });
+      }
+    };
+
+    // 1. 先拒 A 再批 B：不得认领整轮完成
+    const rejectFirst = createTwoApprovalRound("reject-first", 10_000);
+    store.rejectApproval({ id: rejectFirst.a.id, note: "不需要 A", nowMs: 10_050 });
+    completeApproval(rejectFirst.b.id, 10_060, "completed");
+    assert.equal(
+      store.claimInvocationCompletionNotification(rejectFirst.claim.invocation.id, 1, 10_100),
+      false,
+    );
+
+    // 2. 先批 B 再拒 A：最终账本相同，同样不得认领整轮完成
+    const approveFirst = createTwoApprovalRound("approve-first", 20_000);
+    completeApproval(approveFirst.b.id, 20_050, "completed");
+    assert.equal(
+      store.claimInvocationCompletionNotification(approveFirst.claim.invocation.id, 1, 20_080),
+      false,
+    );
+    store.rejectApproval({ id: approveFirst.a.id, note: "不需要 A", nowMs: 20_090 });
+    assert.equal(
+      store.claimInvocationCompletionNotification(approveFirst.claim.invocation.id, 1, 20_100),
+      false,
+    );
+
+    // 3. A 已过有效期（即使数据库里尚未主动刷 expired），批 B 也不得误报整轮完成
+    const expiredSibling = createTwoApprovalRound("expired-sibling", 30_000);
+    completeApproval(expiredSibling.b.id, 30_050, "completed");
+    assert.equal(
+      store.claimInvocationCompletionNotification(expiredSibling.claim.invocation.id, 1, 35_000),
+      false,
+    );
+
+    // 4. A 仅执行不续跑（skipped），批 B 完整续跑也不得误报整轮完成
+    const skippedSibling = createTwoApprovalRound("skipped-sibling", 40_000);
+    completeApproval(skippedSibling.a.id, 40_050, "skipped");
+    completeApproval(skippedSibling.b.id, 40_100, "completed");
+    assert.equal(
+      store.claimInvocationCompletionNotification(skippedSibling.claim.invocation.id, 1, 40_150),
+      false,
+    );
+
+    // 5. 正常 A→C 连续放行：A 停在 needs_confirmation 时不发，C 完成后严格认领 1 次
+    const chain = createTwoApprovalRound("chain", 50_000);
+    completeApproval(chain.a.id, 50_050, "needs_confirmation");
+    completeApproval(chain.b.id, 50_100, "needs_confirmation");
+    // 仅有 needs_confirmation、无任何 completed 续跑项时不得误报
+    assert.equal(
+      store.claimInvocationCompletionNotification(chain.claim.invocation.id, 1, 50_150),
+      false,
+    );
+    const [followUpC] = store.createFollowUpApprovals({
+      scheduleId: chain.sched.id,
+      scheduleName: chain.sched.name,
+      invocationId: chain.claim.invocation.id,
+      attempt: 1,
+      threadId: "cont-a",
+      threadsDir: dir,
+      cwd: dir,
+      actions: prepareScheduleApprovalActions([
+        {
+          agentName: "roll",
+          toolName: "write_file",
+          input: { file_path: "chain-c.txt", content: "c" },
+          reason: "续跑新写入",
+        },
+      ]),
+      nowMs: 50_160,
+    });
+    assert.ok(followUpC);
+    // C 仍 pending 时不发
+    assert.equal(
+      store.claimInvocationCompletionNotification(chain.claim.invocation.id, 1, 50_170),
+      false,
+    );
+    completeApproval(followUpC.id, 50_200, "completed");
+    assert.equal(
+      store.claimInvocationCompletionNotification(chain.claim.invocation.id, 1, 50_250),
+      true,
+    );
+    assert.equal(
+      store.claimInvocationCompletionNotification(chain.claim.invocation.id, 1, 50_260),
+      false,
+    );
+
+    // 6. 第 2 轮 claimDue 独立记录 roundNumber = 2，不污染第 1 轮的 roundNumber = 1
+    assert.equal(store.getInvocation(chain.claim.invocation.id)?.roundNumber, 1);
+    const secondClaims = store.claimDue({ workerId: "w1", nowMs: 120_000, limit: 10 });
+    const secondClaim = secondClaims.find((c) => c.schedule.id === chain.sched.id);
+    assert.ok(secondClaim);
+    assert.equal(secondClaim.invocation.roundNumber, 2);
+    assert.equal(store.getInvocation(chain.claim.invocation.id)?.roundNumber, 1);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -189,6 +189,7 @@ function toScheduleView(record: ScheduleRecord): ScheduleToolScheduleView {
     status: record.status,
     rounds: { max: record.maxRounds ?? null, started: record.roundsStarted },
     roundsDisplay: describeScheduleRounds(record),
+    notifyOnComplete: record.notifyOnComplete,
     trigger: {
       ...(record.trigger.kind === "interval" ? { everyMs: record.trigger.everyMs } : {}),
       display: describeTrigger(record.trigger),
@@ -216,6 +217,7 @@ function toListItem(record: ScheduleRecord): ScheduleToolListItem {
     status: record.status,
     rounds: { max: record.maxRounds ?? null, started: record.roundsStarted },
     roundsDisplay: describeScheduleRounds(record),
+    notifyOnComplete: record.notifyOnComplete,
     trigger: describeTrigger(record.trigger),
     timeZone:
       record.trigger.kind === "calendar"
@@ -448,6 +450,9 @@ export function createScheduleToolBinding(
           everyDisplay: describeTrigger(trigger),
           maxRunMs,
           maxRounds: request.rounds,
+          ...(request.notifyOnComplete === undefined
+            ? {}
+            : { notifyOnComplete: request.notifyOnComplete }),
           maxRunDisplay: formatDuration(maxRunMs ?? SCHEDULER_LIMITS.maxRunMs),
           dataDir: ledger.dataDir,
           authorityDigest: resolveAuthorityDigest(cwd, hostContext),
@@ -534,6 +539,9 @@ export function createScheduleToolBinding(
           authorityDigest: admission.authorityDigest,
           ...(admission.maxRounds === undefined ? {} : { maxRounds: admission.maxRounds }),
           ...(admission.maxRunMs !== undefined ? { maxRunMs: admission.maxRunMs } : {}),
+          ...(admission.notifyOnComplete === undefined
+            ? {}
+            : { notifyOnComplete: admission.notifyOnComplete }),
         });
         return {
           ok: true,

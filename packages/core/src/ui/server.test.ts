@@ -885,6 +885,14 @@ describe("startRollUiServer schedule routes", () => {
       kill: true,
     });
     assert.equal(cancel.status, 200);
+    const notify = await mutate(
+      server,
+      "/api/schedule/notify-on-complete",
+      session.cookie,
+      session.csrfToken,
+      { id: "sched-1", notifyOnComplete: "on" },
+    );
+    assert.equal(notify.status, 200);
     const tested = await mutate(
       server,
       "/api/schedule/notifications/test",
@@ -904,6 +912,7 @@ describe("startRollUiServer schedule routes", () => {
       "uninstallService",
       "pauseSchedule",
       "cancelInvocation",
+      "setNotifyOnComplete",
       "testNotification",
     ]);
     assert.deepEqual(schedule.requests, [
@@ -911,6 +920,7 @@ describe("startRollUiServer schedule routes", () => {
       {},
       { id: "sched-1" },
       { id: "inv-1", kill: true },
+      { id: "sched-1", notifyOnComplete: "on" },
     ]);
   });
 
@@ -1035,6 +1045,10 @@ function createFakeScheduleController(
     extendSchedule: (request) => {
       requests.push(request);
       return record("extendSchedule", { ok: true });
+    },
+    setNotifyOnComplete: (request) => {
+      requests.push(request);
+      return record("setNotifyOnComplete", { ok: true });
     },
     cancelInvocation: (request) => {
       requests.push(request);

@@ -48,6 +48,8 @@ const schedule: SerializedSchedule = {
   maxRunMs: undefined,
   rounds: { max: null, started: 0 },
   roundsDisplay: "不限轮数（已触发 0 轮）",
+  notifyOnComplete: "inherit",
+  notifyOnCompleteDisplay: "跟随全局",
   createdAt: "2026-08-27T08:00:00.000Z",
 };
 
@@ -62,6 +64,7 @@ const record: ScheduleRecord = {
   maxRunMs: undefined,
   maxRounds: undefined,
   roundsStarted: 0,
+  notifyOnComplete: "inherit",
   nextRunAtMs: Date.parse("2026-08-27T10:00:00.000Z"),
   lastRunAtMs: undefined,
   lastError: undefined,

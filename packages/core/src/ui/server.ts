@@ -154,6 +154,10 @@ const SCHEDULE_MUTATIONS: Readonly<Record<string, ScheduleMutation>> = {
     requiresBody: true,
     run: (controller, body) => controller.extendSchedule(body),
   },
+  "/api/schedule/notify-on-complete": {
+    requiresBody: true,
+    run: (controller, body) => controller.setNotifyOnComplete(body),
+  },
   "/api/schedule/cancel": {
     requiresBody: true,
     run: (controller, body) => controller.cancelInvocation(body),

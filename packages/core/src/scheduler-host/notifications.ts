@@ -1,6 +1,13 @@
 import { execFile } from "node:child_process";
 import { createHmac } from "node:crypto";
-import type { ScheduleApprovalRecord, ScheduleStore } from "@roll-agent/runtime";
+import {
+  SCHEDULE_COMPLETION_NOTIFICATION_MODES,
+  type InvocationRecord,
+  type ScheduleApprovalRecord,
+  type ScheduleCompletionNotificationMode,
+  type ScheduleRecord,
+  type ScheduleStore,
+} from "@roll-agent/runtime";
 import { hasUnresolvedEnvPlaceholder } from "../config/helpers.ts";
 import type { RollConfig } from "../config/schema.ts";
 
@@ -93,6 +100,57 @@ export interface FeishuWebhookCardBody {
   readonly sign?: string;
   readonly msg_type: "interactive";
   readonly card: FeishuInteractiveCard;
+}
+
+export const COMPLETION_NOTIFICATION_SOURCES = {
+  scheduled: "scheduled",
+  approvalContinuation: "approval_continuation",
+} as const;
+export type CompletionNotificationSource =
+  (typeof COMPLETION_NOTIFICATION_SOURCES)[keyof typeof COMPLETION_NOTIFICATION_SOURCES];
+
+export interface CompletionNotificationRoundsSummary {
+  /** 1-based scheduled round number of this specific invocation. */
+  readonly round: number;
+  /** Current max-rounds cap of the schedule, or null for unlimited schedules. */
+  readonly max: number | null;
+  /** Whether this invocation itself reached the current max-rounds cap (`max !== null && round >= max`). */
+  readonly isFinal: boolean;
+}
+
+export interface CompletionNotificationInput {
+  readonly source: CompletionNotificationSource;
+  readonly scheduleId: string;
+  readonly scheduleName: string;
+  readonly invocationId: string;
+  readonly attempt: number;
+  readonly completedAtMs: number;
+  readonly durationMs?: number;
+  readonly rounds?: CompletionNotificationRoundsSummary;
+  readonly approvalId?: string;
+  readonly continuationThreadId?: string;
+}
+
+export interface CompletionNotificationPayload {
+  readonly event: "schedule.run_completed";
+  readonly timestamp: string;
+  readonly source: CompletionNotificationSource;
+  readonly scheduleId: string;
+  readonly scheduleName: string;
+  readonly invocationId: string;
+  readonly attempt: number;
+  readonly durationMs?: number;
+  readonly rounds?: CompletionNotificationRoundsSummary;
+  readonly approvalId?: string;
+  readonly continuationThreadId?: string;
+  readonly viewHint: string;
+}
+
+export interface DispatchCompletionNotificationsResult {
+  readonly enabled: boolean;
+  readonly claimed: boolean;
+  readonly desktopSent: boolean;
+  readonly webhookSent: boolean;
 }
 
 export interface ApprovalNotificationSummary {
@@ -224,6 +282,125 @@ function formatIsoTimestampForDisplay(iso: string): string {
     return iso;
   }
   return formatNotificationTimestamp(parsedMs);
+}
+
+function formatDurationCompact(durationMs: number): string {
+  const safeMs = Math.max(0, Math.round(durationMs));
+  if (safeMs < 1_000) {
+    return "< 1s";
+  }
+  const totalSeconds = Math.round(safeMs / 1_000);
+  if (totalSeconds < 60) {
+    return `${String(totalSeconds)}s`;
+  }
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const remSeconds = totalSeconds % 60;
+  if (totalMinutes < 60) {
+    return remSeconds === 0
+      ? `${String(totalMinutes)}m`
+      : `${String(totalMinutes)}m ${String(remSeconds)}s`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  return remMinutes === 0 ? `${String(hours)}h` : `${String(hours)}h ${String(remMinutes)}m`;
+}
+
+/**
+ * Resolves whether completion notifications are enabled for a task by combining its per-schedule
+ * override (`on` / `off` / `inherit`) with the global `scheduler.notifications.onComplete` flag.
+ */
+export function resolveCompletionNotificationEnabled(
+  config: Pick<SchedulerNotificationsConfig, "onComplete">,
+  notifyOnComplete: ScheduleCompletionNotificationMode | undefined,
+): boolean {
+  if (notifyOnComplete === SCHEDULE_COMPLETION_NOTIFICATION_MODES.on) {
+    return true;
+  }
+  if (notifyOnComplete === SCHEDULE_COMPLETION_NOTIFICATION_MODES.off) {
+    return false;
+  }
+  return config.onComplete === true;
+}
+
+/**
+ * Summarizes the specific invocation's own 1-based round number against the schedule's current
+ * round cap. Intentionally avoids falling back to `schedule.roundsStarted`, which reflects the
+ * schedule's cumulative counter and would mislabel an earlier delayed approval continuation.
+ */
+export function summarizeScheduleRoundsForNotification(
+  schedule: Pick<ScheduleRecord, "maxRounds"> | undefined,
+  invocation: Pick<InvocationRecord, "roundNumber"> | undefined,
+): CompletionNotificationRoundsSummary | undefined {
+  if (schedule === undefined || invocation?.roundNumber === undefined) {
+    return undefined;
+  }
+  const round = invocation.roundNumber;
+  const max = schedule.maxRounds ?? null;
+  return {
+    round,
+    max,
+    isFinal: max !== null && round >= max,
+  };
+}
+
+function buildCompletionViewHint(input: CompletionNotificationInput): string {
+  if (input.source === COMPLETION_NOTIFICATION_SOURCES.approvalContinuation) {
+    return input.continuationThreadId !== undefined
+      ? `执行 roll chat --view ${input.continuationThreadId}，或在 roll ui「定时任务管理 → 待确认操作」查看`
+      : "执行 roll schedule approvals --all，或在 roll ui「定时任务管理 → 待确认操作」查看";
+  }
+  return `执行 roll schedule inspect ${input.invocationId}，或在 roll ui「定时任务管理 → 最近运行」查看`;
+}
+
+/**
+ * Intentionally omits model output text (`outputExcerpt`), prompts, cwd, and tool inputs so lock
+ * screens and shared group webhooks never leak business payloads or internal diagnostics.
+ */
+export function buildRedactedCompletionNotification(input: CompletionNotificationInput): {
+  readonly desktop: DesktopNotificationMessage;
+  readonly payload: CompletionNotificationPayload;
+} {
+  const viewHint = buildCompletionViewHint(input);
+  const timestamp = new Date(input.completedAtMs).toISOString();
+  const formattedTime = formatNotificationTimestamp(input.completedAtMs);
+  const metaParts: string[] = [];
+  if (input.durationMs !== undefined && Number.isFinite(input.durationMs)) {
+    metaParts.push(`耗时 ${formatDurationCompact(input.durationMs)}`);
+  }
+  if (input.rounds !== undefined && input.rounds.max !== null) {
+    metaParts.push(
+      input.rounds.isFinal
+        ? `第 ${String(input.rounds.round)}/${String(input.rounds.max)} 轮（最后一轮）`
+        : `第 ${String(input.rounds.round)}/${String(input.rounds.max)} 轮`,
+    );
+  }
+  if (metaParts.length === 0 && formattedTime.length > 0) {
+    metaParts.push(`完成于 ${formattedTime}`);
+  }
+  const title =
+    input.source === COMPLETION_NOTIFICATION_SOURCES.approvalContinuation
+      ? `Roll 定时任务续跑完成 · ${input.scheduleName}`
+      : `Roll 定时任务已完成 · ${input.scheduleName}`;
+  const body = `${metaParts.join(" · ")}\n${viewHint}`;
+  const payload: CompletionNotificationPayload = {
+    event: "schedule.run_completed",
+    timestamp,
+    source: input.source,
+    scheduleId: input.scheduleId,
+    scheduleName: input.scheduleName,
+    invocationId: input.invocationId,
+    attempt: input.attempt,
+    ...(input.durationMs !== undefined && Number.isFinite(input.durationMs)
+      ? { durationMs: Math.max(0, Math.round(input.durationMs)) }
+      : {}),
+    ...(input.rounds !== undefined ? { rounds: input.rounds } : {}),
+    ...(input.approvalId !== undefined ? { approvalId: input.approvalId } : {}),
+    ...(input.continuationThreadId !== undefined
+      ? { continuationThreadId: input.continuationThreadId }
+      : {}),
+    viewHint,
+  };
+  return { desktop: { title, body }, payload };
 }
 
 function buildActionHint(approvals: readonly ScheduleApprovalRecord[]): string {
@@ -505,15 +682,121 @@ export function buildFeishuApprovalCard(
 }
 
 /**
+ * Builds a Feishu Card JSON 2.0 interactive card for redacted schedule completion reminders.
+ * Naturally includes `Roll` for custom bot keyword rules and omits raw model output text.
+ */
+export function buildFeishuCompletionCard(
+  payload: CompletionNotificationPayload,
+): FeishuInteractiveCard {
+  const scheduleLabel = normalizeSingleLine(payload.scheduleName, 72);
+  const isContinuation = payload.source === COMPLETION_NOTIFICATION_SOURCES.approvalContinuation;
+  const summaryContent = isContinuation
+    ? `[Roll 完成] ${scheduleLabel} · 续跑完成`
+    : `[Roll 完成] ${scheduleLabel}`;
+
+  const headerTags: FeishuHeaderTextTag[] = [];
+  if (isContinuation) {
+    headerTags.push({
+      tag: "text_tag",
+      text: { tag: "plain_text", content: "续跑完成" },
+      color: FEISHU_CARD_TAG_COLORS.green,
+    });
+  }
+  if (payload.rounds !== undefined && payload.rounds.max !== null) {
+    headerTags.push({
+      tag: "text_tag",
+      text: {
+        tag: "plain_text",
+        content: payload.rounds.isFinal
+          ? `第 ${String(payload.rounds.round)}/${String(payload.rounds.max)} 轮 · 最后一轮`
+          : `第 ${String(payload.rounds.round)}/${String(payload.rounds.max)} 轮`,
+      },
+      color: payload.rounds.isFinal ? FEISHU_CARD_TAG_COLORS.neutral : FEISHU_CARD_TAG_COLORS.green,
+    });
+  }
+
+  const finishedDisplay = formatIsoTimestampForDisplay(payload.timestamp);
+  const factParts = [`完成时间：${escapeFeishuMarkdown(finishedDisplay)}`];
+  if (payload.durationMs !== undefined) {
+    factParts.push(`耗时 ${formatDurationCompact(payload.durationMs)}`);
+  }
+
+  const viewLines = isContinuation
+    ? [
+        payload.continuationThreadId !== undefined
+          ? `终端：${formatInlineCode(`roll chat --view ${payload.continuationThreadId}`)}`
+          : `终端：${formatInlineCode("roll schedule approvals --all")}`,
+        `Roll UI：${formatInlineCode("roll ui")} → 定时任务管理 → 待确认操作（显示历史记录）`,
+        `对话：${formatInlineCode("roll chat")} 输入 ${formatInlineCode("/approvals all")}`,
+      ]
+    : [
+        `终端：${formatInlineCode(`roll schedule inspect ${payload.invocationId}`)}`,
+        `Roll UI：${formatInlineCode("roll ui")} → 定时任务管理 → 最近运行`,
+        `对话：${formatInlineCode("roll chat")} 输入 ${formatInlineCode("/schedule")}`,
+      ];
+
+  return {
+    schema: "2.0",
+    config: {
+      update_multi: true,
+      width_mode: "default",
+      summary: { content: summaryContent },
+    },
+    header: {
+      title: { tag: "plain_text", content: "Roll 定时任务已完成" },
+      subtitle: { tag: "plain_text", content: scheduleLabel },
+      template: FEISHU_CARD_HEADER_TEMPLATES.green,
+      icon: { tag: "standard_icon", token: "done_outlined", color: "green" },
+      ...(headerTags.length > 0 ? { text_tag_list: headerTags } : {}),
+    },
+    body: {
+      direction: "vertical",
+      padding: "12px 12px 16px 12px",
+      vertical_spacing: "12px",
+      elements: [
+        buildSingleColumnBlock({
+          backgroundStyle: "green-50",
+          verticalSpacing: "4px",
+          elements: [
+            {
+              tag: "markdown",
+              content: factParts.join(" · "),
+            },
+          ],
+        }),
+        buildSingleColumnBlock({
+          backgroundStyle: "grey-50",
+          verticalSpacing: "6px",
+          elements: [
+            { tag: "markdown", content: "**查看结果**" },
+            { tag: "markdown", content: viewLines.join("\n") },
+          ],
+        }),
+        {
+          tag: "markdown",
+          text_size: "notation",
+          content: "<font color='grey'>结果正文未外发，完整输出请在本机查看。</font>",
+        },
+      ],
+    },
+  };
+}
+
+/**
  * Builds a Feishu Card JSON 2.0 interactive card for live webhook connectivity testing.
  * Naturally includes `Roll` and `待放行` so custom bot keyword rules match without leaking secrets.
  */
 export function buildFeishuTestCard(input: {
   readonly timestampMs: number;
   readonly signEnabled: boolean;
+  readonly onComplete?: boolean;
 }): FeishuInteractiveCard {
   const formattedTime = formatNotificationTimestamp(input.timestampMs);
   const signStatusLabel = input.signEnabled ? "已启用" : "未启用";
+  const scopeSentence =
+    input.onComplete === true
+      ? "定时任务待放行或自动调度完成时，会向此群发送脱敏提醒。"
+      : "定时任务触发待放行操作时，会向此群发送脱敏提醒。";
 
   return {
     schema: "2.0",
@@ -545,7 +828,7 @@ export function buildFeishuTestCard(input: {
           elements: [
             {
               tag: "markdown",
-              content: "定时任务触发待放行操作时，会向此群发送脱敏提醒。",
+              content: scopeSentence,
             },
           ],
         }),
@@ -806,6 +1089,83 @@ async function sendWebhookNotification(
   return postWebhookPayload({ config, body, fetchFn });
 }
 
+async function sendCompletionWebhookNotification(
+  config: SchedulerNotificationsConfig,
+  payload: CompletionNotificationPayload,
+  fetchFn: typeof fetch,
+  nowMs: number,
+): Promise<boolean> {
+  if (config.webhookUrl === undefined) return false;
+  const body: object =
+    config.webhookFormat === "feishu"
+      ? buildFeishuSignedCardBody(buildFeishuCompletionCard(payload), config.webhookSecret, nowMs)
+      : { ...payload };
+  return postWebhookPayload({ config, body, fetchFn });
+}
+
+/**
+ * Dispatches redacted completion notifications across configured channels (`desktop` and/or
+ * `webhook`) for one automatic scheduled attempt, using the ledger's atomic claim so concurrent
+ * approval continuations settling in parallel windows notify at most once per attempt.
+ */
+export async function dispatchCompletionNotifications(input: {
+  readonly store: Pick<ScheduleStore, "claimInvocationCompletionNotification">;
+  readonly completion: CompletionNotificationInput;
+  readonly notifyOnComplete: ScheduleCompletionNotificationMode | undefined;
+  readonly config: SchedulerNotificationsConfig;
+  readonly deps?: ApprovalNotificationDeps;
+}): Promise<DispatchCompletionNotificationsResult> {
+  const enabled = resolveCompletionNotificationEnabled(input.config, input.notifyOnComplete);
+  if (!enabled) {
+    return { enabled: false, claimed: false, desktopSent: false, webhookSent: false };
+  }
+  if (!input.config.desktop && input.config.webhookUrl === undefined) {
+    return { enabled: true, claimed: false, desktopSent: false, webhookSent: false };
+  }
+  const nowMs = input.deps?.now?.() ?? input.completion.completedAtMs;
+  const warn = input.deps?.warn ?? (() => {});
+  const claimed = input.store.claimInvocationCompletionNotification(
+    input.completion.invocationId,
+    input.completion.attempt,
+    nowMs,
+  );
+  if (!claimed) {
+    return { enabled: true, claimed: false, desktopSent: false, webhookSent: false };
+  }
+
+  const { desktop, payload } = buildRedactedCompletionNotification(input.completion);
+  const platform = input.deps?.platform ?? process.platform;
+  const sendDesktop =
+    input.deps?.sendDesktop ?? ((msg) => sendNativeDesktopNotification(msg, platform));
+  const fetchFn = input.deps?.fetchFn ?? fetch;
+
+  let desktopSent = false;
+  let webhookSent = false;
+
+  if (input.config.desktop) {
+    try {
+      await sendDesktop(desktop);
+      desktopSent = true;
+    } catch (error) {
+      warn(
+        `定时任务完成桌面通知发送失败（已忽略）：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  if (input.config.webhookUrl !== undefined) {
+    try {
+      webhookSent = await sendCompletionWebhookNotification(input.config, payload, fetchFn, nowMs);
+    } catch (error) {
+      warn(
+        `定时任务完成 Webhook 通知发送失败（已忽略）：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  return { enabled: true, claimed: true, desktopSent, webhookSent };
+}
+
 export async function dispatchApprovalNotifications(input: {
   readonly store: Pick<ScheduleStore, "hasRecentApprovalNotification" | "markApprovalsNotified">;
   readonly approvals: readonly ScheduleApprovalRecord[];
@@ -930,6 +1290,7 @@ export async function sendTestApprovalNotification(input: {
               buildFeishuTestCard({
                 timestampMs: nowMs,
                 signEnabled: resolveUsableFeishuSecret(input.config.webhookSecret) !== undefined,
+                onComplete: input.config.onComplete,
               }),
               input.config.webhookSecret,
               nowMs,

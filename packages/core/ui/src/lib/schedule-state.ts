@@ -7,6 +7,7 @@ export const SCHEDULE_ACTION_PATHS = {
   pause: "/api/schedule/pause",
   resume: "/api/schedule/resume",
   extend: "/api/schedule/extend",
+  "notify-on-complete": "/api/schedule/notify-on-complete",
   cancel: "/api/schedule/cancel",
   approve: "/api/schedule/approvals/approve",
   reject: "/api/schedule/approvals/reject",
@@ -39,6 +40,7 @@ const SCHEDULE_ACTION_PRESENTATIONS: Readonly<Record<ScheduleAction, ScheduleAct
     pause: { label: "暂停", progress: "正在暂停任务…" },
     resume: { label: "恢复", progress: "正在恢复任务并按当前配置重新授权…" },
     extend: { label: "追加轮数", progress: "正在追加轮数并按当前配置重新授权…" },
+    "notify-on-complete": { label: "完成通知设置", progress: "正在更新该任务的完成通知策略…" },
     cancel: { label: "取消", progress: "正在取消这次运行…" },
     approve: { label: "放行并续跑", progress: "正在原任务目录精确执行已批准操作并续跑收尾…" },
     reject: { label: "拒绝", progress: "正在拒绝该待确认操作…" },
@@ -117,6 +119,20 @@ export function describeScheduleActionResult(
       return { tone: "success", message: "已拒绝该待确认操作。" };
     }
     return { tone: "warning", message: "该待确认项已非待处理状态，未重复修改。" };
+  }
+  if (action === "notify-on-complete") {
+    const schedule =
+      typeof result?.schedule === "object" && result.schedule !== null
+        ? (result.schedule as Readonly<Record<string, unknown>>)
+        : undefined;
+    const display =
+      typeof schedule?.notifyOnCompleteDisplay === "string"
+        ? schedule.notifyOnCompleteDisplay
+        : undefined;
+    return {
+      tone: "success",
+      message: display ? `已更新完成通知策略为「${display}」。` : "已完成任务完成通知策略更新。",
+    };
   }
   if (action === "test-notification") {
     return formatTestNotificationToast(result);

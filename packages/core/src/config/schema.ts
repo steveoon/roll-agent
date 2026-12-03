@@ -141,6 +141,8 @@ function isValidWebhookUrlOrPlaceholder(value: string): boolean {
 export const schedulerNotificationsConfigSchema = z.object({
   /** 本机系统原生桌面通知（macOS / Windows / Linux），默认开启。 */
   desktop: z.boolean().default(true),
+  /** 自动调度轮次成功完成后是否发送脱敏完成通知（默认关闭，可按任务单独覆盖）。 */
+  onComplete: z.boolean().default(false),
   /** 同一任务命中相同待审批动作时的通知冷却时间（毫秒），默认 30 分钟。 */
   cooldownMs: z.number().int().min(0).max(86_400_000).default(1_800_000),
   /** 可选外部 Webhook 推送地址（仅支持 http/https 或 ${ENV_VAR}，仅发送脱敏摘要）。 */

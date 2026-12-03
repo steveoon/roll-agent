@@ -41,6 +41,7 @@ export interface ScheduleToolCreateRequest extends ScheduleTimingInput {
   readonly cwd?: string | undefined;
   readonly maxRun?: string | undefined;
   readonly rounds?: number | undefined;
+  readonly notifyOnComplete?: ScheduleRecord["notifyOnComplete"] | undefined;
 }
 
 export interface ScheduleCreateAdmission {
@@ -56,6 +57,7 @@ export interface ScheduleCreateAdmission {
   readonly everyDisplay: string;
   readonly maxRunMs: number | undefined;
   readonly maxRounds: ScheduleRecord["maxRounds"];
+  readonly notifyOnComplete?: ScheduleRecord["notifyOnComplete"] | undefined;
   readonly maxRunDisplay: string;
   readonly dataDir: string;
   readonly authorityDigest: string;
@@ -71,6 +73,7 @@ export interface ScheduleToolScheduleView {
   readonly status: ScheduleRecord["status"];
   readonly rounds: { readonly max: number | null; readonly started: number };
   readonly roundsDisplay: string;
+  readonly notifyOnComplete?: ScheduleRecord["notifyOnComplete"] | undefined;
   readonly trigger: {
     readonly everyMs?: number | undefined;
     readonly display: string;
@@ -105,6 +108,7 @@ export interface ScheduleToolListItem {
   readonly status: ScheduleRecord["status"];
   readonly rounds: { readonly max: number | null; readonly started: number };
   readonly roundsDisplay: string;
+  readonly notifyOnComplete?: ScheduleRecord["notifyOnComplete"] | undefined;
   readonly trigger: string;
   readonly timeZone?: string | undefined;
   readonly cwd: string;

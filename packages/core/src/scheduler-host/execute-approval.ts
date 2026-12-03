@@ -34,7 +34,13 @@ import {
   type CompletedApprovedActionInput,
 } from "./continuation-replay-guard.ts";
 import { readExecutorIdentityWithRetry } from "./executor-liveness.ts";
-import { dispatchApprovalNotifications, type ApprovalNotificationDeps } from "./notifications.ts";
+import {
+  COMPLETION_NOTIFICATION_SOURCES,
+  dispatchApprovalNotifications,
+  dispatchCompletionNotifications,
+  summarizeScheduleRoundsForNotification,
+  type ApprovalNotificationDeps,
+} from "./notifications.ts";
 
 export const EXECUTE_APPROVAL_OUTCOMES = {
   completed: "completed",
@@ -630,14 +636,47 @@ export async function executeScheduledApproval(
     }
 
     if (turnResult.status === "completed") {
+      const completedAtMs = now();
       const updated =
         options.store.finishApprovalContinuation({
           id: approval.id,
           status: SCHEDULE_APPROVAL_CONTINUATION_STATUSES.completed,
           threadId: continuationSession.id,
           outputExcerpt: clipExcerpt(turnResult.output),
-          nowMs: now(),
+          nowMs: completedAtMs,
         }) ?? afterExecution;
+      const latestSchedule = options.store.getSchedule(approval.scheduleId) ?? schedule;
+      const latestInvocation = options.store.getInvocation(approval.invocationId);
+      const rounds = summarizeScheduleRoundsForNotification(latestSchedule, latestInvocation);
+      const startedAtMs = updated.executionStartedAtMs ?? approval.executionStartedAtMs;
+      try {
+        await dispatchCompletionNotifications({
+          store: options.store,
+          completion: {
+            source: COMPLETION_NOTIFICATION_SOURCES.approvalContinuation,
+            scheduleId: approval.scheduleId,
+            scheduleName: approval.scheduleName,
+            invocationId: approval.invocationId,
+            attempt: approval.attempt,
+            completedAtMs,
+            ...(startedAtMs !== undefined
+              ? { durationMs: Math.max(0, completedAtMs - startedAtMs) }
+              : {}),
+            ...(rounds !== undefined ? { rounds } : {}),
+            approvalId: approval.id,
+            continuationThreadId: continuationSession.id,
+          },
+          notifyOnComplete: latestSchedule?.notifyOnComplete,
+          config: config.scheduler.notifications,
+          deps: {
+            warn,
+            now: () => completedAtMs,
+            ...(options.notificationDeps ?? {}),
+          },
+        });
+      } catch (error) {
+        warn(`定时任务续跑完成通知发送失败（已忽略）：${errorMessage(error)}`);
+      }
       return { outcome: EXECUTE_APPROVAL_OUTCOMES.completed, approval: updated };
     }
 

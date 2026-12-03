@@ -19,6 +19,7 @@ test("calendar display uses the saved zone and explicit labels, independent of t
     maxRunMs: undefined,
     maxRounds: 20,
     roundsStarted: 1,
+    notifyOnComplete: "inherit",
     authorityDigest: undefined,
     lastError: undefined,
     createdAtMs: 0,

@@ -17,6 +17,7 @@ import {
 } from "../lib/schedule-state.ts";
 import type {
   ScheduleApprovalRow,
+  ScheduleNotifyOnCompleteMode,
   ScheduleRow,
   ScheduleRunRow,
   ScheduleStatusSummary,
@@ -194,7 +195,8 @@ export function SchedulePanel({
       <p className="section-description">
         查看任务与运行结果，管理开机自启的调度服务。新建任务可以在 roll chat 里直接说（例如「每 30
         分钟帮我检查一次未读消息，执行 20 轮后停止」），也可以使用 CLI：
-        <code>roll schedule add</code>；全局参数（数据目录、并发数）在「定时任务」配置分区调整。
+        <code>roll schedule add</code>
+        ；全局参数（数据目录、并发数、通知开关）在「定时任务」配置分区调整。
       </p>
 
       {acting && busy !== undefined && (
@@ -336,6 +338,13 @@ export function SchedulePanel({
                     confirm: submission.confirmation,
                   })
                 }
+                onNotifyChange={(mode) => {
+                  runAction(
+                    "notify-on-complete",
+                    { id: schedule.id, notifyOnComplete: mode },
+                    { target: schedule.id },
+                  ).catch(() => undefined);
+                }}
                 onToggle={() => {
                   if (schedule.status === "completed") return;
                   const action = schedule.status === "active" ? "pause" : "resume";
@@ -502,12 +511,21 @@ interface ScheduleItemProps {
   readonly busy: boolean;
   readonly pending: boolean;
   readonly onToggle: () => void;
+  readonly onNotifyChange: (mode: ScheduleNotifyOnCompleteMode) => void;
   readonly onExtend: (submission: ScheduleExtensionSubmission) => Promise<boolean>;
 }
 
-function ScheduleItem({ schedule, busy, pending, onToggle, onExtend }: ScheduleItemProps) {
+function ScheduleItem({
+  schedule,
+  busy,
+  pending,
+  onToggle,
+  onNotifyChange,
+  onExtend,
+}: ScheduleItemProps) {
   const [extensionOpen, setExtensionOpen] = useState(false);
   const active = schedule.status === "active";
+  const notifyMode: ScheduleNotifyOnCompleteMode = schedule.notifyOnComplete ?? "inherit";
   return (
     <li className={pending ? "is-pending" : undefined}>
       <span className={`status-dot ${active ? "ok" : "off"}`} aria-hidden="true" />
@@ -518,6 +536,8 @@ function ScheduleItem({ schedule, busy, pending, onToggle, onExtend }: ScheduleI
           {schedule.maxRun !== undefined && (
             <span className="schedule-pill neutral">单次 ≤ {schedule.maxRun}</span>
           )}
+          {notifyMode === "on" && <span className="schedule-pill ok">完成通知：开</span>}
+          {notifyMode === "off" && <span className="schedule-pill neutral">完成通知：关</span>}
           {schedule.liveRun !== undefined && (
             <span className="schedule-pill active">
               {schedule.liveRun.mode === "manual" ? "手动运行" : "自动运行"} ·{" "}
@@ -550,20 +570,38 @@ function ScheduleItem({ schedule, busy, pending, onToggle, onExtend }: ScheduleI
           />
         )}
       </div>
-      {schedule.status === "completed" ? (
-        <button
-          type="button"
-          className="text-button"
-          disabled={busy || extensionOpen}
-          onClick={() => setExtensionOpen(true)}
+      <div className="schedule-item-actions">
+        <select
+          className="schedule-notify-select"
+          aria-label={`${schedule.name} 完成通知策略`}
+          value={notifyMode}
+          disabled={busy}
+          onChange={(event) => {
+            const next = event.target.value;
+            if (next === "inherit" || next === "on" || next === "off") {
+              onNotifyChange(next);
+            }
+          }}
         >
-          追加轮数
-        </button>
-      ) : (
-        <button type="button" className="text-button" disabled={busy} onClick={onToggle}>
-          {active ? "暂停" : "恢复"}
-        </button>
-      )}
+          <option value="inherit">完成通知：跟随全局</option>
+          <option value="on">完成通知：开启</option>
+          <option value="off">完成通知：关闭</option>
+        </select>
+        {schedule.status === "completed" ? (
+          <button
+            type="button"
+            className="text-button"
+            disabled={busy || extensionOpen}
+            onClick={() => setExtensionOpen(true)}
+          >
+            追加轮数
+          </button>
+        ) : (
+          <button type="button" className="text-button" disabled={busy} onClick={onToggle}>
+            {active ? "暂停" : "恢复"}
+          </button>
+        )}
+      </div>
     </li>
   );
 }

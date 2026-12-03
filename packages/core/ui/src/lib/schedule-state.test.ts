@@ -68,6 +68,7 @@ describe("schedule-state", () => {
       "approve",
       "cancel",
       "extend",
+      "notify-on-complete",
       "pause",
       "reject",
       "resume",
@@ -292,5 +293,12 @@ describe("schedule-state", () => {
     });
     assert.equal(disabledToast.tone, "warning");
     assert.match(disabledToast.message, /未启用任何通知通道/u);
+
+    const notifyToast = describeScheduleActionResult("notify-on-complete", {
+      ok: true,
+      schedule: { notifyOnComplete: "on", notifyOnCompleteDisplay: "开启" },
+    });
+    assert.equal(notifyToast.tone, "success");
+    assert.match(notifyToast.message, /开启/u);
   });
 });

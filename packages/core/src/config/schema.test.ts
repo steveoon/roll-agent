@@ -410,6 +410,20 @@ describe("rollConfigSchema", () => {
       },
     });
     assert.equal(withPlaceholder.success, true);
+    assert.equal(withPlaceholder.data.scheduler.notifications.onComplete, false);
+
+    const withOnComplete = rollConfigSchema.safeParse({
+      llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+      ask: {},
+      agents: { dataDir: "/tmp" },
+      scheduler: {
+        notifications: {
+          onComplete: true,
+        },
+      },
+    });
+    assert.equal(withOnComplete.success, true);
+    assert.equal(withOnComplete.data.scheduler.notifications.onComplete, true);
 
     const withHttps = rollConfigSchema.safeParse({
       llm: { defaultProvider: "x", defaultModel: "y", providers: {} },

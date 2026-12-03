@@ -202,7 +202,7 @@ roll chat --from-run <invocation-id> --attempt 2
 
 `schedule inspect --json` 的 `status` 返回稳定枚举（如 `completed`、`failed`），`mode` 返回 `scheduled` 或 `manual`。当账本状态不可用时，`status` 为 `null` 并附带 `statusUnavailableReason`：`ledger_missing` 表示账本记录已清理或不存在，`attempt_not_current` 表示所选早期尝试未单独保留终态。
 
-已建立会话关联的运行，即使原任务后来被删除或超出账本保留期，只要会话数据仍在，依然能在 `/schedule` 中查到（账本状态缺失时标注“历史状态不可用”）；执行会话及其关联记录不会自动删除。聊天与 `/schedule` 仅以只读方式查询 scheduler 账本（兼容 `v5–v11`）来关联当前会话库中的历史记录，不会修改消息或主动迁移数据库。早期未记录关联的旧线程可能仍留在普通对话列表中（仅凭 `[定时]` 标题前缀不会自动归类）。Runtime 客户端可按 ID 只读读取执行记录，不能直接向原执行线程发送人工消息或触发手动压缩。
+已建立会话关联的运行，即使原任务后来被删除或超出账本保留期，只要会话数据仍在，依然能在 `/schedule` 中查到（账本状态缺失时标注“历史状态不可用”）；执行会话及其关联记录不会自动删除。聊天与 `/schedule` 仅以只读方式查询 scheduler 账本（兼容 `v5–v12`）来关联当前会话库中的历史记录，不会修改消息或主动迁移数据库。早期未记录关联的旧线程可能仍留在普通对话列表中（仅凭 `[定时]` 标题前缀不会自动归类）。Runtime 客户端可按 ID 只读读取执行记录，不能直接向原执行线程发送人工消息或触发手动压缩。
 
 ## 常用命令
 
@@ -254,6 +254,7 @@ roll chat --from-run <invocation-id> --attempt 2
 - 原策略为 `allow` 或 `deny` 的工具调用保持不变。
 - 原策略需要 `confirm` 的调用会直接改为 `deny`，并将结构化的待确认操作（含工具名、完整参数、工作目录与拦截原因）落盘到 `schedules.db` 的 `schedule_approvals` 表中，同时将本轮结果记为 `needs_confirmation`（不重试、不暂停任务）。
 - 落账后会尽力发送**脱敏通知**（默认开启本机系统桌面通知，可选配置 `scheduler.notifications.webhook-url` 推送至飞书或通用 Webhook）。通知只包含任务名、工具名、拦截原因、审批 ID 与处理入口，**不外发完整命令或敏感入参**；同一任务连续多轮命中相同拦截指纹时受冷却窗口节流防刷屏。
+- **可选自动调度完成通知**：可在配置中开启 `scheduler.notifications.on-complete: true`（默认关闭），或按单个任务通过 `roll schedule add --notify-on-complete <inherit|on|off>`、对话工具 `roll__schedule_create` 及 `roll ui`「定时任务管理 → 任务」面板单独覆盖为开启/关闭/跟随全局。启用后，每个自动调度轮次在直接成功完成，或同轮全部审批均获批执行并续跑收尾后发送一次脱敏完成通知（复用同一套桌面与 Webhook 通道，展示该次运行自身的轮号而不混用任务累计轮数，不外发模型输出正文；对手动 `run-now`、仅执行不续跑、以及同轮存在被拒绝/过期/失败/未决审批项的情况均不误报整轮完成）。
 - 人工审核与放行：
   - **CLI**：运行 `roll schedule approvals` 查看待确认项完整参数与原任务目录；运行 `roll schedule approve [approval-id]` 在交互确认前预览完整原样参数并一键放行（加 `--skip-continuation` 仅执行被批准操作不续跑），或运行 `roll schedule reject <approval-id>` 拒绝。
   - **Roll UI**：打开 `roll ui` 左侧「定时任务管理」顶部的「待确认操作」收件箱，查看参数并一键点击「放行并续跑」或「拒绝」。
@@ -439,6 +440,7 @@ scheduler:
   max-concurrent-runs: 2
   notifications:
     desktop: true
+    on-complete: false
     cooldown-ms: 1800000
     webhook-url: ${FEISHU_BOT_WEBHOOK}
     webhook-secret: ${FEISHU_BOT_SECRET}
@@ -450,11 +452,12 @@ scheduler:
 | `scheduler.data-dir`                      | `~/.roll-agent/scheduler` | 路径              | 存放 `schedules.db`、`scheduler.log` 和 `daemon.json`       |
 | `scheduler.max-schedules`                 | `50`                      | 1–500             | 可登记的任务数上限                                          |
 | `scheduler.max-concurrent-runs`           | `2`                       | 1–8               | daemon 可同时运行的不同任务数量                             |
-| `scheduler.notifications.desktop`         | `true`                    | 布尔值            | 待确认时是否发送本机原生桌面通知（仅脱敏摘要，不含命令原文） |
-| `scheduler.notifications.cooldown-ms`     | `1800000`                 | 0–86400000        | 同一任务命中相同拦截动作时的通知冷却时间（默认 30 分钟）     |
+| `scheduler.notifications.desktop`         | `true`                    | 布尔值            | 待确认与启用完成通知后的自动完成时是否发送本机原生桌面通知（仅脱敏摘要，不含命令或输出正文） |
+| `scheduler.notifications.on-complete`     | `false`                   | 布尔值            | 自动调度轮次真正成功完成（含放行续跑收尾）时是否发送脱敏完成通知；单个任务可单独覆盖为 `on`/`off`/`inherit` |
+| `scheduler.notifications.cooldown-ms`     | `1800000`                 | 0–86400000        | 同一任务命中相同拦截动作时的待确认通知冷却时间（默认 30 分钟） |
 | `scheduler.notifications.webhook-url`     | 未配置                    | HTTP(S) URL / 占位符 | 可选外部 Webhook 地址（支持 `${ENV_VAR}` 与 `secrets.env`） |
-| `scheduler.notifications.webhook-secret`  | 未配置                    | 字符串（支持占位符） | 飞书自定义机器人开启「签名校验」时的签名密钥（自动计算 `timestamp` + HMAC-SHA256 `sign`） |
-| `scheduler.notifications.webhook-format`  | `json`                    | `json` / `feishu` | Webhook 请求体格式（`feishu` 发送飞书消息卡片并严格校验响应成功回执；使用关键词校验时可配置 `Roll` 或 `待放行`） |
+| `scheduler.notifications.webhook-secret`  | 未配置                    | 字符串（支持占位符） | 飞书自定义机器人开启「签名校验」时的签名密钥（自动计算 `timestamp` + HMAC-SHA256 `sign`；开启完成通知时推荐使用） |
+| `scheduler.notifications.webhook-format`  | `json`                    | `json` / `feishu` | Webhook 请求体格式（`feishu` 发送飞书消息卡片并严格校验响应成功回执；开启完成通知且使用关键词校验时请配置 `Roll`，仅配 `待放行` 会拒收完成卡片） |
 
 配置完成后，可运行 `roll schedule test-notification` 或在 `roll ui` 的「定时任务管理 → 待确认操作」点击「测试通知」立即验证桌面通知与 Webhook 连通性。
 
@@ -488,12 +491,12 @@ daemon 会自动清理终态 invocation：
 - `roll schedule service restart`：卸载后按当前 roll 与配置重装（`--json` 输出 `action` / `liveInvocations` / `reason`，供脚本判断）。有占用中的 invocation 时拒绝（退出码 1）；`--force` 会中断 daemon 托管的 invocation，但 `run-now --inline` 不受影响。未安装服务时同样退出 1；上次重装停在 `installing` 时可用同一命令继续恢复。若同一 `data-dir` 仍有前台 daemon，请先在对应终端按 Ctrl+C 停止后再重试。
 - 用 nvm 等工具切换或删除 Node 版本后，固化的 node 路径会失效，LaunchAgent / Scheduled Task 无法拉起 daemon。此时 `roll schedule service status` 会报「服务定义指向的 node 已不存在」，`roll doctor` 的「Scheduler service」检查会记为失败并提示执行 `roll schedule service restart`；`roll schedule status` 在「已装服务但 daemon 未运行」时也会引导查看 `service status`。若 metadata 由早期版本生成且缺少 `binary` 字段，重装一次服务即可启用路径检测。
 
-### 账本自动迁移与跨版本兼容（`v11`）
+### 账本自动迁移与跨版本兼容（`v12`）
 
-当前 scheduler 账本 schema 版本为 **`v11`**：
+当前 scheduler 账本 schema 版本为 **`v12`**：
 
-- **写入口自动迁移与旧进程隔离**：升级后首次通过新版 `roll schedule` 写入口操作或启动新版 daemon 时，受支持的旧版账本会在事务内自动迁移至 `v11`，完整保留原有任务规则、累计轮数、追加凭据、运行历史与会话关联，并初始化 `schedule_approvals` 审批表（升级前无轮数上限的任务仍保持不限轮数，不会根据可能已清理的历史反推计数）。若检测到旧版或身份不可确认的 daemon 仍在运行，CLI 与聊天写入口会拒绝写入并提示先重启服务，数据库触发器也会阻止旧连接继续写入。不降级高于当前版本的未知账本。
-- **只读诊断跨版本兼容（`v5–v11`）**：`list`、`show`、`status`、`runs`、`inspect`、`approvals`、聊天 `/schedule` 历史视图以及 `roll ui` 任务面板均使用只读查询连接，兼容读取 `v5–v11` 账本，不会创建空账本、修改文件权限或触发迁移。即使旧版 daemon 尚未重启，`roll ui` 和 CLI 查询命令仍可正常展示任务与状态（`roll ui` 在读取失败时会保留上次结果并禁用写操作，点击刷新即可重试）。
+- **写入口自动迁移与旧进程隔离**：升级后首次通过新版 `roll schedule` 写入口操作或启动新版 daemon 时，受支持的旧版账本会在事务内自动迁移至 `v12`，完整保留原有任务规则、累计轮数、追加凭据、运行历史与会话关联，并初始化 `schedule_approvals` 审批表、任务级完成通知策略列 `notify_on_complete`（默认 `inherit`）与完成通知原子去重列（升级前无轮数上限的任务仍保持不限轮数，不会根据可能已清理的历史反推计数）。若检测到旧版或身份不可确认的 daemon 仍在运行，CLI 与聊天写入口会拒绝写入并提示先重启服务，数据库触发器也会阻止旧连接继续写入。不降级高于当前版本的未知账本。
+- **只读诊断跨版本兼容（`v5–v12`）**：`list`、`show`、`status`、`runs`、`inspect`、`approvals`、聊天 `/schedule` 历史视图以及 `roll ui` 任务面板均使用只读查询连接，兼容读取 `v5–v12` 账本，不会创建空账本、修改文件权限或触发迁移。即使旧版 daemon 尚未重启，`roll ui` 和 CLI 查询命令仍可正常展示任务与状态（`roll ui` 在读取失败时会保留上次结果并禁用写操作，点击刷新即可重试）。
 
 ## 当前限制
 

@@ -1,6 +1,13 @@
 import { stripVTControlCharacters } from "node:util";
-import type { InvocationRecord, ScheduleApprovalRecord, ScheduleRecord } from "@roll-agent/runtime";
-import { describeTrigger, formatDuration } from "@roll-agent/runtime";
+import {
+  SCHEDULE_COMPLETION_NOTIFICATION_MODES,
+  describeTrigger,
+  formatDuration,
+  type InvocationRecord,
+  type ScheduleApprovalRecord,
+  type ScheduleCompletionNotificationMode,
+  type ScheduleRecord,
+} from "@roll-agent/runtime";
 import type { RollConfig } from "../../config/schema.ts";
 import { log } from "../utils/output.ts";
 import { loadRuntime, type RuntimeModule } from "../../runtime-host/engine-factory.ts";
@@ -105,7 +112,21 @@ export function invocationTreeScopeFor(
   };
 }
 
+const NOTIFY_ON_COMPLETE_DISPLAY = {
+  [SCHEDULE_COMPLETION_NOTIFICATION_MODES.inherit]: "跟随全局",
+  [SCHEDULE_COMPLETION_NOTIFICATION_MODES.on]: "开启",
+  [SCHEDULE_COMPLETION_NOTIFICATION_MODES.off]: "关闭",
+} as const satisfies Record<ScheduleCompletionNotificationMode, string>;
+
+export function describeNotifyOnComplete(
+  mode: ScheduleCompletionNotificationMode | undefined,
+): string {
+  return NOTIFY_ON_COMPLETE_DISPLAY[mode ?? SCHEDULE_COMPLETION_NOTIFICATION_MODES.inherit];
+}
+
 export function serializeSchedule(record: ScheduleRecord) {
+  const notifyOnComplete =
+    record.notifyOnComplete ?? SCHEDULE_COMPLETION_NOTIFICATION_MODES.inherit;
   return {
     ...describeScheduleTiming(record),
     id: record.id,
@@ -122,6 +143,8 @@ export function serializeSchedule(record: ScheduleRecord) {
     maxRunMs: record.maxRunMs,
     rounds: { max: record.maxRounds ?? null, started: record.roundsStarted },
     roundsDisplay: describeScheduleRounds(record),
+    notifyOnComplete,
+    notifyOnCompleteDisplay: describeNotifyOnComplete(notifyOnComplete),
     createdAt: new Date(record.createdAtMs).toISOString(),
   };
 }
@@ -351,7 +374,11 @@ export function liveRunHint(
 
 export function formatScheduleLine(row: SerializedSchedule, hint?: ScheduleLiveRunHint): string {
   const maxRun = row.maxRun === undefined ? "" : `max-run=${row.maxRun}  `;
-  const base = `${row.id}  ${row.status.padEnd(6)}  ${row.trigger.padEnd(10)}  next=${row.nextRunAt ?? "-"}  ${maxRun}${row.roundsDisplay}  ${row.name}${row.lastError ? `  ⚠ ${row.lastError}` : ""}`;
+  const notify =
+    row.notifyOnComplete === SCHEDULE_COMPLETION_NOTIFICATION_MODES.inherit
+      ? ""
+      : `notify=${row.notifyOnComplete}  `;
+  const base = `${row.id}  ${row.status.padEnd(6)}  ${row.trigger.padEnd(10)}  next=${row.nextRunAt ?? "-"}  ${maxRun}${notify}${row.roundsDisplay}  ${row.name}${row.lastError ? `  ⚠ ${row.lastError}` : ""}`;
   if (hint === undefined) {
     return base;
   }
