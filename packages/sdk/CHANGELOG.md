@@ -1,5 +1,12 @@
 # @roll-agent/sdk
 
+## 1.0.5
+
+### Patch Changes
+
+- Updated dependencies [[`774c128`](https://github.com/steveoon/roll-agent/commit/774c1287017a3bfd6029de0ce4a9e3d1989d6c13)]:
+  - @roll-agent/protocol@0.15.0
+
 ## 1.0.4
 
 ### Patch Changes
