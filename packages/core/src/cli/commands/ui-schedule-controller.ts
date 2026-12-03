@@ -1,5 +1,7 @@
+import { existsSync } from "node:fs";
 import { loadScheduleConfig } from "../../scheduler-host/config-context.ts";
-import { loadConfig } from "../../config/loader.ts";
+import { loadConfig, validateConfigText } from "../../config/loader.ts";
+import type { RollConfig } from "../../config/schema.ts";
 import { auditScheduledServicePlaceholders } from "../../config/placeholder-audit.ts";
 import { computeAuthorityDigest } from "../../scheduler-host/authority.ts";
 import { inspectDaemon } from "../../scheduler-host/daemon-record.ts";
@@ -31,28 +33,48 @@ import {
   type RestartSchedulerServiceResult,
 } from "./schedule-service-utils.ts";
 
-export async function createDefaultScheduleController(): Promise<RollUiScheduleController> {
+export interface DefaultScheduleControllerOptions {
+  readonly configPath?: string;
+}
+
+function loadBoundScheduleConfig(configPath: string | undefined): RollConfig {
+  if (configPath === undefined) {
+    return loadConfig().config;
+  }
+  if (!existsSync(configPath)) {
+    return validateConfigText("{}", configPath);
+  }
+  return loadConfig({ configPath }).config;
+}
+
+export async function createDefaultScheduleController(
+  options: DefaultScheduleControllerOptions = {},
+): Promise<RollUiScheduleController> {
   await assertNodeSqliteAvailable();
+  const boundConfigPath = options.configPath;
+  const loadBoundConfig = (): RollConfig => loadBoundScheduleConfig(boundConfigPath);
   return createRollUiScheduleController({
     ledger: {
       openReader: async () => {
-        const { config } = loadConfig();
+        const config = loadBoundConfig();
         return openScheduleReader(config, await loadRuntime());
       },
       open: async () => {
-        const { config } = loadConfig();
+        const config = loadBoundConfig();
         const runtime = await loadRuntime();
         return openScheduleStore(config, runtime);
       },
     },
     host: {
       inspect: async (): Promise<ScheduleHostStatus> => {
-        const { config } = loadConfig();
+        const config = loadBoundConfig();
         const paths = createSchedulerPaths(config.scheduler.dataDir);
         const daemon = inspectDaemon(paths.daemonRecordPath);
         const runtime = await loadRuntime();
         const service = await probeSchedulerService();
-        const audit = auditScheduledServicePlaceholders();
+        const audit = auditScheduledServicePlaceholders(
+          boundConfigPath !== undefined ? { loadOptions: { configPath: boundConfigPath } } : {},
+        );
         return {
           dataDir: paths.dataDir,
           logPath: paths.logPath,
@@ -75,7 +97,7 @@ export async function createDefaultScheduleController(): Promise<RollUiScheduleC
         };
       },
       installService: async () => {
-        const { config } = loadConfig();
+        const config = loadBoundConfig();
         const refreshed = await withSchedulerServiceManagementLock(() =>
           installSchedulerServiceUnlocked(config),
         );
@@ -92,7 +114,7 @@ export async function createDefaultScheduleController(): Promise<RollUiScheduleC
             if (notInstalled === SCHEDULER_SERVICE_RESTART_ACTIONS.notInstalled) {
               return { action: notInstalled, liveInvocations: 0 };
             }
-            const { config } = loadConfig();
+            const config = loadBoundConfig();
             return restartSchedulerServiceUnlocked({ config, force: false });
           },
         );
@@ -111,7 +133,7 @@ export async function createDefaultScheduleController(): Promise<RollUiScheduleC
     authorityDigestFor: (_cwd, schedule) =>
       computeAuthorityDigest(loadScheduleConfig(schedule).config),
     approve: async ({ id, skipContinuation }) => {
-      const { config } = loadConfig();
+      const config = loadBoundConfig();
       const runtime = await loadRuntime();
       const store = openScheduleStore(config, runtime);
       try {
@@ -126,7 +148,7 @@ export async function createDefaultScheduleController(): Promise<RollUiScheduleC
       }
     },
     testNotification: async () => {
-      const { config } = loadConfig();
+      const config = loadBoundConfig();
       return sendTestApprovalNotification({ config: config.scheduler.notifications });
     },
   });

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,12 +13,14 @@ import {
   prepareScheduleApprovalActions,
 } from "@roll-agent/runtime";
 import {
+  buildFeishuApprovalCard,
+  buildFeishuTestCard,
   buildRedactedApprovalNotification,
   computeFeishuWebhookSign,
   dispatchApprovalNotifications,
-  formatFeishuNotificationText,
   sendTestApprovalNotification,
   type DesktopNotificationMessage,
+  type FeishuInteractiveCard,
 } from "./notifications.ts";
 
 function createPendingApproval(store: ScheduleStore, dir: string, command: string, nowMs: number) {
@@ -71,10 +75,11 @@ test("通知严格脱敏：桌面通知与 Webhook 均不外发命令原文与�
     const approval = approvals[0]!;
 
     const { desktop, payload } = buildRedactedApprovalNotification(approvals, 10_020);
-    const feishuText = formatFeishuNotificationText(payload);
+    const feishuCard = buildFeishuApprovalCard(payload);
+    const serializedCard = JSON.stringify(feishuCard);
     const serializedPayload = JSON.stringify(payload);
 
-    for (const surface of [desktop.title, desktop.body, feishuText, serializedPayload]) {
+    for (const surface of [desktop.title, desktop.body, serializedCard, serializedPayload]) {
       assert.equal(surface.includes(secretToken), false);
       assert.equal(surface.includes("rm -rf"), false);
       assert.equal(surface.includes("internal.example"), false);
@@ -83,7 +88,23 @@ test("通知严格脱敏：桌面通知与 Webhook 均不外发命令原文与�
     assert.match(desktop.body, /roll\.bash/u);
     assert.match(desktop.body, /破坏性操作/u);
     assert.match(desktop.body, new RegExp(approval.id, "u"));
-    assert.match(feishuText, new RegExp(approval.id, "u"));
+    assert.equal(feishuCard.schema, "2.0");
+    assert.equal(feishuCard.header.template, "orange");
+    assert.match(feishuCard.header.title.content, /Roll/u);
+    assert.match(feishuCard.header.title.content, /待放行/u);
+    assert.equal(feishuCard.header.subtitle?.content, "清理旧产物");
+    assert.equal(feishuCard.header.text_tag_list, undefined);
+    assert.match(serializedCard, /roll\.bash/u);
+    assert.match(serializedCard, /破坏性操作/u);
+    assert.match(serializedCard, new RegExp(`roll schedule approve ${approval.id}`, "u"));
+    assert.match(serializedCard, /定时任务管理 → 待确认操作/u);
+    assert.match(serializedCard, /\/approvals/u);
+    // 单条可放行保持克制：审批编号只出现在可直接复制的命令中，且不叠加同义状态标签
+    assert.equal(serializedCard.split(approval.id).length - 1, 1);
+    assert.equal(serializedCard.includes("支持放行续跑"), false);
+    // 确保严格遵循 Card 2.0，不含废弃的 div.fields 或非法的 column.corner_radius
+    assert.equal(serializedCard.includes('"fields"'), false);
+    assert.equal(serializedCard.includes('"corner_radius"'), false);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -124,7 +145,8 @@ test("通知冷却防刷屏：相同任务相同拦截指纹在冷却窗口内�
     assert.equal(firstResult.webhookSent, true);
     assert.equal(desktopMessages.length, 1);
     assert.equal(webhookBodies.length, 1);
-    assert.match(webhookBodies[0] ?? "", /"msg_type":"text"/u);
+    assert.match(webhookBodies[0] ?? "", /"msg_type":"interactive"/u);
+    assert.match(webhookBodies[0] ?? "", /"schema":"2\.0"/u);
     assert.equal((webhookBodies[0] ?? "").includes("dist-old"), false);
 
     // 5 分钟后再次产生同一拦截命令：被 30 分钟冷却抑制，不重复轰炸
@@ -225,7 +247,8 @@ test("飞书 Webhook 支持 HMAC-SHA256 签名校验，并在 HTTP 200 业务码
     assert.match(warnings[0] ?? "", /19024.*Key Words Not Found/u);
     assert.equal(sentPayloads[0]?.timestamp, expectedTs);
     assert.equal(sentPayloads[0]?.sign, expectedSign);
-    assert.equal(sentPayloads[0]?.msg_type, "text");
+    assert.equal(sentPayloads[0]?.msg_type, "interactive");
+    assert.equal((sentPayloads[0]?.card as FeishuInteractiveCard | undefined)?.schema, "2.0");
 
     // 紧接着重试相同动作：因为上次并未成功发送，不能被冷却吞掉
     const retry = createPendingApproval(store, dir, "rm -rf ./cache-1", nowMs + 10_000);
@@ -284,10 +307,19 @@ test("sendTestApprovalNotification 逐通道验证连通性、未解析占位符
   assert.equal(desktopSent.length, 1);
   assert.equal(webhookSent[0]?.timestamp, "1700000123");
   assert.equal(webhookSent[0]?.sign, computeFeishuWebhookSign("1700000123", "sec-123"));
-  assert.match(
-    String((webhookSent[0]?.content as { text?: string } | undefined)?.text ?? ""),
-    /Roll 定时任务待放行/u,
-  );
+  assert.equal(webhookSent[0]?.msg_type, "interactive");
+  const testCard = webhookSent[0]?.card as FeishuInteractiveCard | undefined;
+  assert.equal(testCard?.schema, "2.0");
+  assert.equal(testCard?.header.template, "green");
+  assert.equal(testCard?.header.subtitle, undefined);
+  const serializedTestCard = JSON.stringify(testCard);
+  assert.match(testCard?.header.title.content ?? "", /Roll/u);
+  assert.match(serializedTestCard, /待放行/u);
+  assert.match(serializedTestCard, /已启用/u);
+  assert.equal(serializedTestCard.includes("已接通"), false);
+  assert.equal(serializedTestCard.includes("成功接入"), false);
+  assert.equal(serializedTestCard.includes("sec-123"), false);
+  assert.equal(serializedTestCard.includes("open.feishu.cn"), false);
 
   // 2. 未解析环境变量占位符时返回清晰失败原因
   const unresolvedResult = await sendTestApprovalNotification({
@@ -339,4 +371,255 @@ test("sendTestApprovalNotification 逐通道验证连通性、未解析占位符
   assert.equal(noneEnabled.ok, false);
   assert.equal(noneEnabled.desktop.attempted, false);
   assert.equal(noneEnabled.webhook.attempted, false);
+});
+
+test("飞书 Webhook 对 HTTP 200 非飞书回执（HTML/空体/缺成功码）严格 fail-closed 且不进冷却，同时兼容旧版回执与普通 JSON Webhook", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-notify-feishu-receipt-"));
+  const store = new ScheduleStore(dir);
+  let mode: "html" | "empty" | "unknown-json" | "legacy-ok" | "v2-ok" | "plain-ok" = "html";
+  const hits: string[] = [];
+
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      hits.push(`${mode}:${req.url ?? ""}`);
+      if (mode === "html") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><html><body>SSO Login Required</body></html>");
+        return;
+      }
+      if (mode === "empty") {
+        res.writeHead(200);
+        res.end("");
+        return;
+      }
+      if (mode === "unknown-json") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (mode === "legacy-ok") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ StatusCode: 0, StatusMessage: "success" }));
+        return;
+      }
+      if (mode === "v2-ok") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: 0, msg: "success", data: {} }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("ok");
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const hookUrl = `http://127.0.0.1:${String(port)}/hook`;
+
+  try {
+    // 1. 飞书返回 HTTP 200 + 普通 HTML：测试通知失败，正式提醒也不记已通知、不进入冷却
+    mode = "html";
+    const htmlTest = await sendTestApprovalNotification({
+      config: {
+        desktop: false,
+        cooldownMs: 30 * 60 * 1_000,
+        webhookUrl: hookUrl,
+        webhookFormat: "feishu",
+      },
+    });
+    assert.equal(htmlTest.ok, false);
+    assert.equal(htmlTest.webhook.ok, false);
+    assert.match(htmlTest.webhook.error ?? "", /JSON 回执|HTML/u);
+
+    const warnings: string[] = [];
+    const first = createPendingApproval(store, dir, "rm -rf ./html-test", 500_000);
+    const firstDispatch = await dispatchApprovalNotifications({
+      store,
+      approvals: first,
+      config: {
+        desktop: false,
+        cooldownMs: 30 * 60 * 1_000,
+        webhookUrl: hookUrl,
+        webhookFormat: "feishu",
+      },
+      deps: {
+        now: () => 500_100,
+        warn: (msg) => warnings.push(msg),
+      },
+    });
+    assert.equal(firstDispatch.webhookSent, false);
+    assert.equal(warnings.length, 1);
+    assert.equal(store.getApproval(first[0]!.id)?.notifiedAtMs, undefined);
+
+    // 2. 飞书返回 HTTP 200 + 空响应体、非飞书 JSON（缺少 code=0 / StatusCode=0）：同样 fail-closed
+    for (const invalidMode of ["empty", "unknown-json"] as const) {
+      mode = invalidMode;
+      const res = await sendTestApprovalNotification({
+        config: {
+          desktop: false,
+          cooldownMs: 30 * 60 * 1_000,
+          webhookUrl: hookUrl,
+          webhookFormat: "feishu",
+        },
+      });
+      assert.equal(res.ok, false, `expected feishu ${invalidMode} to fail`);
+      assert.equal(res.webhook.ok, false);
+    }
+
+    // 3. 10 秒后同一任务同一操作在飞书恢复返回旧版 StatusCode: 0 时，不会被刚才的失败触发冷却
+    mode = "legacy-ok";
+    const retry = createPendingApproval(store, dir, "rm -rf ./html-test", 510_000);
+    const retryDispatch = await dispatchApprovalNotifications({
+      store,
+      approvals: retry,
+      config: {
+        desktop: false,
+        cooldownMs: 30 * 60 * 1_000,
+        webhookUrl: hookUrl,
+        webhookFormat: "feishu",
+      },
+      deps: { now: () => 510_100 },
+    });
+    assert.equal(retryDispatch.eligibleIds.length, 1);
+    assert.equal(retryDispatch.webhookSent, true);
+    assert.equal(store.getApproval(retry[0]!.id)?.notifiedAtMs, 510_100);
+
+    // 4. 新版飞书 code: 0 正常通过
+    mode = "v2-ok";
+    const v2Test = await sendTestApprovalNotification({
+      config: {
+        desktop: false,
+        cooldownMs: 30 * 60 * 1_000,
+        webhookUrl: hookUrl,
+        webhookFormat: "feishu",
+      },
+    });
+    assert.equal(v2Test.ok, true);
+
+    // 5. 普通 JSON Webhook 保持原有 HTTP 2xx 约定（200 + 纯文本 "ok" 或空体均成功）
+    for (const jsonMode of ["plain-ok", "empty"] as const) {
+      mode = jsonMode;
+      const jsonTest = await sendTestApprovalNotification({
+        config: {
+          desktop: false,
+          cooldownMs: 30 * 60 * 1_000,
+          webhookUrl: hookUrl,
+          webhookFormat: "json",
+        },
+      });
+      assert.equal(jsonTest.ok, true, `expected json webhook ${jsonMode} to succeed`);
+    }
+    assert.ok(hits.length >= 7);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("飞书消息卡片针对不可重放项、多条混合、截断、特殊字符转义与无签名测试态分别呈现清晰引导", () => {
+  const expiresAt = "2026-12-03T10:30:00.000Z";
+
+  // 1. 单条不可自动重放：不误导执行 approve，引导先查看再手动处理
+  const nonReplayableCard = buildFeishuApprovalCard({
+    event: "schedule.approval_required",
+    timestamp: "2026-12-03T06:00:00.000Z",
+    scheduleId: "sch_1",
+    scheduleName: "每日巡检\n同步",
+    invocationId: "inv_1",
+    actionHint: "",
+    approvals: [
+      {
+        id: "apr_manual_1",
+        tool: "roll.exec_command",
+        reason: "外部副作用 <script>*test*</script>_raw",
+        replayable: false,
+        expiresAt,
+      },
+    ],
+  });
+  const nonReplayableJson = JSON.stringify(nonReplayableCard);
+  assert.equal(nonReplayableCard.header.subtitle?.content, "每日巡检 同步");
+  assert.equal(nonReplayableCard.header.text_tag_list?.[0]?.text.content, "需手动处理");
+  assert.match(nonReplayableJson, /该操作无法自动重放/u);
+  assert.match(nonReplayableJson, /apr_manual_1/u);
+  assert.match(nonReplayableJson, /roll schedule approvals/u);
+  assert.equal(nonReplayableJson.includes("roll schedule approve apr_manual_1"), false);
+  assert.equal(nonReplayableJson.includes("<script>"), false);
+  assert.match(nonReplayableJson, /&#60;script&#62;&#42;test&#42;&#60;\/script&#62;&#95;raw/u);
+
+  // 2. 多条混合且超过 5 条：仅展示前 5 条并给出剩余条数提示，仅给例外项标「需手动处理」
+  const manyApprovals = Array.from({ length: 6 }, (_, idx) => ({
+    id: `apr_batch_${String(idx + 1)}`,
+    tool: idx % 2 === 0 ? "roll.write_file" : "roll.bash",
+    reason: idx === 1 ? "敏感操作" : "配置要求确认",
+    replayable: idx !== 1,
+    expiresAt: idx === 0 ? "2026-12-03T09:00:00.000Z" : "2026-12-03T11:00:00.000Z",
+  }));
+  const batchCard = buildFeishuApprovalCard({
+    event: "schedule.approval_required",
+    timestamp: "2026-12-03T06:00:00.000Z",
+    scheduleId: "sch_2",
+    scheduleName: "批量发布检查",
+    invocationId: "inv_2",
+    actionHint: "",
+    approvals: manyApprovals,
+  });
+  const batchJson = JSON.stringify(batchCard);
+  assert.equal(batchCard.header.text_tag_list?.[0]?.text.content, "6 项");
+  assert.match(batchCard.config.summary.content, /6 项操作/u);
+  assert.match(batchJson, /apr_batch_5/u);
+  assert.equal(batchJson.includes("apr_batch_6"), false);
+  assert.match(batchJson, /其余 1 项请在本机查看/u);
+  assert.match(batchJson, /最早有效期至/u);
+  assert.match(batchJson, /标注「需手动处理」的操作无法自动重放/u);
+  assert.equal(batchJson.includes("可放行"), false);
+  assert.match(batchJson, /roll schedule approve`/u);
+
+  // 3. 多条全部不可重放：顶栏统一标「2 项 · 需手动处理」，条目内不重复贴标签
+  const allManualCard = buildFeishuApprovalCard({
+    event: "schedule.approval_required",
+    timestamp: "2026-12-03T06:00:00.000Z",
+    scheduleId: "sch_3",
+    scheduleName: "人工复核任务",
+    invocationId: "inv_3",
+    actionHint: "",
+    approvals: [
+      {
+        id: "apr_m1",
+        tool: "roll.bash",
+        reason: "含外部请求",
+        replayable: false,
+        expiresAt,
+      },
+      {
+        id: "apr_m2",
+        tool: "roll.write_file",
+        reason: "路径受限",
+        replayable: false,
+        expiresAt,
+      },
+    ],
+  });
+  const allManualJson = JSON.stringify(allManualCard);
+  assert.equal(allManualCard.header.text_tag_list?.[0]?.text.content, "2 项 · 需手动处理");
+  assert.equal(allManualJson.includes("<text_tag"), false);
+  assert.match(allManualJson, /roll schedule approvals/u);
+
+  // 4. 未启用签名校验时的测试通知卡片
+  const unsignedTestCard = buildFeishuTestCard({
+    timestampMs: Date.parse("2026-12-03T06:30:00.000Z"),
+    signEnabled: false,
+  });
+  const unsignedJson = JSON.stringify(unsignedTestCard);
+  assert.equal(unsignedTestCard.schema, "2.0");
+  assert.equal(unsignedTestCard.header.template, "green");
+  assert.equal(unsignedTestCard.header.subtitle, undefined);
+  assert.match(unsignedJson, /未启用/u);
+  assert.match(unsignedJson, /Roll/u);
+  assert.match(unsignedJson, /待放行/u);
+  assert.equal(unsignedJson.includes('"fields"'), false);
+  assert.equal(unsignedJson.includes('"corner_radius"'), false);
 });

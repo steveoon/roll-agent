@@ -7,6 +7,93 @@ import type { RollConfig } from "../config/schema.ts";
 export type SchedulerNotificationsConfig = RollConfig["scheduler"]["notifications"];
 
 const NOTIFICATION_TIMEOUT_MS = 5_000;
+const MAX_FEISHU_CARD_APPROVAL_ITEMS = 5;
+
+const FEISHU_CARD_HEADER_TEMPLATES = {
+  orange: "orange",
+  green: "green",
+} as const;
+type FeishuCardHeaderTemplate =
+  (typeof FEISHU_CARD_HEADER_TEMPLATES)[keyof typeof FEISHU_CARD_HEADER_TEMPLATES];
+
+const FEISHU_CARD_TAG_COLORS = {
+  orange: "orange",
+  green: "green",
+  neutral: "neutral",
+} as const;
+type FeishuCardTagColor = (typeof FEISHU_CARD_TAG_COLORS)[keyof typeof FEISHU_CARD_TAG_COLORS];
+
+export interface FeishuPlainText {
+  readonly tag: "plain_text";
+  readonly content: string;
+}
+
+export interface FeishuStandardIcon {
+  readonly tag: "standard_icon";
+  readonly token: string;
+  readonly color?: string;
+}
+
+export interface FeishuHeaderTextTag {
+  readonly tag: "text_tag";
+  readonly text: FeishuPlainText;
+  readonly color: FeishuCardTagColor;
+}
+
+export interface FeishuMarkdownElement {
+  readonly tag: "markdown";
+  readonly content: string;
+  readonly text_size?: "normal" | "notation";
+}
+
+export interface FeishuColumn {
+  readonly tag: "column";
+  readonly width: "weighted";
+  readonly weight: number;
+  readonly background_style?: string;
+  readonly padding?: string;
+  readonly vertical_spacing?: string;
+  readonly elements: readonly FeishuCardElement[];
+}
+
+export interface FeishuColumnSetElement {
+  readonly tag: "column_set";
+  readonly flex_mode: "none";
+  readonly horizontal_spacing?: string;
+  readonly background_style?: string;
+  readonly columns: readonly FeishuColumn[];
+}
+
+export type FeishuCardElement = FeishuMarkdownElement | FeishuColumnSetElement;
+
+export interface FeishuInteractiveCard {
+  readonly schema: "2.0";
+  readonly config: {
+    readonly update_multi: true;
+    readonly width_mode: "default";
+    readonly summary: { readonly content: string };
+  };
+  readonly header: {
+    readonly title: FeishuPlainText;
+    readonly subtitle?: FeishuPlainText;
+    readonly template: FeishuCardHeaderTemplate;
+    readonly icon: FeishuStandardIcon;
+    readonly text_tag_list?: readonly FeishuHeaderTextTag[];
+  };
+  readonly body: {
+    readonly direction: "vertical";
+    readonly padding: string;
+    readonly vertical_spacing: string;
+    readonly elements: readonly FeishuCardElement[];
+  };
+}
+
+export interface FeishuWebhookCardBody {
+  readonly timestamp?: string;
+  readonly sign?: string;
+  readonly msg_type: "interactive";
+  readonly card: FeishuInteractiveCard;
+}
 
 export interface ApprovalNotificationSummary {
   readonly id: string;
@@ -72,14 +159,84 @@ function defaultReasonLabel(reason: string | undefined): string {
   return trimmed && trimmed.length > 0 ? trimmed : "需人工确认";
 }
 
+function normalizeSingleLine(text: string, maxLength = 80): string {
+  const normalized = text.replace(/\s+/gu, " ").trim();
+  if (normalized.length <= maxLength) {
+    return normalized;
+  }
+  return `${normalized.slice(0, Math.max(1, maxLength - 1))}…`;
+}
+
+const FEISHU_MARKDOWN_ESCAPE_MAP: Readonly<Record<string, string>> = {
+  "<": "&#60;",
+  ">": "&#62;",
+  "*": "&#42;",
+  _: "&#95;",
+  "~": "&#126;",
+  "`": "&#96;",
+  "[": "&#91;",
+  "]": "&#93;",
+};
+
+function escapeFeishuMarkdown(text: string): string {
+  return text.replace(/[\r\n]+/gu, " ").replace(/[<>*_~`[\]]/gu, (ch) => {
+    return FEISHU_MARKDOWN_ESCAPE_MAP[ch] ?? ch;
+  });
+}
+
+function formatInlineCode(text: string): string {
+  const safe = text
+    .replace(/[\r\n]+/gu, " ")
+    .trim()
+    .replace(/`/gu, "'");
+  return `\`${safe}\``;
+}
+
+function formatNotificationTimestamp(ms: number): string {
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  const pad2 = (value: number): string => String(value).padStart(2, "0");
+  const year = String(date.getFullYear());
+  const month = pad2(date.getMonth() + 1);
+  const day = pad2(date.getDate());
+  const hours = pad2(date.getHours());
+  const minutes = pad2(date.getMinutes());
+  const offsetMin = -date.getTimezoneOffset();
+  let tzLabel = "UTC";
+  if (offsetMin !== 0) {
+    const sign = offsetMin > 0 ? "+" : "-";
+    const absMin = Math.abs(offsetMin);
+    const offsetHours = Math.floor(absMin / 60);
+    const remMin = absMin % 60;
+    tzLabel =
+      remMin === 0
+        ? `UTC${sign}${String(offsetHours)}`
+        : `UTC${sign}${String(offsetHours)}:${pad2(remMin)}`;
+  }
+  return `${year}-${month}-${day} ${hours}:${minutes} (${tzLabel})`;
+}
+
+function formatIsoTimestampForDisplay(iso: string): string {
+  const parsedMs = Date.parse(iso);
+  if (Number.isNaN(parsedMs)) {
+    return iso;
+  }
+  return formatNotificationTimestamp(parsedMs);
+}
+
 function buildActionHint(approvals: readonly ScheduleApprovalRecord[]): string {
   const first = approvals[0];
   if (approvals.length === 1 && first !== undefined) {
     return first.replayable
-      ? `执行 roll schedule approve ${first.id} 或打开 roll ui 处理`
-      : `执行 roll schedule approvals 或打开 roll ui 查看`;
+      ? `执行 roll schedule approve ${first.id}，或在 roll ui / roll chat (/approvals) 处理`
+      : `该操作需手动处理，请运行 roll schedule approvals 或打开 roll ui 查看`;
   }
-  return "执行 roll schedule approve 或打开 roll ui 查看待确认操作";
+  const hasReplayable = approvals.some((approval) => approval.replayable);
+  return hasReplayable
+    ? "执行 roll schedule approve，或在 roll ui / roll chat (/approvals) 处理"
+    : "以上操作需手动处理，请运行 roll schedule approvals 或打开 roll ui 查看";
 }
 
 /**
@@ -125,13 +282,326 @@ export function buildRedactedApprovalNotification(
   };
 }
 
-export function formatFeishuNotificationText(payload: ApprovalNotificationPayload): string {
-  const lines = [
-    `[Roll 定时任务待放行] ${payload.scheduleName}`,
-    ...payload.approvals.map((item) => `- ${item.tool}（${item.reason}） · ID: ${item.id}`),
-    `处理入口：${payload.actionHint}`,
+function buildSingleColumnBlock(input: {
+  readonly backgroundStyle: string;
+  readonly verticalSpacing: string;
+  readonly elements: readonly FeishuCardElement[];
+}): FeishuColumnSetElement {
+  return {
+    tag: "column_set",
+    flex_mode: "none",
+    background_style: input.backgroundStyle,
+    columns: [
+      {
+        tag: "column",
+        width: "weighted",
+        weight: 1,
+        background_style: input.backgroundStyle,
+        padding: "12px",
+        vertical_spacing: input.verticalSpacing,
+        elements: input.elements,
+      },
+    ],
+  };
+}
+
+function buildFeishuApprovalExpiryCaption(
+  approvals: readonly ApprovalNotificationSummary[],
+): string {
+  const parsedMsList = approvals
+    .map((item) => Date.parse(item.expiresAt))
+    .filter((value) => !Number.isNaN(value));
+  if (parsedMsList.length === 0) {
+    const first = approvals[0];
+    return first !== undefined ? `有效期至 ${escapeFeishuMarkdown(first.expiresAt)}` : "";
+  }
+  const minMs = Math.min(...parsedMsList);
+  const maxMs = Math.max(...parsedMsList);
+  const prefix = approvals.length > 1 && minMs !== maxMs ? "最早有效期至" : "有效期至";
+  return `${prefix} ${formatNotificationTimestamp(minMs)}`;
+}
+
+/**
+ * Builds a Feishu Card JSON 2.0 interactive card for redacted schedule approval reminders.
+ * Naturally includes `Roll` and `待放行` so Feishu custom bot keyword rules continue to match.
+ */
+export function buildFeishuApprovalCard(
+  payload: ApprovalNotificationPayload,
+): FeishuInteractiveCard {
+  const approvals = payload.approvals;
+  const first = approvals[0];
+  if (first === undefined) {
+    throw new Error("buildFeishuApprovalCard requires at least one approval");
+  }
+
+  const scheduleLabel = normalizeSingleLine(payload.scheduleName, 72);
+  const isSingle = approvals.length === 1;
+  const hasReplayable = approvals.some((item) => item.replayable);
+  const hasNonReplayable = approvals.some((item) => !item.replayable);
+  const allNonReplayable = !hasReplayable;
+
+  const summaryContent = isSingle
+    ? `[Roll 待放行] ${scheduleLabel} · ${normalizeSingleLine(first.tool, 48)}${first.replayable ? "" : "（需手动处理）"}`
+    : `[Roll 待放行] ${scheduleLabel} · ${String(approvals.length)} 项操作`;
+
+  const headerTags: FeishuHeaderTextTag[] = [];
+  if (isSingle && !first.replayable) {
+    headerTags.push({
+      tag: "text_tag",
+      text: { tag: "plain_text", content: "需手动处理" },
+      color: FEISHU_CARD_TAG_COLORS.orange,
+    });
+  } else if (!isSingle) {
+    headerTags.push({
+      tag: "text_tag",
+      text: {
+        tag: "plain_text",
+        content: allNonReplayable
+          ? `${String(approvals.length)} 项 · 需手动处理`
+          : `${String(approvals.length)} 项`,
+      },
+      color: FEISHU_CARD_TAG_COLORS.orange,
+    });
+  }
+
+  const detailElements: FeishuCardElement[] = [];
+  if (isSingle) {
+    const expiryText = formatIsoTimestampForDisplay(first.expiresAt);
+    const metaLine = first.replayable
+      ? `有效期至 ${escapeFeishuMarkdown(expiryText)}`
+      : `编号 ${formatInlineCode(first.id)} · 有效期至 ${escapeFeishuMarkdown(expiryText)}`;
+    detailElements.push(
+      {
+        tag: "markdown",
+        content: formatInlineCode(first.tool),
+      },
+      {
+        tag: "markdown",
+        content: `原因：${escapeFeishuMarkdown(first.reason)}`,
+      },
+      {
+        tag: "markdown",
+        text_size: "notation",
+        content: `<font color='grey'>${metaLine}</font>`,
+      },
+    );
+  } else {
+    const visibleItems = approvals.slice(0, MAX_FEISHU_CARD_APPROVAL_ITEMS);
+    visibleItems.forEach((item, index) => {
+      // 全部不可重放时已在顶栏统一标注，避免逐条重复贴标签；混合场景只标例外项
+      const itemTag =
+        hasReplayable && !item.replayable
+          ? "  <text_tag color='neutral'>需手动处理</text_tag>"
+          : "";
+      detailElements.push({
+        tag: "markdown",
+        content: `${String(index + 1)}. ${formatInlineCode(item.tool)}${itemTag}\n<font color='grey'>${escapeFeishuMarkdown(item.reason)} · ${formatInlineCode(item.id)}</font>`,
+      });
+    });
+    const footerParts: string[] = [];
+    const hiddenCount = approvals.length - visibleItems.length;
+    if (hiddenCount > 0) {
+      footerParts.push(`其余 ${String(hiddenCount)} 项请在本机查看`);
+    }
+    const expiryCaption = buildFeishuApprovalExpiryCaption(approvals);
+    if (expiryCaption.length > 0) {
+      footerParts.push(expiryCaption);
+    }
+    if (footerParts.length > 0) {
+      detailElements.push({
+        tag: "markdown",
+        text_size: "notation",
+        content: `<font color='grey'>${footerParts.join(" · ")}</font>`,
+      });
+    }
+  }
+
+  const localEntryLines = [
+    `Roll UI：${formatInlineCode("roll ui")} → 定时任务管理 → 待确认操作`,
+    `对话：${formatInlineCode("roll chat")} 输入 ${formatInlineCode("/approvals")}`,
   ];
-  return lines.join("\n");
+  const nextStepElements: FeishuCardElement[] = [{ tag: "markdown", content: "**处理方式**" }];
+  if (isSingle && first.replayable) {
+    nextStepElements.push({
+      tag: "markdown",
+      content: [
+        `终端：${formatInlineCode(`roll schedule approve ${first.id}`)}`,
+        ...localEntryLines,
+      ].join("\n"),
+    });
+  } else if (isSingle && !first.replayable) {
+    nextStepElements.push({
+      tag: "markdown",
+      content: [
+        "该操作无法自动重放，请在本机查看详情后手动处理。",
+        `终端：${formatInlineCode("roll schedule approvals")}`,
+        ...localEntryLines,
+      ].join("\n"),
+    });
+  } else if (hasReplayable) {
+    nextStepElements.push({
+      tag: "markdown",
+      content: [
+        `终端：${formatInlineCode("roll schedule approve")}（可接编号逐项放行）`,
+        ...localEntryLines,
+      ].join("\n"),
+    });
+    if (hasNonReplayable) {
+      nextStepElements.push({
+        tag: "markdown",
+        text_size: "notation",
+        content:
+          "<font color='grey'>标注「需手动处理」的操作无法自动重放，需查看后手动执行。</font>",
+      });
+    }
+  } else {
+    nextStepElements.push({
+      tag: "markdown",
+      content: [
+        "以上操作均无法自动重放，请在本机查看详情后手动处理。",
+        `终端：${formatInlineCode("roll schedule approvals")}`,
+        ...localEntryLines,
+      ].join("\n"),
+    });
+  }
+
+  return {
+    schema: "2.0",
+    config: {
+      update_multi: true,
+      width_mode: "default",
+      summary: { content: summaryContent },
+    },
+    header: {
+      title: { tag: "plain_text", content: "Roll 定时任务待放行" },
+      subtitle: { tag: "plain_text", content: scheduleLabel },
+      template: FEISHU_CARD_HEADER_TEMPLATES.orange,
+      icon: { tag: "standard_icon", token: "approval_colorful" },
+      ...(headerTags.length > 0 ? { text_tag_list: headerTags } : {}),
+    },
+    body: {
+      direction: "vertical",
+      padding: "12px 12px 16px 12px",
+      vertical_spacing: "12px",
+      elements: [
+        buildSingleColumnBlock({
+          backgroundStyle: "orange-50",
+          verticalSpacing: isSingle ? "6px" : "8px",
+          elements: detailElements,
+        }),
+        buildSingleColumnBlock({
+          backgroundStyle: "grey-50",
+          verticalSpacing: "6px",
+          elements: nextStepElements,
+        }),
+        {
+          tag: "markdown",
+          text_size: "notation",
+          content: "<font color='grey'>已隐藏具体命令与参数，完整内容请在本机查看。</font>",
+        },
+      ],
+    },
+  };
+}
+
+/**
+ * Builds a Feishu Card JSON 2.0 interactive card for live webhook connectivity testing.
+ * Naturally includes `Roll` and `待放行` so custom bot keyword rules match without leaking secrets.
+ */
+export function buildFeishuTestCard(input: {
+  readonly timestampMs: number;
+  readonly signEnabled: boolean;
+}): FeishuInteractiveCard {
+  const formattedTime = formatNotificationTimestamp(input.timestampMs);
+  const signStatusLabel = input.signEnabled ? "已启用" : "未启用";
+
+  return {
+    schema: "2.0",
+    config: {
+      update_multi: true,
+      width_mode: "default",
+      summary: { content: "[Roll 待放行] 通知测试成功" },
+    },
+    header: {
+      title: { tag: "plain_text", content: "Roll 通知测试成功" },
+      template: FEISHU_CARD_HEADER_TEMPLATES.green,
+      icon: { tag: "standard_icon", token: "done_outlined", color: "green" },
+      text_tag_list: [
+        {
+          tag: "text_tag",
+          text: { tag: "plain_text", content: "测试" },
+          color: FEISHU_CARD_TAG_COLORS.green,
+        },
+      ],
+    },
+    body: {
+      direction: "vertical",
+      padding: "12px 12px 16px 12px",
+      vertical_spacing: "12px",
+      elements: [
+        buildSingleColumnBlock({
+          backgroundStyle: "green-50",
+          verticalSpacing: "4px",
+          elements: [
+            {
+              tag: "markdown",
+              content: "定时任务触发待放行操作时，会向此群发送脱敏提醒。",
+            },
+          ],
+        }),
+        {
+          tag: "column_set",
+          flex_mode: "none",
+          horizontal_spacing: "12px",
+          columns: [
+            {
+              tag: "column",
+              width: "weighted",
+              weight: 1,
+              background_style: "grey-50",
+              padding: "12px",
+              vertical_spacing: "4px",
+              elements: [
+                {
+                  tag: "markdown",
+                  text_size: "notation",
+                  content: "<font color='grey'>签名校验</font>",
+                },
+                {
+                  tag: "markdown",
+                  content: `**${signStatusLabel}**`,
+                },
+              ],
+            },
+            {
+              tag: "column",
+              width: "weighted",
+              weight: 2,
+              background_style: "grey-50",
+              padding: "12px",
+              vertical_spacing: "4px",
+              elements: [
+                {
+                  tag: "markdown",
+                  text_size: "notation",
+                  content: "<font color='grey'>发送时间</font>",
+                },
+                {
+                  tag: "markdown",
+                  content: `**${formattedTime}**`,
+                },
+              ],
+            },
+          ],
+        },
+        {
+          tag: "markdown",
+          text_size: "notation",
+          content: "<font color='grey'>此消息不影响任务运行，也不会触发冷却。</font>",
+        },
+      ],
+    },
+  };
 }
 
 function runExecFile(
@@ -219,31 +689,39 @@ function assertUsableWebhookUrl(webhookUrl: string): string {
   return trimmed;
 }
 
-function buildFeishuSignedBody(
-  text: string,
-  secret: string | undefined,
-  nowMs: number,
-): Record<string, unknown> {
-  const base: Record<string, unknown> = {
-    msg_type: "text",
-    content: { text },
-  };
+function resolveUsableFeishuSecret(secret: string | undefined): string | undefined {
   if (secret === undefined) {
-    return base;
+    return undefined;
   }
   const trimmedSecret = secret.trim();
   if (trimmedSecret.length === 0) {
-    return base;
+    return undefined;
   }
   if (hasUnresolvedEnvPlaceholder(trimmedSecret)) {
     throw new Error(
       "scheduler.notifications.webhook-secret 含未解析的环境变量占位符，请先设置环境变量或写入 ~/.roll-agent/secrets.env",
     );
   }
+  return trimmedSecret;
+}
+
+function buildFeishuSignedCardBody(
+  card: FeishuInteractiveCard,
+  secret: string | undefined,
+  nowMs: number,
+): FeishuWebhookCardBody {
+  const usableSecret = resolveUsableFeishuSecret(secret);
+  const base: FeishuWebhookCardBody = {
+    msg_type: "interactive",
+    card,
+  };
+  if (usableSecret === undefined) {
+    return base;
+  }
   const timestamp = String(Math.floor(nowMs / 1_000));
   return {
     timestamp,
-    sign: computeFeishuWebhookSign(timestamp, trimmedSecret),
+    sign: computeFeishuWebhookSign(timestamp, usableSecret),
     ...base,
   };
 }
@@ -252,19 +730,25 @@ async function assertFeishuBusinessSuccess(response: Response): Promise<void> {
   let rawText: string;
   try {
     rawText = await response.text();
-  } catch {
-    return;
+  } catch (error) {
+    throw new Error(
+      `读取飞书 Webhook 响应体失败：${error instanceof Error ? error.message : String(error)}`,
+    );
   }
   const trimmed = rawText.trim();
-  if (trimmed.length === 0) return;
+  if (trimmed.length === 0) {
+    throw new Error("飞书 Webhook 返回空响应体（未收到有效的飞书 JSON 回执）");
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    return;
+    throw new Error(
+      "飞书 Webhook 响应不是有效的 JSON 回执（可能被网关/代理返回了 HTML 或地址错误）",
+    );
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return;
+    throw new Error("飞书 Webhook 响应不是有效的 JSON 对象回执");
   }
   const record = parsed as Record<string, unknown>;
   if (typeof record.code === "number" && record.code !== 0) {
@@ -281,11 +765,14 @@ async function assertFeishuBusinessSuccess(response: Response): Promise<void> {
         : "请检查飞书机器人关键词、签名密钥或 Webhook 地址";
     throw new Error(`飞书 Webhook 返回错误（StatusCode=${String(record.StatusCode)}）：${detail}`);
   }
+  if (record.code !== 0 && record.StatusCode !== 0) {
+    throw new Error("飞书 Webhook 未返回成功回执（缺少 code=0 或 StatusCode=0）");
+  }
 }
 
 async function postWebhookPayload(input: {
   readonly config: SchedulerNotificationsConfig;
-  readonly body: Record<string, unknown>;
+  readonly body: object;
   readonly fetchFn: typeof fetch;
 }): Promise<boolean> {
   if (input.config.webhookUrl === undefined) return false;
@@ -312,9 +799,9 @@ async function sendWebhookNotification(
   nowMs: number,
 ): Promise<boolean> {
   if (config.webhookUrl === undefined) return false;
-  const body: Record<string, unknown> =
+  const body: object =
     config.webhookFormat === "feishu"
-      ? buildFeishuSignedBody(formatFeishuNotificationText(payload), config.webhookSecret, nowMs)
+      ? buildFeishuSignedCardBody(buildFeishuApprovalCard(payload), config.webhookSecret, nowMs)
       : { ...payload };
   return postWebhookPayload({ config, body, fetchFn });
 }
@@ -415,8 +902,8 @@ export async function sendTestApprovalNotification(input: {
   } else {
     try {
       await sendDesktop({
-        title: "Roll 定时任务待放行 · 测试通知",
-        body: `通知连通性测试成功（${timestamp}）`,
+        title: "Roll 通知测试成功",
+        body: `定时任务待放行时将在此提醒（${formatNotificationTimestamp(nowMs)}）`,
       });
       desktop = { attempted: true, ok: true };
     } catch (error) {
@@ -437,14 +924,16 @@ export async function sendTestApprovalNotification(input: {
     };
   } else {
     try {
-      const text = [
-        "[Roll 定时任务待放行] 通知连通性测试",
-        "- 这是一条来自 Roll 的测试通知，用于验证定时任务待确认 Webhook 配置（含关键词/签名）是否正常。",
-        `- 发送时间：${timestamp}`,
-      ].join("\n");
-      const body: Record<string, unknown> =
+      const body: object =
         input.config.webhookFormat === "feishu"
-          ? buildFeishuSignedBody(text, input.config.webhookSecret, nowMs)
+          ? buildFeishuSignedCardBody(
+              buildFeishuTestCard({
+                timestampMs: nowMs,
+                signEnabled: resolveUsableFeishuSecret(input.config.webhookSecret) !== undefined,
+              }),
+              input.config.webhookSecret,
+              nowMs,
+            )
           : {
               event: "schedule.approval_test",
               timestamp,

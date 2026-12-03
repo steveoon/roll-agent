@@ -155,7 +155,7 @@ export const schedulerNotificationsConfigSchema = z.object({
     .optional(),
   /** 可选外部 Webhook 签名密钥（飞书自定义机器人开启「签名校验」时填写，支持 ${ENV_VAR}）。 */
   webhookSecret: z.string().trim().min(1).optional(),
-  /** 外部 Webhook 消息格式：json（标准结构化负载）或 feishu（飞书机器人纯文本）。 */
+  /** 外部 Webhook 消息格式：json（标准结构化负载）或 feishu（飞书机器人消息卡片）。 */
   webhookFormat: schedulerNotificationWebhookFormatSchema.default("json"),
 });
 

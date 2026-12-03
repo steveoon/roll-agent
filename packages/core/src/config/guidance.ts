@@ -312,7 +312,7 @@ export const CONFIG_GUIDANCE_ENTRIES = [
     path: "scheduler.notifications.webhook-format",
     title: "外部通知 Webhook 格式",
     purpose:
-      "指定 Webhook 请求体格式：`json` 发送标准结构化事件负载，`feishu` 发送飞书自定义机器人纯文本消息（自动校验飞书响应体错误码，配合 `webhook-secret` 支持签名校验）。",
+      "指定 Webhook 请求体格式：`json` 发送标准结构化事件负载，`feishu` 发送飞书自定义机器人消息卡片（Card 2.0，自动校验飞书响应体成功回执，配合 `webhook-secret` 支持签名校验）。",
     defaultBehavior: "默认值为 `json`；仅在配置了 `scheduler.notifications.webhook-url` 时生效。",
     example: "scheduler:\n  notifications:\n    webhook-format: feishu",
   },

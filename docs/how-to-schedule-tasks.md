@@ -454,7 +454,7 @@ scheduler:
 | `scheduler.notifications.cooldown-ms`     | `1800000`                 | 0–86400000        | 同一任务命中相同拦截动作时的通知冷却时间（默认 30 分钟）     |
 | `scheduler.notifications.webhook-url`     | 未配置                    | HTTP(S) URL / 占位符 | 可选外部 Webhook 地址（支持 `${ENV_VAR}` 与 `secrets.env`） |
 | `scheduler.notifications.webhook-secret`  | 未配置                    | 字符串（支持占位符） | 飞书自定义机器人开启「签名校验」时的签名密钥（自动计算 `timestamp` + HMAC-SHA256 `sign`） |
-| `scheduler.notifications.webhook-format`  | `json`                    | `json` / `feishu` | Webhook 请求体格式（`feishu` 自动校验响应业务码；使用关键词校验时可配置 `Roll` 或 `待放行`） |
+| `scheduler.notifications.webhook-format`  | `json`                    | `json` / `feishu` | Webhook 请求体格式（`feishu` 发送飞书消息卡片并严格校验响应成功回执；使用关键词校验时可配置 `Roll` 或 `待放行`） |
 
 配置完成后，可运行 `roll schedule test-notification` 或在 `roll ui` 的「定时任务管理 → 待确认操作」点击「测试通知」立即验证桌面通知与 Webhook 连通性。
 

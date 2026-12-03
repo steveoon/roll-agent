@@ -20,6 +20,11 @@ function formatChannelStatus(label: string, result: NotificationChannelTestResul
 export default defineCommand({
   meta: { description: "发送一条定时任务待确认测试通知，验证本机桌面与 Webhook（如飞书）连通性" },
   args: {
+    config: {
+      type: "string",
+      description: "配置文件路径（默认按当前工作目录向上发现）",
+      required: false,
+    },
     json: {
       type: "boolean",
       description: "JSON 格式输出",
@@ -28,7 +33,7 @@ export default defineCommand({
   },
   async run({ args }) {
     await runScheduleCommand(async () => {
-      const { config } = loadConfig();
+      const { config } = loadConfig(args.config !== undefined ? { configPath: args.config } : {});
       const result = await sendTestApprovalNotification({
         config: config.scheduler.notifications,
       });
