@@ -497,7 +497,17 @@ test("schedule-controller 暴露 pendingApprovals、listApprovals、approveAppro
         approveCalls.push(input);
         return { outcome: "completed", approval };
       },
+      testNotification: async () => ({
+        ok: true,
+        webhookFormat: "feishu",
+        desktop: { attempted: true, ok: true },
+        webhook: { attempted: true, ok: true },
+      }),
     });
+
+    const tested = (await controller.testNotification()) as { ok: boolean; webhookFormat: string };
+    assert.equal(tested.ok, true);
+    assert.equal(tested.webhookFormat, "feishu");
 
     const status = (await controller.getStatus()) as { pendingApprovals: number };
     assert.equal(status.pendingApprovals, 1);

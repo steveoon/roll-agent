@@ -295,16 +295,24 @@ export const CONFIG_GUIDANCE_ENTRIES = [
   {
     path: "scheduler.notifications.webhook-url",
     title: "外部通知 Webhook 地址",
-    purpose: `配置可选的外部推送 Webhook URL（如飞书自定义机器人或通用 HTTP 接收端），用于离开电脑时及时收到待放行提醒。支持 \`\${ENV_VAR}\` 占位符与 secrets.env。`,
+    purpose: `配置可选的外部推送 Webhook URL（仅支持 http/https，如飞书自定义机器人或通用 HTTP 接收端），用于离开电脑时及时收到待放行提醒。支持 \`\${ENV_VAR}\` 占位符与 secrets.env。`,
     defaultBehavior:
-      "默认不配置；配置后在产生新待确认项时以 5 秒超时尽力发送脱敏摘要，不影响任务结账。",
+      "默认不配置；配置后在产生新待确认项时以 5 秒超时尽力发送脱敏摘要，不影响任务结账。可在「定时任务管理」点击「测试通知」或运行 `roll schedule test-notification` 验证连通性。",
     example: `scheduler:\n  notifications:\n    webhook-url: \${FEISHU_BOT_WEBHOOK}`,
+  },
+  {
+    path: "scheduler.notifications.webhook-secret",
+    title: "外部通知 Webhook 签名密钥",
+    purpose: `飞书自定义机器人开启「签名校验」安全设置时填写的签名密钥；发送时自动按飞书规范生成秒级 \`timestamp\` 与 HMAC-SHA256 \`sign\`。支持 \`\${ENV_VAR}\` 占位符与 secrets.env。`,
+    defaultBehavior:
+      "默认不配置；仅在 `webhook-format: feishu` 且配置了 `webhook-url` 时生效。使用自定义关键词校验时可留空（消息固定包含 `Roll` 与 `待放行`）。",
+    example: `scheduler:\n  notifications:\n    webhook-secret: \${FEISHU_BOT_SECRET}`,
   },
   {
     path: "scheduler.notifications.webhook-format",
     title: "外部通知 Webhook 格式",
     purpose:
-      "指定 Webhook 请求体格式：`json` 发送标准结构化事件负载，`feishu` 发送飞书自定义机器人纯文本消息。",
+      "指定 Webhook 请求体格式：`json` 发送标准结构化事件负载，`feishu` 发送飞书自定义机器人纯文本消息（自动校验飞书响应体错误码，配合 `webhook-secret` 支持签名校验）。",
     defaultBehavior: "默认值为 `json`；仅在配置了 `scheduler.notifications.webhook-url` 时生效。",
     example: "scheduler:\n  notifications:\n    webhook-format: feishu",
   },

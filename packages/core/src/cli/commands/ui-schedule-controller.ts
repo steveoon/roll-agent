@@ -4,6 +4,7 @@ import { auditScheduledServicePlaceholders } from "../../config/placeholder-audi
 import { computeAuthorityDigest } from "../../scheduler-host/authority.ts";
 import { inspectDaemon } from "../../scheduler-host/daemon-record.ts";
 import { executeScheduledApproval } from "../../scheduler-host/execute-approval.ts";
+import { sendTestApprovalNotification } from "../../scheduler-host/notifications.ts";
 import { createSchedulerPaths } from "../../scheduler-host/paths.ts";
 import {
   SCHEDULER_SERVICE_RESTART_ACTIONS,
@@ -123,6 +124,10 @@ export async function createDefaultScheduleController(): Promise<RollUiScheduleC
       } finally {
         store.close();
       }
+    },
+    testNotification: async () => {
+      const { config } = loadConfig();
+      return sendTestApprovalNotification({ config: config.scheduler.notifications });
     },
   });
 }

@@ -395,6 +395,48 @@ describe("rollConfigSchema", () => {
     });
     assert.equal(result.success, false);
   });
+
+  it("should validate scheduler notification webhook URL/placeholder and secret", () => {
+    const withPlaceholder = rollConfigSchema.safeParse({
+      llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+      ask: {},
+      agents: { dataDir: "/tmp" },
+      scheduler: {
+        notifications: {
+          webhookUrl: `\${FEISHU_BOT_WEBHOOK}`,
+          webhookSecret: `\${FEISHU_BOT_SECRET}`,
+          webhookFormat: "feishu",
+        },
+      },
+    });
+    assert.equal(withPlaceholder.success, true);
+
+    const withHttps = rollConfigSchema.safeParse({
+      llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+      ask: {},
+      agents: { dataDir: "/tmp" },
+      scheduler: {
+        notifications: {
+          webhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/abc",
+          webhookSecret: "sec-abc",
+          webhookFormat: "feishu",
+        },
+      },
+    });
+    assert.equal(withHttps.success, true);
+
+    const withNonHttpProtocol = rollConfigSchema.safeParse({
+      llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+      ask: {},
+      agents: { dataDir: "/tmp" },
+      scheduler: {
+        notifications: {
+          webhookUrl: "file:///etc/passwd",
+        },
+      },
+    });
+    assert.equal(withNonHttpProtocol.success, false);
+  });
 });
 
 describe("providerConfigSchema models", () => {

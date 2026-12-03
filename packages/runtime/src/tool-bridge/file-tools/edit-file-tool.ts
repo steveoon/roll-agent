@@ -1,5 +1,6 @@
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
+import type { ToolPolicyFileWriteBaseline } from "../../types/policy.ts";
 import type { ToolRegistry } from "../naming.ts";
 import type { ToolBridgeContext } from "../build-tools.ts";
 import { gateToolCall } from "../build-tools.ts";
@@ -174,6 +175,7 @@ export function buildEditFileTool(
   tracker: FileStateTracker,
   registry: ToolRegistry,
   ctx: ToolBridgeContext,
+  resolveApprovedBaseline?: (resolvedPath: string) => ToolPolicyFileWriteBaseline | undefined,
 ): ToolSet {
   const id = registry.register(FILE_TOOLS_AGENT_NAME, EDIT_FILE_TOOL_NAME, {
     annotations: EDIT_ANNOTATIONS,
@@ -199,6 +201,27 @@ export function buildEditFileTool(
       const external = escapesWorkdir(settings.workdir, parsed.data.file_path);
       const path = resolveFilePath(settings.workdir, parsed.data.file_path);
       const loaded = loadTextFile(path, { maxFileBytes: settings.maxFileBytes });
+      const approvedBaseline = resolveApprovedBaseline?.(path);
+      if (approvedBaseline !== undefined) {
+        const admissionDrift = revalidateFilePathAdmission(
+          settings.workdir,
+          parsed.data.file_path,
+          approvedBaseline,
+        );
+        if (admissionDrift !== undefined) {
+          return admissionDrift;
+        }
+        if (loaded.ok || loaded.code === "not-found") {
+          const versionDrift = fileWriteVersionGuard(
+            path,
+            approvedBaseline.baselineDigest,
+            loaded.ok ? loaded.digest : null,
+          );
+          if (versionDrift !== undefined) {
+            return versionDrift;
+          }
+        }
+      }
       if (!loaded.ok) return failedToolResult(TOOL_OUTCOME_KINDS.invalidInput, loaded.message);
       const stale = editFreshnessGuard(tracker, path, loaded);
       if (stale !== undefined) return stale;
@@ -224,6 +247,13 @@ export function buildEditFileTool(
           explanation: `修改 ${displayPath}：${String(parsed.data.edits.length)} 处编辑`,
           diff,
           fullDiff,
+          fileWriteBaseline: {
+            baselineDigest: capturedState.approval.baselineDigest,
+            admittedExternal: capturedState.admittedExternal,
+            ...(capturedState.admittedTarget !== undefined
+              ? { admittedTarget: capturedState.admittedTarget }
+              : {}),
+          },
           ...(memoryKey !== undefined
             ? {
                 memoryKey,

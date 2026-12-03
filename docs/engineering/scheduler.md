@@ -19,14 +19,20 @@
 - `roll schedule add --max-run` 是每任务上限（60s–24h，缺省 1h）；timeout 终态重分类必须使用
   original attempt + `timedOutAtMs` CAS，避免覆盖时限内成功或后续 attempt。
 - 待确认审批表 `schedule_approvals`（`schedules.db` v11，只读查询保持兼容 v5–v11 且不写文件）将
-  `decision`、`executionStatus`、`continuationStatus` 三段独立记账；放行前先实时复核显式 `deny`
-  红线并原子 CAS 写 `approved + running`，再直接通过工具桥确定性执行被批动作（长跑 `exec_command`
-  轮询至真正退出才落终态），随后基于原执行线程快照 `forkSession` 续跑收尾。续跑阶段通过
-  `ContinuationReplayGuardPolicy` 对原线程与刚放行动作中可识别的已完成非只读操作做运行时去重拦截，
-  且多代 fork 保留 `scheduled` 祖先血统。动作执行中途崩溃探活 `dead` 时 fail-closed 标为
-  `uncertain` 绝不自动重试；动作已成功而续跑中途崩溃时保留动作成功并将续跑标为 `failed`。桌面 /
-  Webhook 通知仅发送脱敏元信息，普通 `roll chat --json` 保持原有摘要契约不输出原始工具入参，仅本机
-  审批详情/放行确认预览展示格式化原样参数。
+  `decision`、`executionStatus`、`continuationStatus` 三段独立记账；`roll.edit_file` 与
+  `roll.write_file` 在无人值守拦截期仍先通过原有读前/匹配前置校验，并将审批瞬间的原始字节
+  `baselineDigest`（`string | null`）与路径准入快照持久化到 `preconditions_json`（不污染
+  `input_json` / `input_hash`）。放行前先实时复核显式 `deny` 红线（含工具级 `overrides=deny` 与无
+  覆盖时的 `runtime.approval.default=deny`）并原子 CAS 写 `approved + running`，再直接通过工具桥
+  确定性执行被批动作（长跑 `exec_command` 轮询至真正退出才落终态；文件写操作在非 `deny` 复核后严
+  格比对审批基线与路径准入，等待期间文件发生任何变更或缺少基线的旧覆写单均 fail-closed 拒绝写入以
+  保留用户内容），随后基于原执行线程快照 `forkSession` 续跑收尾。续跑阶段通过
+  `ContinuationReplayGuardPolicy` 对原线程及同一运行尝试内所有已成功放行动作中可识别的已完成非
+  只读操作做运行时去重拦截（同时规范化 `path` 与 `file_path`），且多代 fork 保留 `scheduled` 祖先
+  血统。动作执行中途崩溃探活 `dead` 时 fail-closed 标为 `uncertain` 绝不自动重试；动作已成功而续跑
+  中途崩溃时保留动作成功并将续跑标为 `failed`。桌面 / Webhook 通知仅发送脱敏元信息，普通
+  `roll chat --json` 保持原有摘要契约不输出原始工具入参，仅本机审批详情/放行确认预览展示格式化原
+  样参数。
 
 ## 使用与排查
 

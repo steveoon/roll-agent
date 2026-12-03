@@ -76,7 +76,7 @@ export function computeCompletedActionFingerprint(
   const normalized: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input)) {
     if (key === "explanation") continue;
-    if (key === "path" && typeof value === "string") {
+    if ((key === "path" || key === "file_path") && typeof value === "string") {
       normalized[key] = normalizePathField(baseCwd, value);
     } else {
       normalized[key] = value;
@@ -115,19 +115,24 @@ function extractMessageToolCallInputs(
   return inputs;
 }
 
+export interface CompletedApprovedActionInput {
+  readonly agentName: string;
+  readonly toolName: string;
+  readonly input: Readonly<Record<string, unknown>>;
+  readonly baseCwd?: string;
+}
+
 export interface CollectCompletedActionsInput {
   readonly snapshot: ThreadSnapshot;
-  readonly approvedAction: {
-    readonly agentName: string;
-    readonly toolName: string;
-    readonly input: Readonly<Record<string, unknown>>;
-  };
+  readonly approvedAction?: CompletedApprovedActionInput;
+  readonly approvedActions?: readonly CompletedApprovedActionInput[];
   readonly baseCwd: string;
 }
 
 /**
  * Collects fingerprints of all successfully completed tool executions in the source thread
- * snapshot plus the just-executed approved action B so continuation cannot replay them.
+ * snapshot plus all directly executed approved actions for this invocation attempt (e.g. prior
+ * step B and just-executed step C) so continuation cannot replay them.
  */
 export function collectCompletedActionFingerprints(
   input: CollectCompletedActionsInput,
@@ -154,14 +159,20 @@ export function collectCompletedActionFingerprints(
     }
   }
 
-  const approvedFp = computeCompletedActionFingerprint(
-    input.approvedAction.agentName,
-    input.approvedAction.toolName,
-    input.approvedAction.input,
-    input.baseCwd,
-  );
-  if (approvedFp !== undefined) {
-    fingerprints.add(approvedFp);
+  const completedApproved: readonly CompletedApprovedActionInput[] = [
+    ...(input.approvedAction !== undefined ? [input.approvedAction] : []),
+    ...(input.approvedActions ?? []),
+  ];
+  for (const approved of completedApproved) {
+    const approvedFp = computeCompletedActionFingerprint(
+      approved.agentName,
+      approved.toolName,
+      approved.input,
+      approved.baseCwd ?? input.baseCwd,
+    );
+    if (approvedFp !== undefined) {
+      fingerprints.add(approvedFp);
+    }
   }
 
   return fingerprints;

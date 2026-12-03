@@ -22,6 +22,7 @@ export default defineCommand({
     approvals: () => loadScheduleCommand("schedule-approvals"),
     approve: () => loadScheduleCommand("schedule-approve"),
     reject: () => loadScheduleCommand("schedule-reject"),
+    "test-notification": () => loadScheduleCommand("schedule-test-notification"),
     cancel: () => loadScheduleCommand("schedule-cancel"),
     exec: () => loadScheduleCommand("schedule-exec"),
     "run-now": () => loadScheduleCommand("schedule-run-now"),

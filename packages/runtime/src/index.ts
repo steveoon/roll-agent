@@ -213,18 +213,26 @@ export type {
 export { SCHEDULER_LIMITS } from "./scheduler/limits.ts";
 export { SCHEDULER_SCHEMA_VERSION } from "./scheduler/database-version.ts";
 export {
+  APPROVAL_PRECONDITION_KINDS,
   DEFAULT_APPROVAL_TTL_MS,
   MAX_APPROVAL_SUMMARY_CHARS,
   NON_REPLAYABLE_TOOL_KEYS,
   TOOL_REQUESTED_CONFIRMATION_REASON,
   canonicalizeApprovalInput,
+  fileWriteApprovalPreconditionSchema,
+  parseApprovalPreconditions,
   prepareScheduleApprovalActions,
+  scheduleApprovalPreconditionsSchema,
+  serializeApprovalPreconditions,
   summarizeApprovalAction,
 } from "./scheduler/approval-utils.ts";
 export type {
   CanonicalApprovalInputResult,
+  FileWriteApprovalPrecondition,
+  ParsedApprovalPreconditionsResult,
   PreparedScheduleApprovalAction,
   RawPendingApprovalAction,
+  ScheduleApprovalPreconditions,
 } from "./scheduler/approval-utils.ts";
 export {
   TRIGGER_KINDS,

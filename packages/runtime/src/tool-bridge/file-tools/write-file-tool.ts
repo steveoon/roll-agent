@@ -1,6 +1,7 @@
 import { statSync } from "node:fs";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
+import type { ToolPolicyFileWriteBaseline } from "../../types/policy.ts";
 import type { ToolRegistry } from "../naming.ts";
 import type { ToolBridgeContext } from "../build-tools.ts";
 import { gateToolCall } from "../build-tools.ts";
@@ -175,6 +176,7 @@ export function buildWriteFileTool(
   tracker: FileStateTracker,
   registry: ToolRegistry,
   ctx: ToolBridgeContext,
+  resolveApprovedBaseline?: (resolvedPath: string) => ToolPolicyFileWriteBaseline | undefined,
 ): ToolSet {
   const id = registry.register(FILE_TOOLS_AGENT_NAME, WRITE_FILE_TOOL_NAME, {
     annotations: WRITE_ANNOTATIONS,
@@ -201,6 +203,27 @@ export function buildWriteFileTool(
       const path = resolveFilePath(settings.workdir, parsed.data.file_path);
       const external = escapesWorkdir(settings.workdir, parsed.data.file_path);
       const loaded = loadTextFile(path, { maxFileBytes: settings.maxFileBytes });
+      const approvedBaseline = resolveApprovedBaseline?.(path);
+      if (approvedBaseline !== undefined) {
+        const admissionDrift = revalidateFilePathAdmission(
+          settings.workdir,
+          parsed.data.file_path,
+          approvedBaseline,
+        );
+        if (admissionDrift !== undefined) {
+          return admissionDrift;
+        }
+        if (loaded.ok || loaded.code === "not-found") {
+          const versionDrift = fileWriteVersionGuard(
+            path,
+            approvedBaseline.baselineDigest,
+            loaded.ok ? loaded.digest : null,
+          );
+          if (versionDrift !== undefined) {
+            return versionDrift;
+          }
+        }
+      }
       if (loaded.ok) {
         const guarded = overwriteGuard(tracker, path, loaded);
         if (guarded !== undefined) {
@@ -232,6 +255,13 @@ export function buildWriteFileTool(
           explanation,
           diff,
           fullDiff,
+          fileWriteBaseline: {
+            baselineDigest: capturedState.approval.baselineDigest,
+            admittedExternal: capturedState.admittedExternal,
+            ...(capturedState.admittedTarget !== undefined
+              ? { admittedTarget: capturedState.admittedTarget }
+              : {}),
+          },
           ...(memoryKey !== undefined
             ? {
                 memoryKey,

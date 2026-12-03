@@ -15,6 +15,7 @@ import {
   EXECUTE_APPROVAL_OUTCOMES,
   type ExecuteScheduledApprovalResult,
 } from "../scheduler-host/execute-approval.ts";
+import type { SendTestApprovalNotificationResult } from "../scheduler-host/notifications.ts";
 import type { RollUiScheduleController } from "./contracts.ts";
 
 export class RollUiScheduleBusyError extends Error {
@@ -90,6 +91,7 @@ export interface RollUiScheduleControllerOptions {
     readonly id: string;
     readonly skipContinuation?: boolean;
   }) => Promise<ExecuteScheduledApprovalResult>;
+  readonly testNotification?: () => Promise<SendTestApprovalNotificationResult>;
 }
 
 const MAX_ID_LENGTH = 128;
@@ -482,6 +484,13 @@ export function createRollUiScheduleController(
           };
         }),
       );
+    },
+    testNotification: async () => {
+      const runTest = options.testNotification;
+      if (runTest === undefined) {
+        throw new Error("当前配置台未配置通知测试处理器");
+      }
+      return mutate(() => runTest());
     },
   };
 }

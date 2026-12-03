@@ -12,7 +12,7 @@ export function isRollConfigSecretPath(path: readonly (string | number)[]): bool
     (path.length === 3 &&
       path[0] === "scheduler" &&
       path[1] === "notifications" &&
-      path[2] === "webhookUrl")
+      (path[2] === "webhookUrl" || path[2] === "webhookSecret"))
   );
 }
 

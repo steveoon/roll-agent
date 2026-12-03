@@ -885,6 +885,14 @@ describe("startRollUiServer schedule routes", () => {
       kill: true,
     });
     assert.equal(cancel.status, 200);
+    const tested = await mutate(
+      server,
+      "/api/schedule/notifications/test",
+      session.cookie,
+      session.csrfToken,
+      undefined,
+    );
+    assert.equal(tested.status, 200);
 
     assert.deepEqual(schedule.calls, [
       "getStatus",
@@ -896,6 +904,7 @@ describe("startRollUiServer schedule routes", () => {
       "uninstallService",
       "pauseSchedule",
       "cancelInvocation",
+      "testNotification",
     ]);
     assert.deepEqual(schedule.requests, [
       { scheduleId: "sched-1", limit: 5 },
@@ -1039,6 +1048,13 @@ function createFakeScheduleController(
       requests.push(request);
       return record("rejectApproval", { ok: true, outcome: "rejected" });
     },
+    testNotification: () =>
+      record("testNotification", {
+        ok: true,
+        webhookFormat: "feishu",
+        desktop: { attempted: true, ok: true },
+        webhook: { attempted: true, ok: true },
+      }),
   };
   return { controller: { ...base, ...overrides }, calls, requests };
 }

@@ -99,7 +99,13 @@ describe("buildRollConfigCatalog", () => {
     };
     visit(catalog.root);
 
-    assert.equal(leaves.length, 77);
+    assert.equal(leaves.length, 78);
+    const webhookSecret = leaves.find(
+      (leaf) => leaf.path.join(".") === "scheduler.notifications.webhookSecret",
+    );
+    assert.ok(webhookSecret);
+    assert.equal(webhookSecret.secret, true);
+    assert.equal(webhookSecret.widget, "password");
     for (const leaf of leaves) {
       const path = leaf.path.join(".");
       const guidance = findConfigGuidance(path);

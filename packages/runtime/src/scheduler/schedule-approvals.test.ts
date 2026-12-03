@@ -1,6 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+  existsSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,6 +17,8 @@ import { ScheduleStore } from "./schedule-store.ts";
 import { createIntervalTrigger } from "./trigger.ts";
 import { SCHEDULER_SCHEMA_VERSION } from "./database-version.ts";
 import {
+  APPROVAL_PRECONDITION_KINDS,
+  parseApprovalPreconditions,
   prepareScheduleApprovalActions,
   TOOL_REQUESTED_CONFIRMATION_REASON,
 } from "./approval-utils.ts";
@@ -484,6 +494,289 @@ test("ScheduleStore.reconcileStaleRunningApprovals 在 B 已成功但续跑中�
     assert.match(row.continuationError ?? "", /续跑进程在中途异常退出/u);
   } finally {
     store2.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AgentSession.executeApprovedTool 严格校验文件审批基线：未变则放行、等待期变更或缺少基线均 fail-closed 保留用户内容", async () => {
+  const workdir = realpathSync(mkdtempSync(join(tmpdir(), "roll-exec-approved-file-")));
+  const targetFile = join(workdir, "config.txt");
+  const newFile = join(workdir, "created.txt");
+  const sha256 = (text: string) =>
+    createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+  writeFileSync(targetFile, "mode=draft\ncount=1\n", "utf8");
+  const previousHome = process.env.HOME;
+  process.env.HOME = workdir;
+
+  try {
+    const guardedEngine = new ConversationEngine({
+      settings: runtimeSettingsSchema.parse({ instructions: "off", shell: { enabled: false } }),
+      provider: "test",
+      modelName: "test-model",
+      model: fakeModel(),
+      workdir,
+      policy: new ConfigurableToolPolicy({ defaultMode: "guarded" }),
+    });
+    const session = await guardedEngine.createSession();
+    try {
+      // 1. 缺少基线的旧审批单绝不能在空会话里盲覆盖已有文件
+      const withoutBaseline = await session.executeApprovedTool({
+        agentName: "roll",
+        toolName: "write_file",
+        input: {
+          file_path: "config.txt",
+          content: "mode=clobbered\n",
+        },
+      });
+      assert.equal(withoutBaseline.status, "failed");
+      assert.equal(readFileSync(targetFile, "utf8"), "mode=draft\ncount=1\n");
+
+      // 2. 基线匹配时 edit_file 合法放行成功
+      const edited = await session.executeApprovedTool({
+        agentName: "roll",
+        toolName: "edit_file",
+        input: {
+          file_path: "config.txt",
+          edits: [{ old_string: "mode=draft", new_string: "mode=release" }],
+        },
+        preconditions: {
+          kind: APPROVAL_PRECONDITION_KINDS.fileWrite,
+          baselineDigest: sha256("mode=draft\ncount=1\n"),
+          admittedExternal: false,
+          admittedTarget: targetFile,
+        },
+      });
+      assert.equal(edited.status, "succeeded", edited.error);
+      assert.equal(readFileSync(targetFile, "utf8"), "mode=release\ncount=1\n");
+
+      // 3. 文件在等待期间被用户追加内容：旧基线覆写被阻止且保留用户改动
+      const expectedBeforeUserEdit = sha256("mode=release\ncount=1\n");
+      writeFileSync(targetFile, "mode=release\ncount=1\nuser_note=hello\n", "utf8");
+      const staleOverwrite = await session.executeApprovedTool({
+        agentName: "roll",
+        toolName: "write_file",
+        input: {
+          file_path: "config.txt",
+          content: "mode=final\n",
+        },
+        preconditions: {
+          kind: APPROVAL_PRECONDITION_KINDS.fileWrite,
+          baselineDigest: expectedBeforeUserEdit,
+          admittedExternal: false,
+          admittedTarget: targetFile,
+        },
+      });
+      assert.equal(staleOverwrite.status, "failed");
+      assert.match(staleOverwrite.error ?? "", /已被修改|不一致/u);
+      assert.equal(readFileSync(targetFile, "utf8"), "mode=release\ncount=1\nuser_note=hello\n");
+
+      // 4. 基于最新基线且文件未再变化时，合法覆写成功
+      const freshOverwrite = await session.executeApprovedTool({
+        agentName: "roll",
+        toolName: "write_file",
+        input: {
+          file_path: "config.txt",
+          content: "mode=final\ncount=2\n",
+        },
+        preconditions: {
+          kind: APPROVAL_PRECONDITION_KINDS.fileWrite,
+          baselineDigest: sha256("mode=release\ncount=1\nuser_note=hello\n"),
+          admittedExternal: false,
+          admittedTarget: targetFile,
+        },
+      });
+      assert.equal(freshOverwrite.status, "succeeded", freshOverwrite.error);
+      assert.equal(readFileSync(targetFile, "utf8"), "mode=final\ncount=2\n");
+
+      // 5. 新建文件基线（baselineDigest=null）：等待期间被用户抢先创建时必须拒绝覆盖
+      writeFileSync(newFile, "user_created=true\n", "utf8");
+      const conflictCreate = await session.executeApprovedTool({
+        agentName: "roll",
+        toolName: "write_file",
+        input: {
+          file_path: "created.txt",
+          content: "ai_created=true\n",
+        },
+        preconditions: {
+          kind: APPROVAL_PRECONDITION_KINDS.fileWrite,
+          baselineDigest: null,
+          admittedExternal: false,
+          admittedTarget: newFile,
+        },
+      });
+      assert.equal(conflictCreate.status, "failed");
+      assert.equal(readFileSync(newFile, "utf8"), "user_created=true\n");
+    } finally {
+      await session.close();
+      await guardedEngine.dispose();
+    }
+
+    // 6. 显式 deny 时拒绝执行且不改动文件
+    const denyEngine = new ConversationEngine({
+      settings: runtimeSettingsSchema.parse({ instructions: "off", shell: { enabled: false } }),
+      provider: "test",
+      modelName: "test-model",
+      model: fakeModel(),
+      workdir,
+      policy: new ConfigurableToolPolicy({
+        defaultMode: "guarded",
+        overrides: { "roll.edit_file": "deny", "roll.write_file": "deny" },
+      }),
+    });
+    const denySession = await denyEngine.createSession();
+    try {
+      const deniedEdit = await denySession.executeApprovedTool({
+        agentName: "roll",
+        toolName: "edit_file",
+        input: {
+          file_path: "config.txt",
+          edits: [{ old_string: "mode=final", new_string: "mode=hacked" }],
+        },
+        preconditions: {
+          kind: APPROVAL_PRECONDITION_KINDS.fileWrite,
+          baselineDigest: sha256("mode=final\ncount=2\n"),
+          admittedExternal: false,
+          admittedTarget: targetFile,
+        },
+      });
+      assert.equal(deniedEdit.status, "denied");
+      const deniedWrite = await denySession.executeApprovedTool({
+        agentName: "roll",
+        toolName: "write_file",
+        input: {
+          file_path: "config.txt",
+          content: "hacked\n",
+        },
+        preconditions: {
+          kind: APPROVAL_PRECONDITION_KINDS.fileWrite,
+          baselineDigest: sha256("mode=final\ncount=2\n"),
+          admittedExternal: false,
+          admittedTarget: targetFile,
+        },
+      });
+      assert.equal(deniedWrite.status, "denied");
+      assert.equal(readFileSync(targetFile, "utf8"), "mode=final\ncount=2\n");
+    } finally {
+      await denySession.close();
+      await denyEngine.dispose();
+    }
+  } finally {
+    if (previousHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previousHome;
+    }
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("ScheduleStore 兼容缺 preconditions_json 列的早期 v11 账本：只读返回 undefined，写打开自动补列", () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-v11-preconditions-compat-"));
+  const dbPath = join(dir, "schedules.db");
+  try {
+    // 先创建一个完整的 v11 账本，再把 schedule_approvals 重建为缺少 preconditions_json 的旧列结构
+    const bootstrap = new ScheduleStore(dir);
+    bootstrap.close();
+    const raw = new DatabaseSync(dbPath);
+    raw.exec(`
+      DROP TRIGGER IF EXISTS scheduler_writer_schedule_approvals_insert;
+      DROP TRIGGER IF EXISTS scheduler_writer_schedule_approvals_update;
+      DROP TRIGGER IF EXISTS scheduler_writer_schedule_approvals_delete;
+      DROP TABLE schedule_approvals;
+      CREATE TABLE schedule_approvals (
+        id TEXT PRIMARY KEY,
+        schedule_id TEXT NOT NULL,
+        schedule_name TEXT NOT NULL,
+        invocation_id TEXT NOT NULL,
+        attempt INTEGER NOT NULL CHECK (attempt > 0),
+        action_index INTEGER NOT NULL CHECK (action_index >= 0),
+        thread_id TEXT,
+        threads_dir TEXT,
+        cwd TEXT NOT NULL,
+        agent_name TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        input_json TEXT,
+        input_hash TEXT NOT NULL,
+        reason TEXT,
+        replayable INTEGER NOT NULL CHECK (replayable IN (0, 1)),
+        non_replayable_reason TEXT,
+        decision TEXT NOT NULL CHECK (decision IN ('pending', 'approved', 'rejected', 'expired')),
+        decided_at INTEGER,
+        decision_note TEXT,
+        execution_status TEXT NOT NULL CHECK (execution_status IN ('not_started', 'running', 'succeeded', 'failed', 'uncertain')),
+        executor_pid INTEGER,
+        executor_start_token TEXT,
+        execution_started_at INTEGER,
+        execution_finished_at INTEGER,
+        execution_exit_code INTEGER,
+        execution_output_excerpt TEXT,
+        execution_error TEXT,
+        continuation_status TEXT NOT NULL CHECK (continuation_status IN ('not_started', 'running', 'completed', 'needs_confirmation', 'failed', 'skipped')),
+        continuation_thread_id TEXT,
+        continuation_output_excerpt TEXT,
+        continuation_error TEXT,
+        notified_at INTEGER,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (invocation_id, attempt, action_index)
+      );
+      INSERT INTO schedule_approvals (
+        id, schedule_id, schedule_name, invocation_id, attempt, action_index,
+        cwd, agent_name, tool_name, summary, input_json, input_hash, replayable,
+        decision, execution_status, continuation_status, created_at, expires_at, updated_at
+      ) VALUES (
+        'apr_legacy_1', 'sched_1', 'legacy', 'inv_1', 1, 0,
+        '/tmp', 'roll', 'write_file', 'roll.write_file: a.txt', '{}', 'hash1', 1,
+        'pending', 'not_started', 'not_started', 1000, 999999, 1000
+      );
+    `);
+    raw.close();
+
+    const ro = new ScheduleStore(dir, { readOnly: true });
+    try {
+      const legacy = ro.getApproval("apr_legacy_1", 2000);
+      assert.equal(legacy?.id, "apr_legacy_1");
+      assert.equal(legacy?.preconditionsJson, undefined);
+      assert.deepEqual(parseApprovalPreconditions(legacy?.preconditionsJson), {
+        ok: true,
+        preconditions: undefined,
+      });
+    } finally {
+      ro.close();
+    }
+
+    const rw = new ScheduleStore(dir);
+    try {
+      const created = rw.createFollowUpApprovals({
+        scheduleId: "sched_1",
+        scheduleName: "legacy",
+        invocationId: "inv_1",
+        attempt: 1,
+        cwd: "/tmp",
+        actions: prepareScheduleApprovalActions([
+          {
+            agentName: "roll",
+            toolName: "write_file",
+            input: { file_path: "b.txt", content: "hi\n" },
+            preconditions: {
+              kind: APPROVAL_PRECONDITION_KINDS.fileWrite,
+              baselineDigest: null,
+              admittedExternal: false,
+            },
+          },
+        ]),
+        nowMs: 3000,
+      });
+      assert.equal(created.length, 1);
+      const parsed = parseApprovalPreconditions(created[0]?.preconditionsJson);
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.ok && parsed.preconditions?.baselineDigest, null);
+    } finally {
+      rw.close();
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

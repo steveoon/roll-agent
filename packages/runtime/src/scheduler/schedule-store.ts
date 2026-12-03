@@ -216,6 +216,7 @@ interface ScheduleApprovalRow {
   readonly input_json: string | null;
   readonly input_hash: string;
   readonly reason: string | null;
+  readonly preconditions_json?: string | null;
   readonly replayable: number;
   readonly non_replayable_reason: string | null;
   readonly decision: string;
@@ -306,6 +307,7 @@ function toApprovalRecord(row: ScheduleApprovalRow, nowMs?: number): ScheduleApp
     inputJson: row.input_json ?? undefined,
     inputHash: row.input_hash,
     reason: row.reason ?? undefined,
+    preconditionsJson: row.preconditions_json ?? undefined,
     replayable: row.replayable === 1,
     nonReplayableReason: row.non_replayable_reason ?? undefined,
     decision: effectiveDecision,
@@ -904,6 +906,7 @@ export class ScheduleStore {
           input_json TEXT,
           input_hash TEXT NOT NULL,
           reason TEXT,
+          preconditions_json TEXT,
           replayable INTEGER NOT NULL CHECK (replayable IN (0, 1)),
           non_replayable_reason TEXT,
           decision TEXT NOT NULL CHECK (decision IN ('pending', 'approved', 'rejected', 'expired')),
@@ -942,6 +945,10 @@ export class ScheduleStore {
         const scheduleColumns = this.db.prepare("PRAGMA table_info(schedules)").all();
         if (!scheduleColumns.some((column) => column.name === "host_context")) {
           this.db.exec("ALTER TABLE schedules ADD COLUMN host_context TEXT");
+        }
+        const approvalColumns = this.db.prepare("PRAGMA table_info(schedule_approvals)").all();
+        if (!approvalColumns.some((column) => column.name === "preconditions_json")) {
+          this.db.exec("ALTER TABLE schedule_approvals ADD COLUMN preconditions_json TEXT");
         }
         installSchedulerWriterGuards(this.db);
         if (lockedVersion !== SCHEMA_VERSION) {
@@ -2685,10 +2692,10 @@ export class ScheduleStore {
       `INSERT INTO schedule_approvals (
          id, schedule_id, schedule_name, invocation_id, attempt, action_index,
          thread_id, threads_dir, cwd, agent_name, tool_name, summary,
-         input_json, input_hash, reason, replayable, non_replayable_reason,
+         input_json, input_hash, reason, preconditions_json, replayable, non_replayable_reason,
          decision, execution_status, continuation_status,
          created_at, expires_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const action of input.actions) {
       const id = generateApprovalId();
@@ -2708,6 +2715,7 @@ export class ScheduleStore {
         action.inputJson ?? null,
         action.inputHash,
         action.reason ?? null,
+        action.preconditionsJson ?? null,
         action.replayable ? 1 : 0,
         action.nonReplayableReason ?? null,
         SCHEDULE_APPROVAL_DECISIONS.pending,

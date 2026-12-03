@@ -831,8 +831,25 @@ test("续跑模型刻意重发已完成步骤 A 与刚完成的 B 时由运行�
       const firstContinuationThreadId = resB.approval.continuationThreadId;
       assert.ok(firstContinuationThreadId);
 
-      // 再批准 C：续跑模型完成收尾（产出第二代续跑线程 T2）
-      const contCModel = createScriptedModel(() => textReplyParts("全部清理完成"));
+      // 再批准 C：故意让第二次续跑模型再次请求已经执行过的 B（以及 A、C），验证跨轮防重放不会重开审批单也不会重复执行
+      const contCModel = createScriptedModel((_opts, callIndex) => {
+        if (callIndex === 0) {
+          return toolCallParts("cont-c-replay-b", "roll__bash", {
+            command: `rm "${targetB}"`,
+          });
+        }
+        if (callIndex === 1) {
+          return toolCallParts("cont-c-replay-a", "roll__bash", {
+            command: `printf 'A\\n' >> "${counterFile}"`,
+          });
+        }
+        if (callIndex === 2) {
+          return toolCallParts("cont-c-replay-c", "roll__bash", {
+            command: `rm "${targetC}"`,
+          });
+        }
+        return textReplyParts("全部清理完成");
+      });
       const resC = await executeScheduledApproval({
         store,
         runtime,
@@ -847,6 +864,8 @@ test("续跑模型刻意重发已完成步骤 A 与刚完成的 B 时由运行�
         now: () => 13_000,
       });
       assert.equal(resC.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(resC.followUpApprovals, undefined);
+      assert.equal(store.listApprovals({ decision: "pending", nowMs: 13_500 }).length, 0);
       assert.equal(existsSync(targetC), false);
       assert.equal(readFileSync(counterFile, "utf8").trim().split("\n").length, 1);
       const secondContinuationThreadId = resC.approval.continuationThreadId;
@@ -881,6 +900,505 @@ test("续跑模型刻意重发已完成步骤 A 与刚完成的 B 时由运行�
     } else {
       process.env.HOME = previousHome;
     }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("guarded 模式下放行 roll.edit_file 与覆写型 roll.write_file 端到端生效，且续跑重发同路径写文件会被防重放拦住", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "roll-stage2a-file-approve-")));
+  const workdir = join(root, "workspace");
+  const ledgerDir = join(root, "scheduler");
+  const previousHome = process.env.HOME;
+  process.env.HOME = root;
+  const targetFile = join(workdir, "app.env");
+  const cleanTeardown = async () => ({
+    outcome: INVOCATION_TREE_TEARDOWN_OUTCOMES.clean,
+    terminatedPids: [],
+    survivorPids: [],
+    skippedReusedGroups: [],
+  });
+
+  try {
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(workdir, { recursive: true });
+    writeFileSync(targetFile, "MODE=staging\n", "utf8");
+    const base = makeConfig(root);
+    const config: RollConfig = {
+      ...base,
+      runtime: {
+        ...base.runtime,
+        approval: { default: "guarded", overrides: {} },
+      },
+    };
+    const store = new ScheduleStore(ledgerDir);
+    try {
+      store.createSchedule(
+        {
+          name: "更新配置并收尾",
+          prompt: "读取并更新 app.env",
+          cwd: workdir,
+          trigger: createIntervalTrigger("1h"),
+          authorityDigest: computeAuthorityDigest(config),
+          fireImmediately: true,
+        },
+        10_000,
+      );
+      const [claim] = store.claimDue({ workerId: "w1", nowMs: 10_000, limit: 1 });
+      assert.ok(claim);
+
+      const firstModel = createScriptedModel((_opts, callIndex) => {
+        if (callIndex === 0) {
+          return toolCallParts("tc-read", "roll__read_file", { path: "app.env" });
+        }
+        if (callIndex === 1) {
+          return toolCallParts("tc-edit", "roll__edit_file", {
+            file_path: "app.env",
+            edits: [{ old_string: "MODE=staging", new_string: "MODE=production" }],
+          });
+        }
+        return textReplyParts("等待确认编辑 app.env");
+      });
+      const runResult = await executeInvocation({
+        store,
+        invocationId: claim.invocation.id,
+        ownershipToken: claim.ownershipToken,
+        executor: { pid: process.pid, startToken: "tok-file-run" },
+        runTurn: createScheduledTurnRunner({
+          config,
+          runtime,
+          ledgerDir,
+          registerThreadReference: (ref) =>
+            store.registerThreadReference({ ...ref, ownershipToken: claim.ownershipToken }) !==
+            undefined,
+          resolveLlm: async () => ({
+            provider: "test",
+            modelName: "scripted-model",
+            model: firstModel.model,
+            toolSchemaPolicy: () => true,
+          }),
+        }),
+        now: () => 10_500,
+        teardownTree: cleanTeardown,
+      });
+      assert.equal(runResult.kind, EXECUTE_INVOCATION_KINDS.needsConfirmation);
+      assert.equal(readFileSync(targetFile, "utf8"), "MODE=staging\n");
+
+      const [editApproval] = store.listApprovals({ decision: "pending", nowMs: 11_000 });
+      assert.ok(editApproval);
+      assert.ok(editApproval.preconditionsJson);
+
+      // 放行 edit_file，并在续跑中：
+      // 1) 故意用绝对路径重发同一 edit_file（应被防重放拦截，不生成新单）；
+      // 2) 未先 read_file 直接覆写 app.env（应被 overwriteGuard 当轮拦截，不生成非法审批单）；
+      // 3) 先 read_file 读取最新内容，再发起合法覆写 write_file（生成带新基线的第二张待审批单）。
+      const contEditModel = createScriptedModel((_opts, callIndex) => {
+        if (callIndex === 0) {
+          return toolCallParts("cont-replay-edit", "roll__edit_file", {
+            file_path: targetFile,
+            edits: [{ old_string: "MODE=staging", new_string: "MODE=production" }],
+          });
+        }
+        if (callIndex === 1) {
+          return toolCallParts("cont-unread-overwrite", "roll__write_file", {
+            file_path: "app.env",
+            content: "MODE=should-not-create-approval\n",
+          });
+        }
+        if (callIndex === 2) {
+          return toolCallParts("cont-read-latest", "roll__read_file", {
+            path: "app.env",
+          });
+        }
+        if (callIndex === 3) {
+          return toolCallParts("cont-overwrite", "roll__write_file", {
+            file_path: "app.env",
+            content: "MODE=production\nVERIFIED=true\n",
+          });
+        }
+        return textReplyParts("等待确认覆写 app.env");
+      });
+      const editRes = await executeScheduledApproval({
+        store,
+        runtime,
+        approvalId: editApproval.id,
+        loadConfigForApproval: () => config,
+        resolveLlm: async () => ({
+          provider: "test",
+          modelName: "scripted-model",
+          model: contEditModel.model,
+          toolSchemaPolicy: () => true,
+        }),
+        notificationDeps: { sendDesktop: async () => {} },
+        now: () => 12_000,
+      });
+      assert.equal(editRes.outcome, EXECUTE_APPROVAL_OUTCOMES.needsConfirmation);
+      assert.equal(
+        editRes.approval.executionStatus,
+        SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded,
+      );
+      assert.equal(readFileSync(targetFile, "utf8"), "MODE=production\n");
+      assert.equal(editRes.followUpApprovals?.length, 1);
+      const writeApproval = editRes.followUpApprovals![0]!;
+      assert.equal(writeApproval.toolName, "write_file");
+      assert.ok(writeApproval.preconditionsJson);
+      assert.match(writeApproval.inputJson ?? "", /VERIFIED=true/u);
+
+      // 再放行覆写型 write_file（文件期间未变，合法成功），并在第二次续跑里重发此前的 edit_file，验证既不报错也不重复开单
+      const contWriteModel = createScriptedModel((_opts, callIndex) => {
+        if (callIndex === 0) {
+          return toolCallParts("cont2-replay-edit", "roll__edit_file", {
+            file_path: "app.env",
+            edits: [{ old_string: "MODE=staging", new_string: "MODE=production" }],
+          });
+        }
+        return textReplyParts("app.env 更新完成");
+      });
+      const writeRes = await executeScheduledApproval({
+        store,
+        runtime,
+        approvalId: writeApproval.id,
+        loadConfigForApproval: () => config,
+        resolveLlm: async () => ({
+          provider: "test",
+          modelName: "scripted-model",
+          model: contWriteModel.model,
+          toolSchemaPolicy: () => true,
+        }),
+        now: () => 13_000,
+      });
+      assert.equal(writeRes.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(readFileSync(targetFile, "utf8"), "MODE=production\nVERIFIED=true\n");
+      assert.equal(store.listApprovals({ decision: "pending", nowMs: 13_500 }).length, 0);
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (previousHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previousHome;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("等待审批期间文件被用户修改后，批准旧 roll.write_file 审批单会被阻止并完整保留用户改动", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "roll-stage2a-file-stale-")));
+  const workdir = join(root, "workspace");
+  const ledgerDir = join(root, "scheduler");
+  const previousHome = process.env.HOME;
+  process.env.HOME = root;
+  const targetFile = join(workdir, "app.env");
+  const cleanTeardown = async () => ({
+    outcome: INVOCATION_TREE_TEARDOWN_OUTCOMES.clean,
+    terminatedPids: [],
+    survivorPids: [],
+    skippedReusedGroups: [],
+  });
+
+  try {
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(workdir, { recursive: true });
+    writeFileSync(targetFile, "mode=old\n", "utf8");
+    const base = makeConfig(root);
+    const config: RollConfig = {
+      ...base,
+      runtime: {
+        ...base.runtime,
+        approval: { default: "guarded", overrides: {} },
+      },
+    };
+    const store = new ScheduleStore(ledgerDir);
+    try {
+      store.createSchedule(
+        {
+          name: "更新配置文件",
+          prompt: "读取 app.env 并将 mode 改成 new",
+          cwd: workdir,
+          trigger: createIntervalTrigger("1h"),
+          authorityDigest: computeAuthorityDigest(config),
+          fireImmediately: true,
+        },
+        10_000,
+      );
+      const [claim] = store.claimDue({ workerId: "w1", nowMs: 10_000, limit: 1 });
+      assert.ok(claim);
+
+      const firstModel = createScriptedModel((_opts, callIndex) => {
+        if (callIndex === 0) {
+          return toolCallParts("tc-read", "roll__read_file", { path: "app.env" });
+        }
+        if (callIndex === 1) {
+          return toolCallParts("tc-write", "roll__write_file", {
+            file_path: "app.env",
+            content: "mode=new\n",
+          });
+        }
+        return textReplyParts("等待确认覆写 app.env");
+      });
+      const runResult = await executeInvocation({
+        store,
+        invocationId: claim.invocation.id,
+        ownershipToken: claim.ownershipToken,
+        executor: { pid: process.pid, startToken: "tok-stale-run" },
+        runTurn: createScheduledTurnRunner({
+          config,
+          runtime,
+          ledgerDir,
+          registerThreadReference: (ref) =>
+            store.registerThreadReference({ ...ref, ownershipToken: claim.ownershipToken }) !==
+            undefined,
+          resolveLlm: async () => ({
+            provider: "test",
+            modelName: "scripted-model",
+            model: firstModel.model,
+            toolSchemaPolicy: () => true,
+          }),
+        }),
+        now: () => 10_500,
+        teardownTree: cleanTeardown,
+      });
+      assert.equal(runResult.kind, EXECUTE_INVOCATION_KINDS.needsConfirmation);
+      const [writeApproval] = store.listApprovals({ decision: "pending", nowMs: 11_000 });
+      assert.ok(writeApproval);
+      assert.ok(writeApproval.preconditionsJson);
+
+      // 等待审批期间，用户自己往配置文件保存了一行 user_note=hello
+      writeFileSync(targetFile, "mode=old\nuser_note=hello\n", "utf8");
+
+      const res = await executeScheduledApproval({
+        store,
+        runtime,
+        approvalId: writeApproval.id,
+        loadConfigForApproval: () => config,
+        resolveLlm: async () => {
+          throw new Error("执行阶段已因版本冲突中止，不应调用续跑模型");
+        },
+        now: () => 12_000,
+      });
+      assert.equal(res.outcome, EXECUTE_APPROVAL_OUTCOMES.executionFailed);
+      assert.equal(res.approval.executionStatus, SCHEDULE_APPROVAL_EXECUTION_STATUSES.failed);
+      assert.equal(
+        res.approval.continuationStatus,
+        SCHEDULE_APPROVAL_CONTINUATION_STATUSES.skipped,
+      );
+      assert.match(res.error ?? "", /已被修改|不一致/u);
+      // 用户保存的内容必须原样保留，绝不被旧审批覆写
+      assert.equal(readFileSync(targetFile, "utf8"), "mode=old\nuser_note=hello\n");
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (previousHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previousHome;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("等待审批期间用户新建了同名文件后，批准旧的新建型 roll.write_file 审批单会被阻止并保留用户文件", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "roll-stage2a-file-create-conflict-")));
+  const workdir = join(root, "workspace");
+  const ledgerDir = join(root, "scheduler");
+  const previousHome = process.env.HOME;
+  process.env.HOME = root;
+  const newFile = join(workdir, "notes.txt");
+  const cleanTeardown = async () => ({
+    outcome: INVOCATION_TREE_TEARDOWN_OUTCOMES.clean,
+    terminatedPids: [],
+    survivorPids: [],
+    skippedReusedGroups: [],
+  });
+
+  try {
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(workdir, { recursive: true });
+    const base = makeConfig(root);
+    const config: RollConfig = {
+      ...base,
+      runtime: {
+        ...base.runtime,
+        approval: { default: "guarded", overrides: {} },
+      },
+    };
+    const store = new ScheduleStore(ledgerDir);
+    try {
+      store.createSchedule(
+        {
+          name: "生成 notes.txt",
+          prompt: "新建 notes.txt",
+          cwd: workdir,
+          trigger: createIntervalTrigger("1h"),
+          authorityDigest: computeAuthorityDigest(config),
+          fireImmediately: true,
+        },
+        10_000,
+      );
+      const [claim] = store.claimDue({ workerId: "w1", nowMs: 10_000, limit: 1 });
+      assert.ok(claim);
+
+      const firstModel = createScriptedModel((_opts, callIndex) => {
+        if (callIndex === 0) {
+          return toolCallParts("tc-create", "roll__write_file", {
+            file_path: "notes.txt",
+            content: "generated=by-schedule\n",
+          });
+        }
+        return textReplyParts("等待确认新建 notes.txt");
+      });
+      const runResult = await executeInvocation({
+        store,
+        invocationId: claim.invocation.id,
+        ownershipToken: claim.ownershipToken,
+        executor: { pid: process.pid, startToken: "tok-create-run" },
+        runTurn: createScheduledTurnRunner({
+          config,
+          runtime,
+          ledgerDir,
+          registerThreadReference: (ref) =>
+            store.registerThreadReference({ ...ref, ownershipToken: claim.ownershipToken }) !==
+            undefined,
+          resolveLlm: async () => ({
+            provider: "test",
+            modelName: "scripted-model",
+            model: firstModel.model,
+            toolSchemaPolicy: () => true,
+          }),
+        }),
+        now: () => 10_500,
+        teardownTree: cleanTeardown,
+      });
+      assert.equal(runResult.kind, EXECUTE_INVOCATION_KINDS.needsConfirmation);
+      const [createApproval] = store.listApprovals({ decision: "pending", nowMs: 11_000 });
+      assert.ok(createApproval);
+      const parsedPre = runtime.parseApprovalPreconditions(createApproval.preconditionsJson);
+      assert.equal(parsedPre.ok, true);
+      assert.equal(parsedPre.ok && parsedPre.preconditions?.baselineDigest, null);
+
+      // 等待审批期间用户先手动创建了同名文件
+      writeFileSync(newFile, "user_draft=keep-me\n", "utf8");
+
+      const res = await executeScheduledApproval({
+        store,
+        runtime,
+        approvalId: createApproval.id,
+        loadConfigForApproval: () => config,
+        resolveLlm: async () => {
+          throw new Error("新建目标已存在冲突，不应调用续跑模型");
+        },
+        now: () => 12_000,
+      });
+      assert.equal(res.outcome, EXECUTE_APPROVAL_OUTCOMES.executionFailed);
+      assert.equal(res.approval.executionStatus, SCHEDULE_APPROVAL_EXECUTION_STATUSES.failed);
+      assert.equal(readFileSync(newFile, "utf8"), "user_draft=keep-me\n");
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (previousHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previousHome;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runtime.approval.default=deny 预检直接返回 policyDenied 且不消费审批，显式 override 可恢复放行", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "roll-stage2a-default-deny-")));
+  const workdir = join(root, "workspace");
+  const ledgerDir = join(root, "scheduler");
+  const targetFile = join(workdir, "keep-me.txt");
+
+  try {
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(workdir, { recursive: true });
+    writeFileSync(targetFile, "safe", "utf8");
+    const store = new ScheduleStore(ledgerDir);
+    try {
+      store.createSchedule(
+        {
+          name: "全局拒绝预检验证",
+          prompt: "删除文件",
+          cwd: workdir,
+          trigger: createIntervalTrigger("1h"),
+          fireImmediately: true,
+        },
+        10_000,
+      );
+      const [claim] = store.claimDue({ workerId: "w1", nowMs: 10_000, limit: 1 });
+      assert.ok(claim);
+      store.beginInvocation(claim.invocation.id, claim.ownershipToken, 10_100, {
+        pid: process.pid,
+        startToken: "tok-default-deny",
+      });
+      store.completeInvocation({
+        id: claim.invocation.id,
+        ownershipToken: claim.ownershipToken,
+        status: "needs_confirmation",
+        nowMs: 10_200,
+        pendingActions: ["roll.bash"],
+        pendingApprovalActions: runtime.prepareScheduleApprovalActions([
+          {
+            agentName: "roll",
+            toolName: "bash",
+            input: { command: `rm "${targetFile}"`, workdir },
+            reason: "破坏性操作",
+          },
+        ]),
+      });
+      const [pending] = store.listApprovals({ decision: "pending", nowMs: 10_300 });
+      assert.ok(pending);
+
+      const base = makeConfig(root);
+      const defaultDenyConfig: RollConfig = {
+        ...base,
+        runtime: {
+          ...base.runtime,
+          approval: { default: "deny", overrides: {} },
+        },
+      };
+      const blocked = await executeScheduledApproval({
+        store,
+        runtime,
+        approvalId: pending.id,
+        skipContinuation: true,
+        loadConfigForApproval: () => defaultDenyConfig,
+        now: () => 11_000,
+      });
+      assert.equal(blocked.outcome, EXECUTE_APPROVAL_OUTCOMES.policyDenied);
+      assert.equal(blocked.approval.decision, "pending");
+      assert.equal(blocked.approval.executionStatus, "not_started");
+      assert.equal(existsSync(targetFile), true);
+
+      // 给 roll.bash 配了显式 override=confirm 时不受 default=deny 阻断，仍可放行执行
+      const overrideAllowedConfig: RollConfig = {
+        ...base,
+        runtime: {
+          ...base.runtime,
+          approval: { default: "deny", overrides: { "roll.bash": "confirm" } },
+        },
+      };
+      const approved = await executeScheduledApproval({
+        store,
+        runtime,
+        approvalId: pending.id,
+        skipContinuation: true,
+        loadConfigForApproval: () => overrideAllowedConfig,
+        now: () => 12_000,
+      });
+      assert.equal(approved.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(
+        approved.approval.executionStatus,
+        SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded,
+      );
+      assert.equal(existsSync(targetFile), false);
+    } finally {
+      store.close();
+    }
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });

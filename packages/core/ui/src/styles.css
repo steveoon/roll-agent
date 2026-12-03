@@ -3729,33 +3729,222 @@ kbd,
 
 .schedule-approval-header-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-md);
+  gap: var(--space-sm) var(--space-md);
 }
 
-.schedule-approval-summary {
-  display: block;
-  padding: 6px 10px;
+.schedule-approval-header-btn {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: var(--font-xs);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.schedule-approval-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.schedule-approval-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding: var(--space-md) var(--space-lg);
+  background: var(--panel-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.schedule-approval-card.is-actionable,
+.schedule-approval-card.is-uncertain {
+  border-color: rgb(255 94 0 / 26%);
+  border-left: 3px solid var(--orange);
+}
+
+.schedule-approval-card.is-pending {
+  opacity: 0.55;
+}
+
+.schedule-approval-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm) var(--space-md);
+}
+
+.schedule-approval-card-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.schedule-approval-card-title strong {
   color: var(--fg);
+  font-family: var(--mono);
+  font-size: var(--font-sm);
+  font-weight: var(--weight-bold);
+}
+
+.schedule-approval-reason {
+  color: var(--fg-muted);
+  font-size: var(--font-xs);
+}
+
+.schedule-approval-reason::before {
+  content: "·";
+  margin-right: var(--space-sm);
+  color: var(--fg-dim);
+}
+
+.schedule-approval-time {
+  color: var(--fg-dim);
+  font-family: var(--mono);
+  font-size: var(--font-xs);
+  white-space: nowrap;
+}
+
+.schedule-approval-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.schedule-approval-command {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: stretch;
   background: var(--bg-darker);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+  overflow: hidden;
   font-family: var(--mono);
   font-size: var(--font-xs);
+  line-height: 1.5;
+}
+
+.schedule-approval-tool {
+  display: flex;
+  align-items: center;
+  padding: 7px 10px;
+  color: var(--fg-muted);
+  background: rgb(255 255 255 / 4%);
+  border-right: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.schedule-approval-tool:last-child {
+  border-right: 0;
+}
+
+.schedule-approval-target {
+  padding: 7px 12px;
+  color: var(--fg);
   overflow-wrap: anywhere;
+}
+
+.schedule-approval-meta {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 6px var(--space-md);
+  margin: 0;
+  font-size: var(--font-xs);
+  line-height: 1.5;
+}
+
+.schedule-approval-meta dt {
+  color: var(--fg-dim);
+  font-family: var(--mono);
+  letter-spacing: 0.04em;
+}
+
+.schedule-approval-meta dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.schedule-approval-meta dd code {
+  color: var(--fg-muted);
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.schedule-approval-notice {
+  margin: 0;
+  padding: var(--space-sm) var(--space-md);
+  color: var(--error-fg);
+  background: rgb(255 94 0 / 8%);
+  border: 1px solid rgb(255 94 0 / 28%);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-xs);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.schedule-approval-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.schedule-approval-detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.schedule-approval-detail-label {
+  color: var(--fg-dim);
+  font-family: var(--mono);
+  font-size: var(--font-xs);
+  letter-spacing: 0.04em;
+}
+
+.schedule-approval-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm) var(--space-md);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border);
+}
+
+.schedule-approval-detail-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 2px 0;
+  font-size: var(--font-xs);
+  text-decoration: none;
+}
+
+.schedule-approval-detail-toggle:hover:not(:disabled) {
+  color: var(--fg);
 }
 
 .schedule-approval-actions {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: var(--space-xs);
+  align-items: center;
+  gap: var(--space-sm);
+  margin-left: auto;
 }
 
-.schedule-approve-button {
-  min-height: 30px;
-  padding: 4px 12px;
+.schedule-approval-btn {
+  min-height: 34px;
+  padding: 6px 14px;
   font-size: var(--font-xs);
+  letter-spacing: 0.04em;
   white-space: nowrap;
 }
 
@@ -3765,6 +3954,33 @@ kbd,
 
 @media (max-width: 720px) {
   .schedule-service-actions button {
+    flex: 1 1 46%;
+  }
+
+  .schedule-approval-command {
+    grid-template-columns: 1fr;
+  }
+
+  .schedule-approval-tool {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .schedule-approval-meta {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .schedule-approval-meta dd {
+    margin-bottom: var(--space-xs);
+  }
+
+  .schedule-approval-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .schedule-approval-actions button {
     flex: 1 1 46%;
   }
 }

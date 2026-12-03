@@ -112,6 +112,7 @@ export interface RollUiScheduleController {
   cancelInvocation(request: unknown): Awaitable<unknown>;
   approveApproval(request: unknown): Awaitable<unknown>;
   rejectApproval(request: unknown): Awaitable<unknown>;
+  testNotification(): Awaitable<unknown>;
 }
 
 export interface RollUiStaticAsset {

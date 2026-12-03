@@ -51,6 +51,18 @@ function mapTurnResult(
     toolName: item.toolName,
     input: item.input,
     ...(item.reason !== undefined ? { reason: item.reason } : {}),
+    ...(item.fileWriteBaseline !== undefined
+      ? {
+          preconditions: {
+            kind: runtime.APPROVAL_PRECONDITION_KINDS.fileWrite,
+            baselineDigest: item.fileWriteBaseline.baselineDigest,
+            admittedExternal: item.fileWriteBaseline.admittedExternal,
+            ...(item.fileWriteBaseline.admittedTarget !== undefined
+              ? { admittedTarget: item.fileWriteBaseline.admittedTarget }
+              : {}),
+          },
+        }
+      : {}),
   }));
   const eventRawActions: RawPendingApprovalAction[] = confirmationEvents.map((event) => ({
     agentName: event.agentName,

@@ -72,6 +72,7 @@ export function fileWritePolicyGuard(
     toolName,
     input,
     annotations: {},
+    preflightOnly: true,
   });
   return decision?.action === "deny"
     ? failedToolResult(

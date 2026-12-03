@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,8 +12,10 @@ import {
 } from "@roll-agent/runtime";
 import {
   buildRedactedApprovalNotification,
+  computeFeishuWebhookSign,
   dispatchApprovalNotifications,
   formatFeishuNotificationText,
+  sendTestApprovalNotification,
   type DesktopNotificationMessage,
 } from "./notifications.ts";
 
@@ -177,4 +180,163 @@ test("通知冷却防刷屏：相同任务相同拦截指纹在冷却窗口内�
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("飞书 Webhook 支持 HMAC-SHA256 签名校验，并在 HTTP 200 业务码非零时判定失败且不进入冷却", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-notify-feishu-"));
+  const store = new ScheduleStore(dir);
+  try {
+    const warnings: string[] = [];
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    const nowMs = 1_700_000_000_500;
+    const expectedTs = "1700000000";
+    const secret = "feishu-sign-secret";
+    const expectedSign = createHmac("sha256", `${expectedTs}\n${secret}`)
+      .update("")
+      .digest("base64");
+    assert.equal(computeFeishuWebhookSign(expectedTs, secret), expectedSign);
+
+    // 1. 飞书返回 HTTP 200 但业务码 19024（关键词不匹配）：必须判失败，且不得记录 notified_at 触发冷却
+    const first = createPendingApproval(store, dir, "rm -rf ./cache-1", nowMs);
+    const firstResult = await dispatchApprovalNotifications({
+      store,
+      approvals: first,
+      config: {
+        desktop: false,
+        cooldownMs: 30 * 60 * 1_000,
+        webhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/test-key",
+        webhookSecret: secret,
+        webhookFormat: "feishu",
+      },
+      deps: {
+        now: () => nowMs,
+        fetchFn: (async (_url, init) => {
+          sentPayloads.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return new Response(JSON.stringify({ code: 19024, msg: "Key Words Not Found" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }) as typeof fetch,
+        warn: (msg) => warnings.push(msg),
+      },
+    });
+    assert.equal(firstResult.webhookSent, false);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0] ?? "", /19024.*Key Words Not Found/u);
+    assert.equal(sentPayloads[0]?.timestamp, expectedTs);
+    assert.equal(sentPayloads[0]?.sign, expectedSign);
+    assert.equal(sentPayloads[0]?.msg_type, "text");
+
+    // 紧接着重试相同动作：因为上次并未成功发送，不能被冷却吞掉
+    const retry = createPendingApproval(store, dir, "rm -rf ./cache-1", nowMs + 10_000);
+    const retryResult = await dispatchApprovalNotifications({
+      store,
+      approvals: retry,
+      config: {
+        desktop: false,
+        cooldownMs: 30 * 60 * 1_000,
+        webhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/test-key",
+        webhookSecret: secret,
+        webhookFormat: "feishu",
+      },
+      deps: {
+        now: () => nowMs + 10_000,
+        fetchFn: (async () =>
+          new Response(JSON.stringify({ StatusCode: 0, StatusMessage: "success" }), {
+            status: 200,
+          })) as typeof fetch,
+      },
+    });
+    assert.equal(retryResult.webhookSent, true);
+    assert.equal(retryResult.eligibleIds.length, 1);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("sendTestApprovalNotification 逐通道验证连通性、未解析占位符与飞书业务错误", async () => {
+  // 1. 桌面 + 飞书签名 Webhook 双通
+  const desktopSent: DesktopNotificationMessage[] = [];
+  const webhookSent: Array<Record<string, unknown>> = [];
+  const okResult = await sendTestApprovalNotification({
+    config: {
+      desktop: true,
+      cooldownMs: 1_800_000,
+      webhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/ok",
+      webhookSecret: "sec-123",
+      webhookFormat: "feishu",
+    },
+    deps: {
+      now: () => 1_700_000_123_000,
+      sendDesktop: async (msg) => {
+        desktopSent.push(msg);
+      },
+      fetchFn: (async (_url, init) => {
+        webhookSent.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response(JSON.stringify({ code: 0, msg: "success" }), { status: 200 });
+      }) as typeof fetch,
+    },
+  });
+  assert.equal(okResult.ok, true);
+  assert.equal(okResult.desktop.ok, true);
+  assert.equal(okResult.webhook.ok, true);
+  assert.equal(desktopSent.length, 1);
+  assert.equal(webhookSent[0]?.timestamp, "1700000123");
+  assert.equal(webhookSent[0]?.sign, computeFeishuWebhookSign("1700000123", "sec-123"));
+  assert.match(
+    String((webhookSent[0]?.content as { text?: string } | undefined)?.text ?? ""),
+    /Roll 定时任务待放行/u,
+  );
+
+  // 2. 未解析环境变量占位符时返回清晰失败原因
+  const unresolvedResult = await sendTestApprovalNotification({
+    config: {
+      desktop: false,
+      cooldownMs: 1_800_000,
+      webhookUrl: `\${FEISHU_BOT_WEBHOOK}`,
+      webhookFormat: "feishu",
+    },
+    deps: {
+      fetchFn: (async () => {
+        throw new Error("should not call fetch on unresolved placeholder");
+      }) as typeof fetch,
+    },
+  });
+  assert.equal(unresolvedResult.ok, false);
+  assert.equal(unresolvedResult.desktop.attempted, false);
+  assert.equal(unresolvedResult.webhook.attempted, true);
+  assert.equal(unresolvedResult.webhook.ok, false);
+  assert.match(unresolvedResult.webhook.error ?? "", /未解析的环境变量占位符/u);
+
+  // 3. 飞书返回 StatusCode 非零时测试明确失败
+  const feishuErr = await sendTestApprovalNotification({
+    config: {
+      desktop: false,
+      cooldownMs: 1_800_000,
+      webhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/bad-sign",
+      webhookSecret: "wrong-secret",
+      webhookFormat: "feishu",
+    },
+    deps: {
+      fetchFn: (async () =>
+        new Response(JSON.stringify({ StatusCode: 19021, StatusMessage: "sign match fail" }), {
+          status: 200,
+        })) as typeof fetch,
+    },
+  });
+  assert.equal(feishuErr.ok, false);
+  assert.match(feishuErr.webhook.error ?? "", /19021.*sign match fail/u);
+
+  // 4. 两个通道均未启用时 ok 为 false
+  const noneEnabled = await sendTestApprovalNotification({
+    config: {
+      desktop: false,
+      cooldownMs: 1_800_000,
+      webhookFormat: "json",
+    },
+  });
+  assert.equal(noneEnabled.ok, false);
+  assert.equal(noneEnabled.desktop.attempted, false);
+  assert.equal(noneEnabled.webhook.attempted, false);
 });

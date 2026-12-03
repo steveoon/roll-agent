@@ -166,6 +166,10 @@ const SCHEDULE_MUTATIONS: Readonly<Record<string, ScheduleMutation>> = {
     requiresBody: true,
     run: (controller, body) => controller.rejectApproval(body),
   },
+  "/api/schedule/notifications/test": {
+    requiresBody: false,
+    run: (controller) => controller.testNotification(),
+  },
 };
 
 interface RequestRuntime {

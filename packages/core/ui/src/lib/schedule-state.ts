@@ -10,6 +10,7 @@ export const SCHEDULE_ACTION_PATHS = {
   cancel: "/api/schedule/cancel",
   approve: "/api/schedule/approvals/approve",
   reject: "/api/schedule/approvals/reject",
+  "test-notification": "/api/schedule/notifications/test",
 } as const;
 
 export type ScheduleAction = keyof typeof SCHEDULE_ACTION_PATHS;
@@ -41,6 +42,10 @@ const SCHEDULE_ACTION_PRESENTATIONS: Readonly<Record<ScheduleAction, ScheduleAct
     cancel: { label: "取消", progress: "正在取消这次运行…" },
     approve: { label: "放行并续跑", progress: "正在原任务目录精确执行已批准操作并续跑收尾…" },
     reject: { label: "拒绝", progress: "正在拒绝该待确认操作…" },
+    "test-notification": {
+      label: "发送测试通知",
+      progress: "正在向已保存配置中的桌面与 Webhook 通道发送测试通知…",
+    },
   };
 
 export function describeScheduleAction(action: ScheduleAction): ScheduleActionPresentation {
@@ -112,6 +117,9 @@ export function describeScheduleActionResult(
       return { tone: "success", message: "已拒绝该待确认操作。" };
     }
     return { tone: "warning", message: "该待确认项已非待处理状态，未重复修改。" };
+  }
+  if (action === "test-notification") {
+    return formatTestNotificationToast(result);
   }
   if (action === "extend" && result?.extended === false) {
     return { tone: "success", message: "这次追加轮数已处理，未重复增加额度。" };
@@ -245,4 +253,86 @@ export function isScheduleUnavailableError(error: unknown): boolean {
     "code" in error &&
     (error as { code: unknown }).code === "schedule_unavailable"
   );
+}
+
+/**
+ * Strips a redundant leading `<tool>:` or `<tool> ` prefix from an approval summary
+ * when the tool badge is already rendered alongside it.
+ */
+export function formatApprovalSummaryTarget(summary: string, tool: string): string | undefined {
+  const trimmed = summary.trim();
+  if (trimmed.length === 0 || trimmed === tool) {
+    return undefined;
+  }
+  const colonPrefix = `${tool}:`;
+  if (trimmed.startsWith(colonPrefix)) {
+    const rest = trimmed.slice(colonPrefix.length).trim();
+    return rest.length > 0 ? rest : undefined;
+  }
+  const spacePrefix = `${tool} `;
+  if (trimmed.startsWith(spacePrefix)) {
+    const rest = trimmed.slice(spacePrefix.length).trim();
+    return rest.length > 0 ? rest : undefined;
+  }
+  return trimmed;
+}
+
+export function formatApprovalInputPreview(inputJson: string): string {
+  try {
+    return JSON.stringify(JSON.parse(inputJson), null, 2);
+  } catch {
+    return inputJson;
+  }
+}
+
+interface TestChannelPayload {
+  readonly attempted: boolean;
+  readonly ok: boolean;
+  readonly skippedReason?: string;
+  readonly error?: string;
+}
+
+function readTestChannel(value: unknown): TestChannelPayload | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  if (typeof record.attempted !== "boolean" || typeof record.ok !== "boolean") {
+    return undefined;
+  }
+  return {
+    attempted: record.attempted,
+    ok: record.ok,
+    ...(typeof record.skippedReason === "string" ? { skippedReason: record.skippedReason } : {}),
+    ...(typeof record.error === "string" ? { error: record.error } : {}),
+  };
+}
+
+function formatTestChannelPart(label: string, channel: TestChannelPayload | undefined): string {
+  if (channel === undefined) return `${label}：未知`;
+  if (!channel.attempted) return `${label}：未启用`;
+  if (channel.ok) return `${label}：已发送`;
+  return `${label}：失败（${channel.error ?? "未知错误"}）`;
+}
+
+function formatTestNotificationToast(
+  result: Readonly<Record<string, unknown>> | undefined,
+): ScheduleActionResultPresentation {
+  const desktop = readTestChannel(result?.desktop);
+  const webhook = readTestChannel(result?.webhook);
+  const format = typeof result?.webhookFormat === "string" ? result.webhookFormat : "webhook";
+  const parts = [
+    formatTestChannelPart("桌面通知", desktop),
+    formatTestChannelPart(`Webhook (${format})`, webhook),
+  ];
+  if (desktop !== undefined && webhook !== undefined && !desktop.attempted && !webhook.attempted) {
+    return {
+      tone: "warning",
+      message: "未启用任何通知通道：请在「定时任务」配置中开启桌面通知或设置 Webhook 地址后保存。",
+    };
+  }
+  if (result?.ok === true) {
+    return { tone: "success", message: `测试通知已发送（${parts.join("；")}）。` };
+  }
+  return { tone: "warning", message: `测试通知未全部成功（${parts.join("；")}）。` };
 }

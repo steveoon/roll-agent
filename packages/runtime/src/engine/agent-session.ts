@@ -54,7 +54,7 @@ import type {
   SessionEvent,
   SessionTokenUsage,
 } from "../types/events.ts";
-import type { ToolPolicy } from "../types/policy.ts";
+import type { ToolPolicy, ToolPolicyFileWriteBaseline } from "../types/policy.ts";
 import {
   buildAgentToolset,
   type AgentToolSource,
@@ -69,7 +69,10 @@ import { buildSkillToolset, skillInputErrorResult } from "../tool-bridge/skill-t
 import { buildScheduleToolset, type ScheduleToolDeps } from "../tool-bridge/schedule-tool.ts";
 import { createInvalidScheduleRetryGuard } from "../tool-bridge/invalid-schedule-retry.ts";
 import {
+  EDIT_FILE_TOOL_NAME,
+  WRITE_FILE_TOOL_NAME,
   buildFileToolset,
+  type ApprovedFileWritePreparation,
   type SessionFileToolsSettings,
 } from "../tool-bridge/file-tools/index.ts";
 import {
@@ -99,8 +102,10 @@ import {
 } from "../types/cancellation.ts";
 import { ToolRegistry } from "../tool-bridge/naming.ts";
 import {
+  APPROVAL_PRECONDITION_KINDS,
   TOOL_REQUESTED_CONFIRMATION_REASON,
   canonicalizeApprovalInput,
+  type ScheduleApprovalPreconditions,
 } from "../scheduler/approval-utils.ts";
 import {
   TOOL_CANCELLATION_EXECUTION_STATES,
@@ -1055,6 +1060,7 @@ export interface ExecuteApprovedToolInput {
   readonly agentName: string;
   readonly toolName: string;
   readonly input: Readonly<Record<string, unknown>>;
+  readonly preconditions?: ScheduleApprovalPreconditions;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
 }
@@ -1261,6 +1267,9 @@ export class AgentSession {
   private excludedToolIds: ReadonlySet<string> = new Set();
   private readonly gate = new ApprovalGate();
   private directApprovedToolGrant: DirectApprovedToolGrant | undefined;
+  private readonly prepareApprovedFileWrite:
+    | ((filePath: string, baseline: ToolPolicyFileWriteBaseline) => ApprovedFileWritePreparation)
+    | undefined;
   private readonly userInputInteractions = new UserInputInteractionManager();
   private readonly onAcceptInput: AgentSessionOptions["onAcceptInput"];
   private readonly onRecordInputSkillCheckpoint: AgentSessionOptions["onRecordInputSkillCheckpoint"];
@@ -1415,6 +1424,7 @@ export class AgentSession {
         })
       : undefined;
     if (fileToolset) {
+      this.prepareApprovedFileWrite = fileToolset.prepareApprovedFileWrite;
       markToolRole(toolRoles, fileToolset.readTools, CAPABILITY_TOOL_ROLES.fileRead);
       markToolRole(toolRoles, fileToolset.editTools, CAPABILITY_TOOL_ROLES.fileEdit);
       markToolRole(toolRoles, fileToolset.verifyTools, CAPABILITY_TOOL_ROLES.fileVerify);
@@ -3769,6 +3779,45 @@ export class AgentSession {
       };
     }
     const clonedInput = structuredClone(options.input) as Record<string, unknown>;
+    let releaseApprovedFileWrite: (() => void) | undefined;
+    if (
+      options.agentName === "roll" &&
+      (options.toolName === EDIT_FILE_TOOL_NAME || options.toolName === WRITE_FILE_TOOL_NAME) &&
+      options.preconditions?.kind === APPROVAL_PRECONDITION_KINDS.fileWrite &&
+      typeof clonedInput.file_path === "string" &&
+      clonedInput.file_path.length > 0 &&
+      this.prepareApprovedFileWrite !== undefined
+    ) {
+      // Honor explicit policy denials before reading the target file from disk.
+      const decision = this.policy?.check({
+        agentName: options.agentName,
+        toolName: options.toolName,
+        input: clonedInput,
+        annotations: {},
+        preflightOnly: true,
+      });
+      if (decision?.action !== "deny") {
+        const baseline: ToolPolicyFileWriteBaseline = {
+          baselineDigest: options.preconditions.baselineDigest,
+          admittedExternal: options.preconditions.admittedExternal,
+          ...(options.preconditions.admittedTarget !== undefined
+            ? { admittedTarget: options.preconditions.admittedTarget }
+            : {}),
+        };
+        const prepared = this.prepareApprovedFileWrite(clonedInput.file_path, baseline);
+        if (!prepared.ok) {
+          const outcome = readToolOutcome(prepared.result);
+          const output = formatApprovedToolOutput(readDisplayOutput(prepared.result));
+          const reason = outcome.kind === TOOL_OUTCOME_KINDS.success ? undefined : outcome.reason;
+          return {
+            status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+            output,
+            error: reason ?? (output.length > 0 ? output : "文件版本与审批时基线不一致"),
+          };
+        }
+        releaseApprovedFileWrite = prepared.release;
+      }
+    }
     this.directApprovedToolGrant = {
       agentName: options.agentName,
       toolName: options.toolName,
@@ -3795,6 +3844,7 @@ export class AgentSession {
         error: error instanceof Error ? error.message : String(error),
       };
     } finally {
+      releaseApprovedFileWrite?.();
       this.directApprovedToolGrant = undefined;
     }
 

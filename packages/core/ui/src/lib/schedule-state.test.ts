@@ -10,6 +10,8 @@ import {
   describeRunStatus,
   describeScheduleAction,
   describeScheduleActionResult,
+  formatApprovalInputPreview,
+  formatApprovalSummaryTarget,
   getInvocationCancelMode,
   isScheduleUnavailableError,
   type ScheduleAction,
@@ -72,6 +74,7 @@ describe("schedule-state", () => {
       "service-install",
       "service-restart",
       "service-uninstall",
+      "test-notification",
     ]);
     const paths = Object.values(SCHEDULE_ACTION_PATHS);
     assert.equal(new Set(paths).size, paths.length);
@@ -234,5 +237,60 @@ describe("schedule-state", () => {
     assert.equal(isScheduleUnavailableError({ status: 404, code: "not_found" }), false);
     assert.equal(isScheduleUnavailableError({ status: 500, code: "schedule_unavailable" }), false);
     assert.equal(isScheduleUnavailableError(new Error("x")), false);
+  });
+
+  it("strips redundant tool prefix from approval summary and pretty-prints JSON input", () => {
+    assert.equal(
+      formatApprovalSummaryTarget("roll.write_file: check-in.txt", "roll.write_file"),
+      "check-in.txt",
+    );
+    assert.equal(
+      formatApprovalSummaryTarget("roll.bash: rm -f /tmp/stale.txt", "roll.bash"),
+      "rm -f /tmp/stale.txt",
+    );
+    assert.equal(formatApprovalSummaryTarget("roll.write_file", "roll.write_file"), undefined);
+    assert.equal(
+      formatApprovalSummaryTarget("custom summary", "roll.write_file"),
+      "custom summary",
+    );
+    assert.equal(
+      formatApprovalInputPreview('{"file_path":"check-in.txt","content":"hi\\n"}'),
+      '{\n  "file_path": "check-in.txt",\n  "content": "hi\\n"\n}',
+    );
+    assert.equal(formatApprovalInputPreview("not-json"), "not-json");
+  });
+
+  it("summarizes test-notification outcomes per channel", () => {
+    const okToast = describeScheduleActionResult("test-notification", {
+      ok: true,
+      webhookFormat: "feishu",
+      desktop: { attempted: true, ok: true },
+      webhook: { attempted: true, ok: true },
+    });
+    assert.equal(okToast.tone, "success");
+    assert.match(okToast.message, /桌面通知：已发送/u);
+    assert.match(okToast.message, /Webhook \(feishu\)：已发送/u);
+
+    const partialToast = describeScheduleActionResult("test-notification", {
+      ok: false,
+      webhookFormat: "feishu",
+      desktop: { attempted: true, ok: true },
+      webhook: {
+        attempted: true,
+        ok: false,
+        error: "飞书 Webhook 返回错误（code=19024）：Key Words Not Found",
+      },
+    });
+    assert.equal(partialToast.tone, "warning");
+    assert.match(partialToast.message, /19024/u);
+
+    const disabledToast = describeScheduleActionResult("test-notification", {
+      ok: false,
+      webhookFormat: "json",
+      desktop: { attempted: false, ok: false },
+      webhook: { attempted: false, ok: false },
+    });
+    assert.equal(disabledToast.tone, "warning");
+    assert.match(disabledToast.message, /未启用任何通知通道/u);
   });
 });

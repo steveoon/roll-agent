@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
+import { createHmac } from "node:crypto";
 import type { ScheduleApprovalRecord, ScheduleStore } from "@roll-agent/runtime";
+import { hasUnresolvedEnvPlaceholder } from "../config/helpers.ts";
 import type { RollConfig } from "../config/schema.ts";
 
 export type SchedulerNotificationsConfig = RollConfig["scheduler"]["notifications"];
@@ -41,6 +43,28 @@ export interface DispatchApprovalNotificationsResult {
   readonly eligibleIds: readonly string[];
   readonly desktopSent: boolean;
   readonly webhookSent: boolean;
+}
+
+export interface NotificationChannelTestResult {
+  readonly attempted: boolean;
+  readonly ok: boolean;
+  readonly skippedReason?: string;
+  readonly error?: string;
+}
+
+export interface SendTestApprovalNotificationResult {
+  readonly ok: boolean;
+  readonly webhookFormat: SchedulerNotificationsConfig["webhookFormat"];
+  readonly desktop: NotificationChannelTestResult;
+  readonly webhook: NotificationChannelTestResult;
+}
+
+/**
+ * Computes the Feishu custom bot HMAC-SHA256 signature.
+ * Per Feishu docs, `timestamp + "\n" + secret` is used as the HMAC key with an empty message body.
+ */
+export function computeFeishuWebhookSign(timestampSec: string, secret: string): string {
+  return createHmac("sha256", `${timestampSec}\n${secret}`).update("").digest("base64");
 }
 
 function defaultReasonLabel(reason: string | undefined): string {
@@ -174,29 +198,125 @@ async function sendNativeDesktopNotification(
   await runExecFile("notify-send", [message.title, message.body]);
 }
 
-async function sendWebhookNotification(
-  config: SchedulerNotificationsConfig,
-  payload: ApprovalNotificationPayload,
-  fetchFn: typeof fetch,
-): Promise<boolean> {
-  if (config.webhookUrl === undefined) return false;
-  const body =
-    config.webhookFormat === "feishu"
-      ? {
-          msg_type: "text",
-          content: { text: formatFeishuNotificationText(payload) },
-        }
-      : payload;
-  const response = await fetchFn(config.webhookUrl, {
+function assertUsableWebhookUrl(webhookUrl: string): string {
+  const trimmed = webhookUrl.trim();
+  if (hasUnresolvedEnvPlaceholder(trimmed)) {
+    throw new Error(
+      "scheduler.notifications.webhook-url 含未解析的环境变量占位符，请先设置环境变量或写入 ~/.roll-agent/secrets.env",
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("scheduler.notifications.webhook-url 不是合法的 URL");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(
+      `scheduler.notifications.webhook-url 仅支持 http/https 协议（当前为 ${parsed.protocol}）`,
+    );
+  }
+  return trimmed;
+}
+
+function buildFeishuSignedBody(
+  text: string,
+  secret: string | undefined,
+  nowMs: number,
+): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    msg_type: "text",
+    content: { text },
+  };
+  if (secret === undefined) {
+    return base;
+  }
+  const trimmedSecret = secret.trim();
+  if (trimmedSecret.length === 0) {
+    return base;
+  }
+  if (hasUnresolvedEnvPlaceholder(trimmedSecret)) {
+    throw new Error(
+      "scheduler.notifications.webhook-secret 含未解析的环境变量占位符，请先设置环境变量或写入 ~/.roll-agent/secrets.env",
+    );
+  }
+  const timestamp = String(Math.floor(nowMs / 1_000));
+  return {
+    timestamp,
+    sign: computeFeishuWebhookSign(timestamp, trimmedSecret),
+    ...base,
+  };
+}
+
+async function assertFeishuBusinessSuccess(response: Response): Promise<void> {
+  let rawText: string;
+  try {
+    rawText = await response.text();
+  } catch {
+    return;
+  }
+  const trimmed = rawText.trim();
+  if (trimmed.length === 0) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return;
+  }
+  const record = parsed as Record<string, unknown>;
+  if (typeof record.code === "number" && record.code !== 0) {
+    const detail =
+      typeof record.msg === "string" && record.msg.trim().length > 0
+        ? record.msg.trim()
+        : "请检查飞书机器人关键词、签名密钥或 Webhook 地址";
+    throw new Error(`飞书 Webhook 返回错误（code=${String(record.code)}）：${detail}`);
+  }
+  if (typeof record.StatusCode === "number" && record.StatusCode !== 0) {
+    const detail =
+      typeof record.StatusMessage === "string" && record.StatusMessage.trim().length > 0
+        ? record.StatusMessage.trim()
+        : "请检查飞书机器人关键词、签名密钥或 Webhook 地址";
+    throw new Error(`飞书 Webhook 返回错误（StatusCode=${String(record.StatusCode)}）：${detail}`);
+  }
+}
+
+async function postWebhookPayload(input: {
+  readonly config: SchedulerNotificationsConfig;
+  readonly body: Record<string, unknown>;
+  readonly fetchFn: typeof fetch;
+}): Promise<boolean> {
+  if (input.config.webhookUrl === undefined) return false;
+  const targetUrl = assertUsableWebhookUrl(input.config.webhookUrl);
+  const response = await input.fetchFn(targetUrl, {
     method: "POST",
     headers: { "content-type": "application/json; charset=utf-8" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(input.body),
     signal: AbortSignal.timeout(NOTIFICATION_TIMEOUT_MS),
   });
   if (!response.ok) {
     throw new Error(`Webhook 返回 HTTP ${String(response.status)}`);
   }
+  if (input.config.webhookFormat === "feishu") {
+    await assertFeishuBusinessSuccess(response);
+  }
   return true;
+}
+
+async function sendWebhookNotification(
+  config: SchedulerNotificationsConfig,
+  payload: ApprovalNotificationPayload,
+  fetchFn: typeof fetch,
+  nowMs: number,
+): Promise<boolean> {
+  if (config.webhookUrl === undefined) return false;
+  const body: Record<string, unknown> =
+    config.webhookFormat === "feishu"
+      ? buildFeishuSignedBody(formatFeishuNotificationText(payload), config.webhookSecret, nowMs)
+      : { ...payload };
+  return postWebhookPayload({ config, body, fetchFn });
 }
 
 export async function dispatchApprovalNotifications(input: {
@@ -242,7 +362,7 @@ export async function dispatchApprovalNotifications(input: {
 
   if (input.config.webhookUrl !== undefined) {
     try {
-      webhookSent = await sendWebhookNotification(input.config, payload, fetchFn);
+      webhookSent = await sendWebhookNotification(input.config, payload, fetchFn, nowMs);
     } catch (error) {
       warn(
         `定时任务待确认 Webhook 通知发送失败（已忽略）：${error instanceof Error ? error.message : String(error)}`,
@@ -267,5 +387,86 @@ export async function dispatchApprovalNotifications(input: {
     eligibleIds: eligible.map((item) => item.id),
     desktopSent,
     webhookSent,
+  };
+}
+
+/**
+ * Sends one live connectivity test message across configured notification channels (desktop and/or
+ * external webhook) without mutating the approval ledger or triggering cooldown suppression.
+ */
+export async function sendTestApprovalNotification(input: {
+  readonly config: SchedulerNotificationsConfig;
+  readonly deps?: ApprovalNotificationDeps;
+}): Promise<SendTestApprovalNotificationResult> {
+  const nowMs = input.deps?.now?.() ?? Date.now();
+  const timestamp = new Date(nowMs).toISOString();
+  const platform = input.deps?.platform ?? process.platform;
+  const sendDesktop =
+    input.deps?.sendDesktop ?? ((msg) => sendNativeDesktopNotification(msg, platform));
+  const fetchFn = input.deps?.fetchFn ?? fetch;
+
+  let desktop: NotificationChannelTestResult;
+  if (!input.config.desktop) {
+    desktop = {
+      attempted: false,
+      ok: false,
+      skippedReason: "已关闭本机桌面通知（scheduler.notifications.desktop=false）",
+    };
+  } else {
+    try {
+      await sendDesktop({
+        title: "Roll 定时任务待放行 · 测试通知",
+        body: `通知连通性测试成功（${timestamp}）`,
+      });
+      desktop = { attempted: true, ok: true };
+    } catch (error) {
+      desktop = {
+        attempted: true,
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  let webhook: NotificationChannelTestResult;
+  if (input.config.webhookUrl === undefined) {
+    webhook = {
+      attempted: false,
+      ok: false,
+      skippedReason: "未配置外部 Webhook（scheduler.notifications.webhook-url）",
+    };
+  } else {
+    try {
+      const text = [
+        "[Roll 定时任务待放行] 通知连通性测试",
+        "- 这是一条来自 Roll 的测试通知，用于验证定时任务待确认 Webhook 配置（含关键词/签名）是否正常。",
+        `- 发送时间：${timestamp}`,
+      ].join("\n");
+      const body: Record<string, unknown> =
+        input.config.webhookFormat === "feishu"
+          ? buildFeishuSignedBody(text, input.config.webhookSecret, nowMs)
+          : {
+              event: "schedule.approval_test",
+              timestamp,
+              message: "Roll 定时任务待确认通知连通性测试",
+            };
+      await postWebhookPayload({ config: input.config, body, fetchFn });
+      webhook = { attempted: true, ok: true };
+    } catch (error) {
+      webhook = {
+        attempted: true,
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  const attemptedCount = (desktop.attempted ? 1 : 0) + (webhook.attempted ? 1 : 0);
+  const allAttemptedOk = (!desktop.attempted || desktop.ok) && (!webhook.attempted || webhook.ok);
+  return {
+    ok: attemptedCount > 0 && allAttemptedOk,
+    webhookFormat: input.config.webhookFormat,
+    desktop,
+    webhook,
   };
 }

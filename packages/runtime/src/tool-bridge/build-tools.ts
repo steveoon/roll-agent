@@ -18,7 +18,7 @@ import {
 import type { AgentTool } from "../tool-contracts/agent-types.ts";
 import type { SessionApprovalMemory } from "../approval/approval-memory.ts";
 import type { ApprovalDecision } from "../approval/approval-gate.ts";
-import type { ToolAnnotations, ToolPolicy } from "../types/policy.ts";
+import type { ToolAnnotations, ToolPolicy, ToolPolicyFileWriteBaseline } from "../types/policy.ts";
 import { ToolRegistry, type ToolRouteMetadata } from "./naming.ts";
 import {
   TOOL_OUTCOME_KINDS,
@@ -90,6 +90,7 @@ interface ApprovalDisplayOptions {
   readonly sessionGrantLabel?: string;
   readonly diff?: FileChangeDiff;
   readonly fullDiff?: string;
+  readonly fileWriteBaseline?: ToolPolicyFileWriteBaseline;
 }
 
 export interface BuiltToolset {
@@ -426,6 +427,9 @@ export async function gateToolCall(
     toolName,
     input,
     ...(annotations ? { annotations } : {}),
+    ...(display?.fileWriteBaseline !== undefined
+      ? { fileWriteBaseline: display.fileWriteBaseline }
+      : {}),
   });
   if (decision.action === "deny") {
     return failedToolResult(

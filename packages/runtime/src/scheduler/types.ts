@@ -325,6 +325,7 @@ export interface CreateScheduleApprovalActionInput {
   readonly inputJson?: string;
   readonly inputHash: string;
   readonly reason?: string;
+  readonly preconditionsJson?: string;
   readonly replayable: boolean;
   readonly nonReplayableReason?: string;
 }
@@ -345,6 +346,7 @@ export interface ScheduleApprovalRecord {
   readonly inputJson: string | undefined;
   readonly inputHash: string;
   readonly reason: string | undefined;
+  readonly preconditionsJson?: string | undefined;
   readonly replayable: boolean;
   readonly nonReplayableReason: string | undefined;
   readonly decision: ScheduleApprovalDecision;

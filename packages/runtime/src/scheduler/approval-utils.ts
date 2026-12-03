@@ -1,5 +1,62 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import { TOOL_EXECUTION_PERSISTENCE_LIMITS } from "../tool-bridge/tool-execution-record.ts";
+
+export const APPROVAL_PRECONDITION_KINDS = {
+  fileWrite: "file_write",
+} as const;
+
+export const fileWriteApprovalPreconditionSchema = z
+  .object({
+    kind: z.literal(APPROVAL_PRECONDITION_KINDS.fileWrite),
+    /** SHA-256 hex digest of raw file bytes at approval time; `null` means file did not exist. */
+    baselineDigest: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/u)
+      .nullable(),
+    admittedExternal: z.boolean(),
+    admittedTarget: z.string().min(1).optional(),
+  })
+  .readonly();
+
+export const scheduleApprovalPreconditionsSchema = fileWriteApprovalPreconditionSchema;
+export type FileWriteApprovalPrecondition = z.infer<typeof fileWriteApprovalPreconditionSchema>;
+export type ScheduleApprovalPreconditions = z.infer<typeof scheduleApprovalPreconditionsSchema>;
+
+export type ParsedApprovalPreconditionsResult =
+  | { readonly ok: true; readonly preconditions: ScheduleApprovalPreconditions | undefined }
+  | { readonly ok: false; readonly reason: string };
+
+export function serializeApprovalPreconditions(
+  preconditions: ScheduleApprovalPreconditions,
+): string {
+  const parsed = scheduleApprovalPreconditionsSchema.parse(preconditions);
+  return JSON.stringify({
+    kind: parsed.kind,
+    baselineDigest: parsed.baselineDigest,
+    admittedExternal: parsed.admittedExternal,
+    ...(parsed.admittedTarget !== undefined ? { admittedTarget: parsed.admittedTarget } : {}),
+  });
+}
+
+export function parseApprovalPreconditions(
+  json: string | undefined,
+): ParsedApprovalPreconditionsResult {
+  if (json === undefined) {
+    return { ok: true, preconditions: undefined };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return { ok: false, reason: "审批记录的前置基线 JSON 格式损坏，无法安全重放" };
+  }
+  const parsed = scheduleApprovalPreconditionsSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { ok: false, reason: "审批记录的前置基线校验失败，无法安全重放" };
+  }
+  return { ok: true, preconditions: parsed.data };
+}
 
 export const DEFAULT_APPROVAL_TTL_MS = 24 * 60 * 60 * 1_000;
 export const MAX_APPROVAL_SUMMARY_CHARS = 240;
@@ -144,6 +201,7 @@ export interface RawPendingApprovalAction {
   readonly toolName: string;
   readonly input: Readonly<Record<string, unknown>>;
   readonly reason?: string;
+  readonly preconditions?: ScheduleApprovalPreconditions;
 }
 
 export interface PreparedScheduleApprovalAction {
@@ -153,6 +211,7 @@ export interface PreparedScheduleApprovalAction {
   readonly inputJson?: string;
   readonly inputHash: string;
   readonly reason?: string;
+  readonly preconditionsJson?: string;
   readonly replayable: boolean;
   readonly nonReplayableReason?: string;
 }
@@ -197,6 +256,9 @@ export function prepareScheduleApprovalActions(
       ...(canonical.ok ? { inputJson: canonical.canonicalJson } : {}),
       inputHash,
       ...(item.reason !== undefined ? { reason: item.reason } : {}),
+      ...(item.preconditions !== undefined
+        ? { preconditionsJson: serializeApprovalPreconditions(item.preconditions) }
+        : {}),
       replayable,
       ...(nonReplayableReason !== undefined ? { nonReplayableReason } : {}),
     });

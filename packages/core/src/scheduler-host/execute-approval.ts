@@ -31,6 +31,7 @@ import { decodeScheduleHostContext, loadScheduleConfig } from "./config-context.
 import {
   ContinuationReplayGuardPolicy,
   collectCompletedActionFingerprints,
+  type CompletedApprovedActionInput,
 } from "./continuation-replay-guard.ts";
 import { readExecutorIdentityWithRetry } from "./executor-liveness.ts";
 import { dispatchApprovalNotifications, type ApprovalNotificationDeps } from "./notifications.ts";
@@ -122,8 +123,12 @@ function checkExplicitLivePolicyDenial(
   approval: ScheduleApprovalRecord,
 ): string | undefined {
   const key = `${approval.agentName}.${approval.toolName}`;
-  if (config.runtime.approval.overrides[key] === "deny") {
+  const override = config.runtime.approval.overrides[key];
+  if (override === "deny") {
     return `当前配置策略显式拒绝执行 ${key}（deny）`;
+  }
+  if (override === undefined && config.runtime.approval.default === "deny") {
+    return `当前配置默认策略拒绝执行 ${key}（runtime.approval.default=deny）`;
   }
   if (
     approval.agentName === "roll" &&
@@ -261,6 +266,16 @@ export async function executeScheduledApproval(
       error: errorMessage(error),
     };
   }
+  const parsedPreconditions = options.runtime.parseApprovalPreconditions(
+    existing.preconditionsJson,
+  );
+  if (!parsedPreconditions.ok) {
+    return {
+      outcome: EXECUTE_APPROVAL_OUTCOMES.notReplayable,
+      approval: existing,
+      error: parsedPreconditions.reason,
+    };
+  }
 
   const executor = options.executor ?? readExecutorIdentityWithRetry();
   if (executor === undefined) {
@@ -332,6 +347,9 @@ export async function executeScheduledApproval(
       agentName: approval.agentName,
       toolName: approval.toolName,
       input: parsedInput,
+      ...(parsedPreconditions.preconditions !== undefined
+        ? { preconditions: parsedPreconditions.preconditions }
+        : {}),
       timeoutMs: executionTimeoutMs,
       ...(options.stopSignal !== undefined ? { signal: options.stopSignal } : {}),
     });
@@ -448,13 +466,41 @@ export async function executeScheduledApproval(
     };
 
     const snapshot = store.readSnapshot(approval.threadId);
-    const completedFingerprints = collectCompletedActionFingerprints({
-      snapshot,
-      approvedAction: {
+    // Include every already-succeeded direct approval from this invocation attempt (e.g. step B
+    // before follow-up step C) because direct actions execute outside the persisted thread store.
+    const completedApprovedActions: CompletedApprovedActionInput[] = [
+      {
         agentName: approval.agentName,
         toolName: approval.toolName,
         input: parsedInput,
+        baseCwd: approval.cwd,
       },
+    ];
+    for (const prior of options.store.listApprovalsByInvocation(
+      approval.invocationId,
+      approval.attempt,
+    )) {
+      if (
+        prior.id === approval.id ||
+        prior.executionStatus !== SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded ||
+        prior.inputJson === undefined
+      ) {
+        continue;
+      }
+      try {
+        completedApprovedActions.push({
+          agentName: prior.agentName,
+          toolName: prior.toolName,
+          input: parseApprovalInputJson(prior.inputJson),
+          baseCwd: prior.cwd,
+        });
+      } catch {
+        // Ignore corrupted historical input payloads without losing other replay fingerprints.
+      }
+    }
+    const completedFingerprints = collectCompletedActionFingerprints({
+      snapshot,
+      approvedActions: completedApprovedActions,
       baseCwd: approval.cwd,
     });
 
@@ -518,6 +564,18 @@ export async function executeScheduledApproval(
         toolName: item.toolName,
         input: item.input,
         ...(item.reason !== undefined ? { reason: item.reason } : {}),
+        ...(item.fileWriteBaseline !== undefined
+          ? {
+              preconditions: {
+                kind: options.runtime.APPROVAL_PRECONDITION_KINDS.fileWrite,
+                baselineDigest: item.fileWriteBaseline.baselineDigest,
+                admittedExternal: item.fileWriteBaseline.admittedExternal,
+                ...(item.fileWriteBaseline.admittedTarget !== undefined
+                  ? { admittedTarget: item.fileWriteBaseline.admittedTarget }
+                  : {}),
+              },
+            }
+          : {}),
       }),
     );
     const eventRaw: RawPendingApprovalAction[] = confirmationEvents.map((event) => ({

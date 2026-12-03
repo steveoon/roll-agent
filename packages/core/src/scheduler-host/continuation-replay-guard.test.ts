@@ -161,6 +161,56 @@ test("ContinuationReplayGuardPolicy 拦截已完成非只读动作（含跨 shel
     assert.equal(newC.action, "deny");
     assert.equal(unattended.deniedConfirmations.length, 1);
     assert.equal(unattended.deniedConfirmations[0]?.input.command, "rm -f step-c.tmp");
+
+    // 6. 多条历史已批准动作（B + C）与 file_path 相对/绝对路径等价均被统一拦截
+    const multiFingerprints = collectCompletedActionFingerprints({
+      snapshot,
+      approvedActions: [
+        {
+          agentName: "roll",
+          toolName: "bash",
+          input: { command: "rm -f step-b.tmp", workdir },
+        },
+        {
+          agentName: "roll",
+          toolName: "edit_file",
+          input: {
+            file_path: "config.txt",
+            edits: [{ old_string: "a", new_string: "b" }],
+          },
+        },
+      ],
+      baseCwd: workdir,
+    });
+    const multiUnattended = new UnattendedToolPolicy(
+      new ConfigurableToolPolicy({ defaultMode: "guarded" }),
+    );
+    const multiGuard = new ContinuationReplayGuardPolicy(
+      multiUnattended,
+      multiFingerprints,
+      workdir,
+    );
+    const replayPriorB = multiGuard.check({
+      agentName: "roll",
+      toolName: "bash",
+      input: { command: "rm -f step-b.tmp", workdir },
+      annotations: { destructiveHint: true, readOnlyHint: false },
+    });
+    assert.equal(replayPriorB.action, "deny");
+    assert.equal(replayPriorB.reason, CONTINUATION_REPLAY_DENIED_REASON);
+
+    const replayEditAbs = multiGuard.check({
+      agentName: "roll",
+      toolName: "edit_file",
+      input: {
+        file_path: join(workdir, "config.txt"),
+        edits: [{ old_string: "a", new_string: "b" }],
+      },
+      annotations: {},
+    });
+    assert.equal(replayEditAbs.action, "deny");
+    assert.equal(replayEditAbs.reason, CONTINUATION_REPLAY_DENIED_REASON);
+    assert.equal(multiUnattended.deniedConfirmations.length, 0);
   } finally {
     rmSync(workdir, { recursive: true, force: true });
   }
