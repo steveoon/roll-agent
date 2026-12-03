@@ -20,10 +20,13 @@
   original attempt + `timedOutAtMs` CAS，避免覆盖时限内成功或后续 attempt。
 - 待确认审批表 `schedule_approvals`（`schedules.db` v11，只读查询保持兼容 v5–v11 且不写文件）将
   `decision`、`executionStatus`、`continuationStatus` 三段独立记账；放行前先实时复核显式 `deny`
-  红线并原子 CAS 写 `approved + running`，再直接通过工具桥确定性执行被批动作，随后基于原执行
-  线程快照 `forkSession` 续跑收尾。执行中途崩溃且探活 `dead` 时 fail-closed 标为 `uncertain`，
-  绝不自动重试；桌面/Webhook 通知仅发送任务名、工具名、原因、审批 ID 与处理入口，严禁外发命令
-  原文或敏感参数。
+  红线并原子 CAS 写 `approved + running`，再直接通过工具桥确定性执行被批动作（长跑 `exec_command`
+  轮询至真正退出才落终态），随后基于原执行线程快照 `forkSession` 续跑收尾。续跑阶段通过
+  `ContinuationReplayGuardPolicy` 对原线程与刚放行动作中可识别的已完成非只读操作做运行时去重拦截，
+  且多代 fork 保留 `scheduled` 祖先血统。动作执行中途崩溃探活 `dead` 时 fail-closed 标为
+  `uncertain` 绝不自动重试；动作已成功而续跑中途崩溃时保留动作成功并将续跑标为 `failed`。桌面 /
+  Webhook 通知仅发送脱敏元信息，普通 `roll chat --json` 保持原有摘要契约不输出原始工具入参，仅本机
+  审批详情/放行确认预览展示格式化原样参数。
 
 ## 使用与排查
 

@@ -25,9 +25,13 @@ import {
   createToolPolicy,
   type RuntimeModule,
 } from "../runtime-host/engine-factory.ts";
-import { runJsonTurn } from "../runtime-host/json-turn.ts";
+import { runJsonTurn, type JsonTurnConfirmationEvent } from "../runtime-host/json-turn.ts";
 import { createOwnedThreadStore } from "../runtime-host/session-ownership.ts";
 import { decodeScheduleHostContext, loadScheduleConfig } from "./config-context.ts";
+import {
+  ContinuationReplayGuardPolicy,
+  collectCompletedActionFingerprints,
+} from "./continuation-replay-guard.ts";
 import { readExecutorIdentityWithRetry } from "./executor-liveness.ts";
 import { dispatchApprovalNotifications, type ApprovalNotificationDeps } from "./notifications.ts";
 
@@ -321,10 +325,14 @@ export async function executeScheduledApproval(
     actionSession = await actionEngine.createSession({
       title: `[审批执行] ${approval.scheduleName}`,
     });
+    const executionTimeoutMs =
+      schedule?.maxRunMs ??
+      Math.max(baseConfig.runtime.turnTimeoutMs, baseConfig.runtime.shell.maxTimeoutMs);
     actionResult = await actionSession.executeApprovedTool({
       agentName: approval.agentName,
       toolName: approval.toolName,
       input: parsedInput,
+      timeoutMs: executionTimeoutMs,
       ...(options.stopSignal !== undefined ? { signal: options.stopSignal } : {}),
     });
   } catch (error) {
@@ -439,8 +447,24 @@ export async function executeScheduledApproval(
       },
     };
 
+    const snapshot = store.readSnapshot(approval.threadId);
+    const completedFingerprints = collectCompletedActionFingerprints({
+      snapshot,
+      approvedAction: {
+        agentName: approval.agentName,
+        toolName: approval.toolName,
+        input: parsedInput,
+      },
+      baseCwd: approval.cwd,
+    });
+
     const unattendedPolicy = new options.runtime.UnattendedToolPolicy(
       createToolPolicy(options.runtime, config),
+    );
+    const continuationPolicy = new ContinuationReplayGuardPolicy(
+      unattendedPolicy,
+      completedFingerprints,
+      approval.cwd,
     );
     continuationEngine = createChatEngine({
       runtime: options.runtime,
@@ -451,7 +475,7 @@ export async function executeScheduledApproval(
       model: llm.model,
       store,
       surface: CHAT_ENGINE_SURFACES.background,
-      policy: unattendedPolicy,
+      policy: continuationPolicy,
       workdir: approval.cwd,
       modelCatalog: createChatGptCatalog(
         options.runtime,
@@ -477,14 +501,15 @@ export async function executeScheduledApproval(
       shellEnv,
     });
 
-    const snapshot = store.readSnapshot(approval.threadId);
     continuationSession = await continuationEngine.forkSession(snapshot, {
       title: `续跑：${approval.scheduleName}`,
     });
+    const confirmationEvents: JsonTurnConfirmationEvent[] = [];
     const turnResult = await runJsonTurn(
       continuationSession,
       buildContinuationPrompt(approval, actionResult),
       options.stopSignal,
+      { onConfirmationRequired: (event) => confirmationEvents.push(event) },
     );
 
     const deniedRaw: RawPendingApprovalAction[] = unattendedPolicy.deniedConfirmations.map(
@@ -495,15 +520,12 @@ export async function executeScheduledApproval(
         ...(item.reason !== undefined ? { reason: item.reason } : {}),
       }),
     );
-    const eventRaw: RawPendingApprovalAction[] =
-      turnResult.status === "needs_confirmation"
-        ? turnResult.pendingActions.map((item) => ({
-            agentName: item.agentName ?? "roll",
-            toolName: item.toolName ?? item.summary,
-            input: item.input ?? {},
-            ...(item.reason !== undefined ? { reason: item.reason } : {}),
-          }))
-        : [];
+    const eventRaw: RawPendingApprovalAction[] = confirmationEvents.map((event) => ({
+      agentName: event.agentName,
+      toolName: event.toolName,
+      input: event.input,
+      ...(event.reason !== undefined ? { reason: event.reason } : {}),
+    }));
     const followUpRaw = [...eventRaw, ...deniedRaw];
 
     if (followUpRaw.length > 0) {

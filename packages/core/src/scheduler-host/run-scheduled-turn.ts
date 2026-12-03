@@ -19,7 +19,7 @@ import {
 } from "../runtime-host/engine-factory.ts";
 import { resolveInteractiveChatLlm } from "../runtime-host/chatgpt-resolution.ts";
 import { createChatGptCatalog } from "../runtime-host/chatgpt-catalog.ts";
-import { runJsonTurn } from "../runtime-host/json-turn.ts";
+import { runJsonTurn, type JsonTurnConfirmationEvent } from "../runtime-host/json-turn.ts";
 import { computeAuthorityDigest, describeAuthorityDrift } from "./authority.ts";
 import {
   SCHEDULED_TURN_STATUSES,
@@ -41,6 +41,7 @@ export interface CreateScheduledTurnRunnerInput {
 function mapTurnResult(
   result: ChatCommandResult,
   deniedConfirmations: readonly UnattendedDeniedConfirmation[],
+  confirmationEvents: readonly JsonTurnConfirmationEvent[],
   runtime: RuntimeModule,
   threadsDir: string,
 ): ScheduledTurnOutcome {
@@ -50,6 +51,12 @@ function mapTurnResult(
     toolName: item.toolName,
     input: item.input,
     ...(item.reason !== undefined ? { reason: item.reason } : {}),
+  }));
+  const eventRawActions: RawPendingApprovalAction[] = confirmationEvents.map((event) => ({
+    agentName: event.agentName,
+    toolName: event.toolName,
+    input: event.input,
+    ...(event.reason !== undefined ? { reason: event.reason } : {}),
   }));
   switch (result.status) {
     case "completed":
@@ -68,12 +75,6 @@ function mapTurnResult(
             output: result.output,
           };
     case "needs_confirmation": {
-      const eventRawActions: RawPendingApprovalAction[] = result.pendingActions.map((action) => ({
-        agentName: action.agentName ?? "roll",
-        toolName: action.toolName ?? action.summary,
-        input: action.input ?? {},
-        ...(action.reason !== undefined ? { reason: action.reason } : {}),
-      }));
       return {
         status: SCHEDULED_TURN_STATUSES.needsConfirmation,
         threadId: result.sessionId,
@@ -204,8 +205,17 @@ export function createScheduledTurnRunner(
           ledgerDir: resolve(input.runtime.expandTilde(input.ledgerDir)),
         },
       });
-      const result = await runJsonTurn(session, schedule.prompt, input.stopSignal);
-      return mapTurnResult(result, policy.deniedConfirmations, input.runtime, threadsDir);
+      const confirmationEvents: JsonTurnConfirmationEvent[] = [];
+      const result = await runJsonTurn(session, schedule.prompt, input.stopSignal, {
+        onConfirmationRequired: (event) => confirmationEvents.push(event),
+      });
+      return mapTurnResult(
+        result,
+        policy.deniedConfirmations,
+        confirmationEvents,
+        input.runtime,
+        threadsDir,
+      );
     } finally {
       try {
         await session?.close();

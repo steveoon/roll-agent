@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import type { InvocationRecord, ScheduleApprovalRecord, ScheduleRecord } from "@roll-agent/runtime";
 import { describeTrigger, formatDuration } from "@roll-agent/runtime";
 import type { RollConfig } from "../../config/schema.ts";
@@ -227,12 +228,46 @@ export function formatApprovalStatusLabel(
   return `${APPROVAL_DECISION_LABELS.approved} · ${execLabel} · ${APPROVAL_CONTINUATION_LABELS[row.continuationStatus]}`;
 }
 
-export function formatApprovalBlock(row: SerializedApproval): string {
+const MAX_CLI_APPROVAL_INPUT_CHARS = 4_000;
+
+function formatApprovalInputPreview(inputJson: string | undefined): string | undefined {
+  if (inputJson === undefined) return undefined;
+  let formatted = inputJson;
+  try {
+    formatted = JSON.stringify(JSON.parse(inputJson), null, 2);
+  } catch {
+    /* Fall back to raw JSON string if malformed. */
+  }
+  const clean = stripVTControlCharacters(formatted).replaceAll("\r", "");
+  const bounded =
+    clean.length <= MAX_CLI_APPROVAL_INPUT_CHARS
+      ? clean
+      : `${clean.slice(0, MAX_CLI_APPROVAL_INPUT_CHARS)}\n…（已截断，完整参数共 ${String(clean.length)} 字符）`;
+  return bounded
+    .split("\n")
+    .map((line) => `    ${line}`)
+    .join("\n");
+}
+
+export interface FormatApprovalBlockOptions {
+  readonly includeInput?: boolean;
+}
+
+export function formatApprovalBlock(
+  row: SerializedApproval,
+  options: FormatApprovalBlockOptions = {},
+): string {
   const lines = [
     `${row.id}  [${formatApprovalStatusLabel(row)}]  ${row.scheduleName}`,
     `  操作：${row.summary}${row.reason ? `（原因：${row.reason}）` : ""}`,
     `  目录：${row.cwd}  ·  运行：${row.invocationId}（第 ${String(row.attempt)} 次尝试）`,
   ];
+  if (options.includeInput === true) {
+    const preview = formatApprovalInputPreview(row.inputJson);
+    if (preview !== undefined) {
+      lines.push("  参数（原样）：", preview);
+    }
+  }
   if (!row.replayable) {
     lines.push(`  说明：${row.nonReplayableReason ?? "不可直接重放，请手动处理或忽略"}`);
   }

@@ -102,12 +102,13 @@ export function formatApprovalRecordStatus(
 }
 
 export function isApprovalActionable(
-  record: Pick<ScheduleApprovalRecord, "decision" | "executionStatus">,
+  record: Pick<ScheduleApprovalRecord, "decision" | "executionStatus" | "continuationStatus">,
 ): boolean {
   return (
     record.decision === SCHEDULE_APPROVAL_DECISIONS.pending ||
     record.executionStatus === SCHEDULE_APPROVAL_EXECUTION_STATUSES.running ||
-    record.executionStatus === SCHEDULE_APPROVAL_EXECUTION_STATUSES.uncertain
+    record.executionStatus === SCHEDULE_APPROVAL_EXECUTION_STATUSES.uncertain ||
+    record.continuationStatus === SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running
   );
 }
 

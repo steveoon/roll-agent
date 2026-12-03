@@ -12,6 +12,8 @@ export interface ThreadLineageStore {
 export type SessionWithLineage = Pick<AgentSession, "id"> &
   Partial<Pick<AgentSession, "getOrigin" | "getDerivedFrom">>;
 
+const MAX_LINEAGE_DEPTH = 32;
+
 export function hasScheduledThreadLineage(
   session: SessionWithLineage,
   store?: ThreadLineageStore,
@@ -19,15 +21,30 @@ export function hasScheduledThreadLineage(
   if (session.getOrigin?.()?.kind === "scheduled") {
     return true;
   }
-  if (session.getDerivedFrom?.()?.origin.kind === "scheduled") {
+  const directDerived = session.getDerivedFrom?.();
+  if (directDerived?.origin.kind === "scheduled") {
     return true;
   }
-  const record = store?.getThread?.(session.id);
-  if (record?.origin?.kind === "scheduled") {
-    return true;
+  if (store?.getThread === undefined) {
+    return false;
   }
-  if (record?.derivedFrom?.origin.kind === "scheduled") {
-    return true;
+  const visited = new Set<string>();
+  const queue: string[] = [session.id];
+  if (directDerived?.threadId !== undefined) {
+    queue.push(directDerived.threadId);
+  }
+  while (queue.length > 0 && visited.size < MAX_LINEAGE_DEPTH) {
+    const threadId = queue.shift();
+    if (threadId === undefined || visited.has(threadId)) continue;
+    visited.add(threadId);
+    const record = store.getThread(threadId);
+    if (record === undefined) continue;
+    if (record.origin?.kind === "scheduled" || record.derivedFrom?.origin.kind === "scheduled") {
+      return true;
+    }
+    if (record.derivedFrom?.threadId !== undefined && !visited.has(record.derivedFrom.threadId)) {
+      queue.push(record.derivedFrom.threadId);
+    }
   }
   return false;
 }

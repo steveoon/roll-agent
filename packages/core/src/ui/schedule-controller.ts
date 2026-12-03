@@ -354,7 +354,8 @@ export function createRollUiScheduleController(
               (item) =>
                 item.decision === "pending" ||
                 item.executionStatus === "running" ||
-                item.executionStatus === "uncertain",
+                item.executionStatus === "uncertain" ||
+                item.continuationStatus === "running",
             );
         return filtered.map(serializeApproval);
       });

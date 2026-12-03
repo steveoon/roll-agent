@@ -122,8 +122,70 @@ test("ConversationEngine 持久化并恢复 scheduled 派生讨论的 derivedFro
     assert.equal(reopened.getDerivedFrom()?.origin.kind, "scheduled");
     assert.equal(resolveSessionAutoApprove(true, reopened, store), false);
     await reopened.close();
+
+    // Forking a second generation from the scheduled-derived discussion preserves scheduled lineage
+    const secondFork = await engine.forkSession(store.readSnapshot(discussion.id), {
+      title: "续跑：巡检（第二次）",
+    });
+    assert.equal(secondFork.getOrigin()?.kind, "interactive");
+    assert.equal(secondFork.getDerivedFrom()?.threadId, discussion.id);
+    assert.equal(secondFork.getDerivedFrom()?.origin.kind, "scheduled");
+    assert.equal(resolveSessionAutoApprove(true, secondFork, store), false);
+    await secondFork.close();
+
+    const reopenedSecond = await engine.resumeSession(secondFork.id);
+    assert.equal(reopenedSecond.getDerivedFrom()?.origin.kind, "scheduled");
+    assert.equal(resolveSessionAutoApprove(true, reopenedSecond, store), false);
+    await reopenedSecond.close();
   } finally {
     await engine.dispose();
     store.close();
   }
+});
+
+test("hasScheduledThreadLineage 兼容旧版多代派生链（沿 derivedFrom.threadId 追溯祖先且防环）", () => {
+  const store = {
+    getThread(threadId: string) {
+      if (threadId === "legacy-gen2") {
+        return {
+          origin: { kind: "interactive" as const },
+          derivedFrom: {
+            threadId: "legacy-gen1",
+            origin: { kind: "interactive" as const },
+            capturedAt: "2026-12-02T08:10:00.000Z",
+          },
+        };
+      }
+      if (threadId === "legacy-gen1") {
+        return {
+          origin: { kind: "interactive" as const },
+          derivedFrom: SCHEDULED_DERIVED,
+        };
+      }
+      if (threadId === "cycle-a") {
+        return {
+          origin: { kind: "interactive" as const },
+          derivedFrom: {
+            threadId: "cycle-b",
+            origin: { kind: "interactive" as const },
+            capturedAt: "2026-12-02T08:10:00.000Z",
+          },
+        };
+      }
+      if (threadId === "cycle-b") {
+        return {
+          origin: { kind: "interactive" as const },
+          derivedFrom: {
+            threadId: "cycle-a",
+            origin: { kind: "interactive" as const },
+            capturedAt: "2026-12-02T08:10:00.000Z",
+          },
+        };
+      }
+      return undefined;
+    },
+  };
+  assert.equal(hasScheduledThreadLineage({ id: "legacy-gen2" }, store), true);
+  assert.equal(resolveSessionAutoApprove(true, { id: "legacy-gen2" }, store), false);
+  assert.equal(hasScheduledThreadLineage({ id: "cycle-a" }, store), false);
 });

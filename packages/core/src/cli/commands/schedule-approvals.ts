@@ -52,7 +52,8 @@ export default defineCommand({
               (item) =>
                 item.decision === "pending" ||
                 item.executionStatus === "running" ||
-                item.executionStatus === "uncertain",
+                item.executionStatus === "uncertain" ||
+                item.continuationStatus === "running",
             );
         const serialized = filtered.map(serializeApproval);
         if (args.json) {
@@ -67,7 +68,11 @@ export default defineCommand({
           );
           return;
         }
-        console.log(serialized.map(formatApprovalBlock).join("\n\n"));
+        console.log(
+          serialized
+            .map((row) => formatApprovalBlock(row, { includeInput: row.decision === "pending" }))
+            .join("\n\n"),
+        );
       } finally {
         reader.close();
       }

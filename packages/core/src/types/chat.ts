@@ -48,8 +48,6 @@ export interface ChatPendingAction {
   readonly summary: string;
   readonly agentName?: string;
   readonly toolName?: string;
-  readonly input?: Readonly<Record<string, unknown>>;
-  readonly reason?: string;
 }
 
 export interface ChatUnavailableResult {

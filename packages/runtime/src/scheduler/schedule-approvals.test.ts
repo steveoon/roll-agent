@@ -335,6 +335,54 @@ test("AgentSession.executeApprovedTool 在指定 workdir 精确执行并遵守�
       await disabledSession.close();
       await disabledEngine.dispose();
     }
+
+    // 4. 长跑 exec_command（首窗 250ms 返回 running）必须等到真正退出再判成功或失败
+    const markerFile = join(workdir, "long-exec-marker.txt");
+    const execEngine = new ConversationEngine({
+      settings: runtimeSettingsSchema.parse({
+        instructions: "off",
+        shell: { enabled: true, session: { enabled: true } },
+      }),
+      provider: "test",
+      modelName: "test-model",
+      model: fakeModel(),
+      workdir,
+      policy: new ConfigurableToolPolicy({ defaultMode: "auto" }),
+    });
+    const execSession = await execEngine.createSession();
+    try {
+      const okLong = await execSession.executeApprovedTool({
+        agentName: "roll",
+        toolName: "exec_command",
+        input: {
+          command: `sleep 0.7 && printf long-ok > "${markerFile}" && echo completed-long`,
+          workdir,
+          yield_time_ms: 250,
+        },
+        timeoutMs: 10_000,
+      });
+      assert.equal(okLong.status, "succeeded", okLong.error);
+      assert.equal(okLong.exitCode, 0);
+      assert.equal(existsSync(markerFile), true);
+      assert.match(okLong.output, /completed-long/u);
+
+      const failLong = await execSession.executeApprovedTool({
+        agentName: "roll",
+        toolName: "exec_command",
+        input: {
+          command: "sleep 0.6 && echo delayed-boom >&2 && exit 7",
+          workdir,
+          yield_time_ms: 250,
+        },
+        timeoutMs: 10_000,
+      });
+      assert.equal(failLong.status, "failed");
+      assert.equal(failLong.exitCode, 7);
+      assert.match(failLong.output, /delayed-boom/u);
+    } finally {
+      await execSession.close();
+      await execEngine.dispose();
+    }
   } finally {
     if (previousHome === undefined) {
       delete process.env.HOME;
@@ -342,5 +390,100 @@ test("AgentSession.executeApprovedTool 在指定 workdir 精确执行并遵守�
       process.env.HOME = previousHome;
     }
     rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("ScheduleStore.reconcileStaleRunningApprovals 在 B 已成功但续跑中途进程退出时保留成功并标续跑失败", () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-schedule-cont-crash-"));
+  let liveness: typeof EXECUTOR_LIVENESS.alive | typeof EXECUTOR_LIVENESS.dead =
+    EXECUTOR_LIVENESS.alive;
+  const store1 = new ScheduleStore(dir, {
+    executorLiveness: () => liveness,
+  });
+  let approvalId: string;
+  try {
+    store1.createSchedule(
+      {
+        name: "续跑崩溃恢复",
+        prompt: "删除并汇总",
+        cwd: dir,
+        trigger: createIntervalTrigger("1h"),
+        fireImmediately: true,
+      },
+      1_000,
+    );
+    const [claim] = store1.claimDue({ workerId: "w1", nowMs: 1_000, limit: 1 });
+    assert.ok(claim);
+    store1.beginInvocation(claim.invocation.id, claim.ownershipToken, 1_100, {
+      pid: 1001,
+      startToken: "exec-1",
+    });
+    store1.completeInvocation({
+      id: claim.invocation.id,
+      ownershipToken: claim.ownershipToken,
+      status: INVOCATION_STATUSES.needsConfirmation,
+      nowMs: 1_200,
+      threadId: "thread-1",
+      threadsDir: dir,
+      pendingActions: ["roll.bash"],
+      pendingApprovalActions: prepareScheduleApprovalActions([
+        {
+          agentName: "roll",
+          toolName: "bash",
+          input: { command: "rm -f tmp.log", workdir: dir },
+          reason: "破坏性操作",
+        },
+      ]),
+    });
+    const [pending] = store1.listApprovals({ decision: "pending", nowMs: 1_300 });
+    assert.ok(pending);
+    approvalId = pending.id;
+
+    const started = store1.beginApprovalExecution({
+      id: approvalId,
+      executor: { pid: 88_001, startToken: "cont-proc" },
+      nowMs: 1_400,
+    });
+    assert.equal(started.outcome, "started");
+
+    // 动作 B 已成功执行并落账，进入续跑中
+    const afterB = store1.finishApprovalExecution({
+      id: approvalId,
+      status: SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded,
+      exitCode: 0,
+      outputExcerpt: "removed tmp.log",
+      continuationStatus: SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running,
+      nowMs: 1_500,
+    });
+    assert.equal(afterB?.executionStatus, SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded);
+    assert.equal(afterB?.continuationStatus, SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running);
+
+    // 进程仍存活时不应误判中断
+    assert.equal(store1.reconcileStaleRunningApprovals(1_600).length, 0);
+  } finally {
+    store1.close();
+  }
+
+  // 重新打开数据库并模拟进程已 dead
+  liveness = EXECUTOR_LIVENESS.dead;
+  const store2 = new ScheduleStore(dir, {
+    executorLiveness: () => liveness,
+  });
+  try {
+    const recovered = store2.reconcileStaleRunningApprovals(2_000);
+    assert.equal(recovered.length, 1);
+    const row = recovered[0]!;
+    assert.equal(row.id, approvalId);
+    assert.equal(row.decision, SCHEDULE_APPROVAL_DECISIONS.approved);
+    // 完整保留 B 的成功结果与退出码、输出
+    assert.equal(row.executionStatus, SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded);
+    assert.equal(row.executionExitCode, 0);
+    assert.equal(row.executionOutputExcerpt, "removed tmp.log");
+    // 续跑明确收口为失败，不再永远停留在 running
+    assert.equal(row.continuationStatus, SCHEDULE_APPROVAL_CONTINUATION_STATUSES.failed);
+    assert.match(row.continuationError ?? "", /续跑进程在中途异常退出/u);
+  } finally {
+    store2.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

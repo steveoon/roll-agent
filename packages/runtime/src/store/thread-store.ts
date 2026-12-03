@@ -1410,6 +1410,12 @@ export class ThreadStore {
     const messages = snapshot.messages.map((message) =>
       modelMessageSchema.parse(remapSnapshotReferences(message, ids)),
     );
+    const inheritedOrigin =
+      snapshot.thread.origin.kind === "scheduled"
+        ? snapshot.thread.origin
+        : snapshot.thread.derivedFrom?.origin.kind === "scheduled"
+          ? snapshot.thread.derivedFrom.origin
+          : snapshot.thread.origin;
     const now = this.now().toISOString();
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -1425,7 +1431,7 @@ export class ThreadStore {
         origin: { kind: "interactive" },
         derivedFrom: {
           threadId: snapshot.thread.id,
-          origin: snapshot.thread.origin,
+          origin: inheritedOrigin,
           capturedAt: snapshot.capturedAt,
         },
       });

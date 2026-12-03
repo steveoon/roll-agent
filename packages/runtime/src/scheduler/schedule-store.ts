@@ -2783,7 +2783,7 @@ export class ScheduleStore {
          ORDER BY
            CASE WHEN decision = 'pending' AND expires_at > ? THEN 0
                 WHEN execution_status = 'uncertain' THEN 1
-                WHEN execution_status = 'running' THEN 2
+                WHEN execution_status = 'running' OR continuation_status = 'running' THEN 2
                 ELSE 3 END ASC,
            created_at DESC, action_index ASC
          LIMIT ?`,
@@ -2829,33 +2829,46 @@ export class ScheduleStore {
   }
 
   /**
-   * Fail-closed crash recovery for approvals that were running when their executor exited.
-   * Never retries side-effectful actions automatically; marks dead runs as `uncertain`.
+   * Fail-closed crash recovery for approvals whose executor exited mid-action or mid-continuation.
+   * - Mid-action crash: marks `execution_status = 'uncertain'` and never retries side effects.
+   * - Mid-continuation crash (action B already succeeded): preserves B's succeeded result and marks
+   *   `continuation_status = 'failed'` with a clear interruption diagnostic.
    */
   reconcileStaleRunningApprovals(nowMs: number = Date.now()): readonly ScheduleApprovalRecord[] {
     if (!this.hasApprovalsTable()) return [];
     const runningRows = this.db
-      .prepare("SELECT * FROM schedule_approvals WHERE execution_status = ?")
-      .all(SCHEDULE_APPROVAL_EXECUTION_STATUSES.running) as unknown as ScheduleApprovalRow[];
+      .prepare(
+        `SELECT * FROM schedule_approvals
+          WHERE execution_status = ? OR continuation_status = ?`,
+      )
+      .all(
+        SCHEDULE_APPROVAL_EXECUTION_STATUSES.running,
+        SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running,
+      ) as unknown as ScheduleApprovalRow[];
     if (runningRows.length === 0) return [];
-    const uncertainIds: string[] = [];
+    const staleExecutionIds: string[] = [];
+    const staleContinuationIds: string[] = [];
     for (const row of runningRows) {
-      if (row.executor_pid === null || row.executor_start_token === null) {
-        uncertainIds.push(row.id);
+      const dead =
+        row.executor_pid === null ||
+        row.executor_start_token === null ||
+        this.executorLiveness({
+          pid: row.executor_pid,
+          startToken: row.executor_start_token,
+        }) === EXECUTOR_LIVENESS.dead;
+      if (!dead) {
         continue;
       }
-      const liveness = this.executorLiveness({
-        pid: row.executor_pid,
-        startToken: row.executor_start_token,
-      });
-      if (liveness === EXECUTOR_LIVENESS.dead) {
-        uncertainIds.push(row.id);
+      if (row.execution_status === SCHEDULE_APPROVAL_EXECUTION_STATUSES.running) {
+        staleExecutionIds.push(row.id);
+      } else if (row.continuation_status === SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running) {
+        staleContinuationIds.push(row.id);
       }
     }
-    if (uncertainIds.length === 0) return [];
+    if (staleExecutionIds.length === 0 && staleContinuationIds.length === 0) return [];
     return this.transaction(() => {
       const updated: ScheduleApprovalRecord[] = [];
-      const stmt = this.db.prepare(
+      const updateExec = this.db.prepare(
         `UPDATE schedule_approvals
             SET execution_status = ?,
                 execution_finished_at = COALESCE(execution_finished_at, ?),
@@ -2864,12 +2877,34 @@ export class ScheduleStore {
                 updated_at = ?
           WHERE id = ? AND execution_status = ?`,
       );
-      for (const id of uncertainIds) {
-        const res = stmt.run(
+      for (const id of staleExecutionIds) {
+        const res = updateExec.run(
           SCHEDULE_APPROVAL_EXECUTION_STATUSES.uncertain,
           nowMs,
           nowMs,
           id,
+          SCHEDULE_APPROVAL_EXECUTION_STATUSES.running,
+        );
+        if (res.changes === 1) {
+          const row = this.db.prepare("SELECT * FROM schedule_approvals WHERE id = ?").get(id) as
+            | ScheduleApprovalRow
+            | undefined;
+          if (row !== undefined) updated.push(toApprovalRecord(row, nowMs));
+        }
+      }
+      const updateContinuation = this.db.prepare(
+        `UPDATE schedule_approvals
+            SET continuation_status = ?,
+                continuation_error = COALESCE(continuation_error, '续跑进程在中途异常退出，原已批准操作已执行完成，请查看输出或手动核实后续步骤'),
+                updated_at = ?
+          WHERE id = ? AND continuation_status = ? AND execution_status != ?`,
+      );
+      for (const id of staleContinuationIds) {
+        const res = updateContinuation.run(
+          SCHEDULE_APPROVAL_CONTINUATION_STATUSES.failed,
+          nowMs,
+          id,
+          SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running,
           SCHEDULE_APPROVAL_EXECUTION_STATUSES.running,
         );
         if (res.changes === 1) {

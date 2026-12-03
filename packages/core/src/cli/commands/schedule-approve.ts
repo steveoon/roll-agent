@@ -109,7 +109,9 @@ export default defineCommand({
           previewRecord.decision === "pending" &&
           previewRecord.replayable
         ) {
-          console.error(formatApprovalBlock(serializeApproval(previewRecord)));
+          console.error(
+            formatApprovalBlock(serializeApproval(previewRecord), { includeInput: true }),
+          );
           const accepted = await confirm({
             message: args["skip-continuation"]
               ? "确认在原任务目录精确执行以上操作（不续跑后续步骤）？"

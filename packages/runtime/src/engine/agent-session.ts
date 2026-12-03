@@ -1056,6 +1056,7 @@ export interface ExecuteApprovedToolInput {
   readonly toolName: string;
   readonly input: Readonly<Record<string, unknown>>;
   readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
 }
 
 export interface ApprovedToolExecutionResult {
@@ -1071,6 +1072,65 @@ interface DirectApprovedToolGrant {
   readonly inputHash: string;
   readonly shellCommand?: string;
   readonly shellWorkdir?: string;
+}
+
+interface RunningSessionExecRaw {
+  readonly kind: "running";
+  readonly sessionId: number;
+  readonly output?: string;
+}
+
+interface ExitedSessionExecRaw {
+  readonly kind: "exited";
+  readonly output?: string;
+  readonly exitCode: number;
+}
+
+function isRunningSessionExecRaw(raw: unknown): raw is RunningSessionExecRaw {
+  if (typeof raw !== "object" || raw === null) return false;
+  const candidate = raw as { readonly kind?: unknown; readonly sessionId?: unknown };
+  return (
+    candidate.kind === "running" &&
+    typeof candidate.sessionId === "number" &&
+    Number.isInteger(candidate.sessionId)
+  );
+}
+
+function isExitedSessionExecRaw(raw: unknown): raw is ExitedSessionExecRaw {
+  if (typeof raw !== "object" || raw === null) return false;
+  const candidate = raw as { readonly kind?: unknown; readonly exitCode?: unknown };
+  return (
+    candidate.kind === "exited" &&
+    typeof candidate.exitCode === "number" &&
+    Number.isInteger(candidate.exitCode)
+  );
+}
+
+async function resolveToolExecutionReturn(invoked: unknown): Promise<unknown> {
+  if (isAsyncIterable(invoked)) {
+    let resolved: unknown;
+    for await (const chunk of invoked) {
+      resolved = chunk;
+    }
+    return resolved;
+  }
+  return await invoked;
+}
+
+function combineSessionExecDisplay(
+  priorChunks: readonly string[],
+  finalDisplay: string,
+  finalRawOutput: string | undefined,
+): string {
+  const prefix = priorChunks.filter((chunk) => chunk.length > 0).join("");
+  if (prefix.length === 0) return finalDisplay;
+  if (finalRawOutput !== undefined && finalRawOutput.length > 0) {
+    const markerIndex = finalDisplay.lastIndexOf(finalRawOutput);
+    if (markerIndex >= 0) {
+      return `${finalDisplay.slice(0, markerIndex)}${prefix}${finalRawOutput}`;
+    }
+  }
+  return finalDisplay.length > 0 ? `${finalDisplay}\n\n${prefix}` : prefix;
 }
 
 function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
@@ -3716,6 +3776,7 @@ export class AgentSession {
       ...(typeof clonedInput.command === "string" ? { shellCommand: clonedInput.command } : {}),
       ...(typeof clonedInput.workdir === "string" ? { shellWorkdir: clonedInput.workdir } : {}),
     };
+    let resolved: unknown;
     try {
       const invoked = targetTool.execute(clonedInput, {
         toolCallId: `approved_${randomUUID()}`,
@@ -3723,14 +3784,21 @@ export class AgentSession {
         context: undefined,
         ...(options.signal !== undefined ? { abortSignal: options.signal } : {}),
       });
-      let resolved: unknown;
-      if (isAsyncIterable(invoked)) {
-        for await (const chunk of invoked) {
-          resolved = chunk;
-        }
-      } else {
-        resolved = await invoked;
+      resolved = await resolveToolExecutionReturn(invoked);
+    } catch (error) {
+      if (options.signal?.aborted) {
+        throw error;
       }
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output: "",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      this.directApprovedToolGrant = undefined;
+    }
+
+    try {
       if (!isNormalizedToolResult(resolved)) {
         const text = formatApprovedToolOutput(resolved);
         return {
@@ -3738,6 +3806,17 @@ export class AgentSession {
           output: text,
         };
       }
+
+      // Long-running `roll.exec_command` returns `kind: "running"` after its initial yield window.
+      // Poll the managed session until terminal exit before classifying success or closing the session.
+      if (
+        options.agentName === "roll" &&
+        options.toolName === "exec_command" &&
+        isRunningSessionExecRaw(resolved.raw)
+      ) {
+        return await this.awaitApprovedExecSession(resolved.raw, options);
+      }
+
       const outcome = readToolOutcome(resolved);
       const output = formatApprovedToolOutput(readDisplayOutput(resolved));
       const exitCode = extractExitCode(resolved.raw);
@@ -3765,13 +3844,140 @@ export class AgentSession {
         error: outcome.reason ?? (output.length > 0 ? output : "工具执行失败"),
       };
     } catch (error) {
+      if (options.signal?.aborted) {
+        throw error;
+      }
       return {
         status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
         output: "",
         error: error instanceof Error ? error.message : String(error),
       };
-    } finally {
-      this.directApprovedToolGrant = undefined;
+    }
+  }
+
+  private async awaitApprovedExecSession(
+    initial: RunningSessionExecRaw,
+    options: ExecuteApprovedToolInput,
+  ): Promise<ApprovedToolExecutionResult> {
+    const pollToolId = this.registry.findId("roll", "exec_poll");
+    const pollTool = pollToolId === undefined ? undefined : this.tools[pollToolId];
+    if (pollTool === undefined || typeof pollTool.execute !== "function") {
+      await this.sessionManager?.interrupt(initial.sessionId).catch(() => undefined);
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output: initial.output ?? "",
+        error: "后台命令尚未退出且 exec_poll 不可用，无法确认最终退出状态",
+      };
+    }
+
+    const totalTimeoutMs = Math.max(1_000, options.timeoutMs ?? this.turnTimeoutMs ?? 300_000);
+    const deadlineMs = Date.now() + totalTimeoutMs;
+    const collectedChunks: string[] =
+      typeof initial.output === "string" && initial.output.length > 0 ? [initial.output] : [];
+
+    for (;;) {
+      if (options.signal?.aborted) {
+        await this.sessionManager?.interrupt(initial.sessionId).catch(() => undefined);
+        throw options.signal.reason instanceof Error
+          ? options.signal.reason
+          : new Error("审批执行收到中止信号");
+      }
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        await this.sessionManager?.interrupt(initial.sessionId).catch(() => undefined);
+        const partial = collectedChunks.join("");
+        return {
+          status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+          output: partial,
+          error: `后台命令超过等待上限（${String(Math.round(totalTimeoutMs / 1_000))}s）仍未退出，已尝试中止`,
+        };
+      }
+
+      const sliceAbort = new AbortController();
+      let sliceTimedOut = false;
+      const relayParentAbort = (): void => {
+        sliceAbort.abort(options.signal?.reason);
+      };
+      options.signal?.addEventListener("abort", relayParentAbort, { once: true });
+      const sliceTimer = setTimeout(() => {
+        sliceTimedOut = true;
+        sliceAbort.abort(new Error("approved exec_command timeout"));
+      }, remainingMs);
+
+      let pollResolved: unknown;
+      try {
+        // `exec_poll` enforces `yield_time_ms >= 5000`; exit events wake it immediately,
+        // while `sliceTimer` enforces any tighter overall deadline.
+        const invoked = pollTool.execute(
+          {
+            session_id: initial.sessionId,
+            chars: "",
+            yield_time_ms: Math.min(Math.max(remainingMs, 5_000), 30_000),
+          },
+          {
+            toolCallId: `approved_poll_${randomUUID()}`,
+            messages: [],
+            context: undefined,
+            abortSignal: sliceAbort.signal,
+          },
+        );
+        pollResolved = await resolveToolExecutionReturn(invoked);
+      } catch (error) {
+        if (options.signal?.aborted) {
+          await this.sessionManager?.interrupt(initial.sessionId).catch(() => undefined);
+          throw error;
+        }
+        if (sliceTimedOut) {
+          await this.sessionManager?.interrupt(initial.sessionId).catch(() => undefined);
+          return {
+            status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+            output: collectedChunks.join(""),
+            error: `后台命令超过等待上限（${String(Math.round(totalTimeoutMs / 1_000))}s）仍未退出，已尝试中止`,
+          };
+        }
+        throw error;
+      } finally {
+        clearTimeout(sliceTimer);
+        options.signal?.removeEventListener("abort", relayParentAbort);
+      }
+      if (!isNormalizedToolResult(pollResolved)) {
+        return {
+          status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+          output: collectedChunks.join(""),
+          error: "轮询后台命令返回了非预期结果，无法确认最终退出状态",
+        };
+      }
+
+      if (isRunningSessionExecRaw(pollResolved.raw)) {
+        if (typeof pollResolved.raw.output === "string" && pollResolved.raw.output.length > 0) {
+          collectedChunks.push(pollResolved.raw.output);
+        }
+        continue;
+      }
+
+      const outcome = readToolOutcome(pollResolved);
+      const rawOutput = isExitedSessionExecRaw(pollResolved.raw)
+        ? pollResolved.raw.output
+        : undefined;
+      const finalDisplay = formatApprovedToolOutput(readDisplayOutput(pollResolved));
+      const combinedOutput = combineSessionExecDisplay(collectedChunks, finalDisplay, rawOutput);
+      const exitCode = extractExitCode(pollResolved.raw);
+
+      if (isExitedSessionExecRaw(pollResolved.raw) && outcome.kind === TOOL_OUTCOME_KINDS.success) {
+        return {
+          status: APPROVED_TOOL_EXECUTION_STATUSES.succeeded,
+          output: combinedOutput,
+          ...(exitCode !== undefined ? { exitCode } : {}),
+        };
+      }
+      const failureReason =
+        outcome.kind === TOOL_OUTCOME_KINDS.success ? undefined : outcome.reason;
+      return {
+        status: APPROVED_TOOL_EXECUTION_STATUSES.failed,
+        output: combinedOutput,
+        ...(exitCode !== undefined ? { exitCode } : {}),
+        error: failureReason ?? (combinedOutput.length > 0 ? combinedOutput : "后台命令执行失败"),
+      };
     }
   }
 

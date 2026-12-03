@@ -8,6 +8,17 @@ import type {
   ChatTokenUsage,
 } from "../types/chat.ts";
 
+export interface JsonTurnConfirmationEvent {
+  readonly agentName: string;
+  readonly toolName: string;
+  readonly input: Readonly<Record<string, unknown>>;
+  readonly reason?: string;
+}
+
+export interface RunJsonTurnOptions {
+  readonly onConfirmationRequired?: (event: JsonTurnConfirmationEvent) => void;
+}
+
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -16,6 +27,7 @@ export async function runJsonTurn(
   session: AgentSession,
   message: string,
   stopSignal?: AbortSignal,
+  options?: RunJsonTurnOptions,
 ): Promise<ChatCommandResult> {
   const shouldStop = () => stopSignal?.aborted === true;
   if (shouldStop()) {
@@ -61,7 +73,11 @@ export async function runJsonTurn(
             summary: `${event.agentName}.${event.toolName}`,
             agentName: event.agentName,
             toolName: event.toolName,
-            ...(isRecord(event.input) ? { input: event.input } : {}),
+          });
+          options?.onConfirmationRequired?.({
+            agentName: event.agentName,
+            toolName: event.toolName,
+            input: isRecord(event.input) ? event.input : {},
             ...(event.reason !== undefined ? { reason: event.reason } : {}),
           });
           session.reject(event.approvalId, "json 模式不支持交互确认");

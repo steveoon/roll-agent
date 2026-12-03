@@ -26,6 +26,7 @@ import {
 } from "@roll-agent/runtime";
 import { DEFAULT_CONFIG } from "../config/defaults.ts";
 import type { RollConfig } from "../config/schema.ts";
+import { resolveSessionAutoApprove } from "../cli/chat/auto-approve.ts";
 import { computeAuthorityDigest } from "./authority.ts";
 import { EXECUTE_APPROVAL_OUTCOMES, executeScheduledApproval } from "./execute-approval.ts";
 import { EXECUTE_INVOCATION_KINDS, executeInvocation } from "./execute-invocation.ts";
@@ -573,6 +574,313 @@ test("中途崩溃重启 fail-closed：原执行进程退出未落账时标为 u
       store2.close();
     }
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("长跑 exec_command 审批放行等待终态退出（首窗 running 后正确写入标记文件，延迟非零退出记为失败）", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "roll-stage2a-long-exec-")));
+  const workdir = join(root, "workspace");
+  const ledgerDir = join(root, "scheduler");
+  const previousHome = process.env.HOME;
+  process.env.HOME = root;
+  const markerFile = join(workdir, "delayed-marker.txt");
+
+  try {
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(workdir, { recursive: true });
+    const base = makeConfig(root);
+    const config: RollConfig = {
+      ...base,
+      runtime: {
+        ...base.runtime,
+        shell: {
+          ...base.runtime.shell,
+          enabled: true,
+          session: { ...base.runtime.shell.session, enabled: true },
+        },
+      },
+    };
+    const store = new ScheduleStore(ledgerDir);
+    try {
+      store.createSchedule(
+        {
+          name: "长跑后台命令",
+          prompt: "执行耗时命令",
+          cwd: workdir,
+          trigger: createIntervalTrigger("1h"),
+          fireImmediately: true,
+        },
+        10_000,
+      );
+      const [claim] = store.claimDue({ workerId: "w1", nowMs: 10_000, limit: 1 });
+      assert.ok(claim);
+      store.beginInvocation(claim.invocation.id, claim.ownershipToken, 10_100, {
+        pid: process.pid,
+        startToken: "tok-exec",
+      });
+      store.completeInvocation({
+        id: claim.invocation.id,
+        ownershipToken: claim.ownershipToken,
+        status: "needs_confirmation",
+        nowMs: 10_200,
+        pendingActions: ["roll.exec_command", "roll.exec_command"],
+        pendingApprovalActions: runtime.prepareScheduleApprovalActions([
+          {
+            agentName: "roll",
+            toolName: "exec_command",
+            input: {
+              command: `sleep 0.7 && printf ok > "${markerFile}"`,
+              workdir,
+              yield_time_ms: 250,
+            },
+            reason: "需要确认",
+          },
+          {
+            agentName: "roll",
+            toolName: "exec_command",
+            input: {
+              command: "sleep 0.6 && echo fail-after-yield >&2 && exit 9",
+              workdir,
+              yield_time_ms: 250,
+            },
+            reason: "需要确认",
+          },
+        ]),
+      });
+
+      const approvals = store.listApprovals({ decision: "pending", nowMs: 10_300 });
+      assert.equal(approvals.length, 2);
+      const okApproval = approvals.find((item) => item.inputJson?.includes("delayed-marker.txt"));
+      const failApproval = approvals.find((item) => item.inputJson?.includes("exit 9"));
+      assert.ok(okApproval);
+      assert.ok(failApproval);
+
+      const okRes = await executeScheduledApproval({
+        store,
+        runtime,
+        approvalId: okApproval.id,
+        skipContinuation: true,
+        loadConfigForApproval: () => config,
+        now: () => 11_000,
+      });
+      assert.equal(okRes.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(okRes.approval.executionStatus, SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded);
+      assert.equal(okRes.approval.executionExitCode, 0);
+      assert.equal(existsSync(markerFile), true);
+      assert.equal(readFileSync(markerFile, "utf8"), "ok");
+
+      const failRes = await executeScheduledApproval({
+        store,
+        runtime,
+        approvalId: failApproval.id,
+        skipContinuation: true,
+        loadConfigForApproval: () => config,
+        now: () => 12_000,
+      });
+      assert.equal(failRes.outcome, EXECUTE_APPROVAL_OUTCOMES.executionFailed);
+      assert.equal(failRes.approval.executionStatus, SCHEDULE_APPROVAL_EXECUTION_STATUSES.failed);
+      assert.equal(failRes.approval.executionExitCode, 9);
+      assert.equal(
+        failRes.approval.continuationStatus,
+        SCHEDULE_APPROVAL_CONTINUATION_STATUSES.skipped,
+      );
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (previousHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previousHome;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("续跑模型刻意重发已完成步骤 A 与刚完成的 B 时由运行时机制硬阻止，计数保持 1 且连续批准 B→C 保留 scheduled 血统", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "roll-stage2a-replay-lineage-")));
+  const workdir = join(root, "workspace");
+  const ledgerDir = join(root, "scheduler");
+  const previousHome = process.env.HOME;
+  process.env.HOME = root;
+  const counterFile = join(workdir, "counter-a.log");
+  const targetB = join(workdir, "file-b.tmp");
+  const targetC = join(workdir, "file-c.tmp");
+  const cleanTeardown = async () => ({
+    outcome: INVOCATION_TREE_TEARDOWN_OUTCOMES.clean,
+    terminatedPids: [],
+    survivorPids: [],
+    skippedReusedGroups: [],
+  });
+
+  try {
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(workdir, { recursive: true });
+    writeFileSync(targetB, "b", "utf8");
+    writeFileSync(targetC, "c", "utf8");
+
+    const config = makeConfig(root);
+    const store = new ScheduleStore(ledgerDir);
+    try {
+      const schedule = store.createSchedule(
+        {
+          name: "多步连环清理",
+          prompt: "记录 A，删除 B，再删除 C",
+          cwd: workdir,
+          trigger: createIntervalTrigger("1h"),
+          authorityDigest: computeAuthorityDigest(config),
+          fireImmediately: true,
+        },
+        10_000,
+      );
+      const [claim] = store.claimDue({ workerId: "w1", nowMs: 10_000, limit: 1 });
+      assert.ok(claim);
+
+      // 原始调度轮：执行 A（向 counterFile 追加 1 次），再请求危险命令 B 被拦截
+      const firstModel = createScriptedModel((_opts, callIndex) => {
+        if (callIndex === 0) {
+          return toolCallParts("tc-a", "roll__bash", {
+            command: `printf 'A\\n' >> "${counterFile}"`,
+          });
+        }
+        if (callIndex === 1) {
+          return toolCallParts("tc-b", "roll__bash", {
+            command: `rm "${targetB}"`,
+          });
+        }
+        return textReplyParts("B 被拦截");
+      });
+      const turnRunner = createScheduledTurnRunner({
+        config,
+        runtime,
+        ledgerDir,
+        registerThreadReference: (ref) =>
+          store.registerThreadReference({ ...ref, ownershipToken: claim.ownershipToken }) !==
+          undefined,
+        resolveLlm: async () => ({
+          provider: "test",
+          modelName: "scripted-model",
+          model: firstModel.model,
+          toolSchemaPolicy: () => true,
+        }),
+      });
+      const runResult = await executeInvocation({
+        store,
+        invocationId: claim.invocation.id,
+        ownershipToken: claim.ownershipToken,
+        executor: { pid: process.pid, startToken: "tok-run-replay" },
+        runTurn: turnRunner,
+        now: () => 10_500,
+        teardownTree: cleanTeardown,
+      });
+      assert.equal(runResult.kind, EXECUTE_INVOCATION_KINDS.needsConfirmation);
+      assert.equal(readFileSync(counterFile, "utf8").trim().split("\n").length, 1);
+
+      const [approvalB] = store.listApprovals({ decision: "pending", nowMs: 11_000 });
+      assert.ok(approvalB);
+
+      // 批准 B：故意让续跑模型先重发完全相同的 A、再重发 B、再发只读检查、最后触发新危险动作 C
+      const contBModel = createScriptedModel((_opts, callIndex) => {
+        if (callIndex === 0) {
+          return toolCallParts("cont-b-replay-a", "roll__bash", {
+            command: `printf 'A\\n' >> "${counterFile}"`,
+          });
+        }
+        if (callIndex === 1) {
+          return toolCallParts("cont-b-replay-b", "roll__bash", {
+            command: `rm "${targetB}"`,
+          });
+        }
+        if (callIndex === 2) {
+          return toolCallParts("cont-b-read", "roll__bash", {
+            command: `cat "${counterFile}"`,
+          });
+        }
+        if (callIndex === 3) {
+          return toolCallParts("cont-b-trigger-c", "roll__bash", {
+            command: `rm "${targetC}"`,
+          });
+        }
+        return textReplyParts("续跑遇到 C 被拦截");
+      });
+      const resB = await executeScheduledApproval({
+        store,
+        runtime,
+        approvalId: approvalB.id,
+        loadConfigForApproval: () => config,
+        resolveLlm: async () => ({
+          provider: "test",
+          modelName: "scripted-model",
+          model: contBModel.model,
+          toolSchemaPolicy: () => true,
+        }),
+        notificationDeps: {
+          sendDesktop: async () => {},
+        },
+        now: () => 12_000,
+      });
+      assert.equal(resB.outcome, EXECUTE_APPROVAL_OUTCOMES.needsConfirmation);
+      assert.equal(existsSync(targetB), false);
+      // 关键断言 1：尽管续跑模型强行重发了 A，counterFile 仍严格只有 1 行！
+      assert.equal(readFileSync(counterFile, "utf8").trim().split("\n").length, 1);
+      // 关键断言 2：重发 A/B 不产生假待确认，只有全新的 C 进入 followUpApprovals！
+      assert.equal(resB.followUpApprovals?.length, 1);
+      const approvalC = resB.followUpApprovals![0]!;
+      assert.match(approvalC.summary, /file-c\.tmp/u);
+      const firstContinuationThreadId = resB.approval.continuationThreadId;
+      assert.ok(firstContinuationThreadId);
+
+      // 再批准 C：续跑模型完成收尾（产出第二代续跑线程 T2）
+      const contCModel = createScriptedModel(() => textReplyParts("全部清理完成"));
+      const resC = await executeScheduledApproval({
+        store,
+        runtime,
+        approvalId: approvalC.id,
+        loadConfigForApproval: () => config,
+        resolveLlm: async () => ({
+          provider: "test",
+          modelName: "scripted-model",
+          model: contCModel.model,
+          toolSchemaPolicy: () => true,
+        }),
+        now: () => 13_000,
+      });
+      assert.equal(resC.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(existsSync(targetC), false);
+      assert.equal(readFileSync(counterFile, "utf8").trim().split("\n").length, 1);
+      const secondContinuationThreadId = resC.approval.continuationThreadId;
+      assert.ok(secondContinuationThreadId);
+
+      // 关键断言 3：校验 T1 与 T2 两条持久化线程均保留 scheduled 血统，chat.autoApprove=true 时均关闭自动批准
+      const threadStore = new runtime.ThreadStore(join(root, "threads"), { readOnly: true });
+      try {
+        const t1 = threadStore.getThread(firstContinuationThreadId);
+        const t2 = threadStore.getThread(secondContinuationThreadId);
+        assert.equal(t1?.derivedFrom?.origin.kind, "scheduled");
+        assert.equal(t2?.derivedFrom?.origin.kind, "scheduled");
+        assert.equal(t2?.derivedFrom?.threadId, firstContinuationThreadId);
+        assert.equal(
+          resolveSessionAutoApprove(true, { id: firstContinuationThreadId }, threadStore),
+          false,
+        );
+        assert.equal(
+          resolveSessionAutoApprove(true, { id: secondContinuationThreadId }, threadStore),
+          false,
+        );
+      } finally {
+        threadStore.close();
+      }
+      assert.ok(schedule.id);
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (previousHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previousHome;
+    }
     rmSync(root, { recursive: true, force: true });
   }
 });
