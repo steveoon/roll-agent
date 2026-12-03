@@ -48,7 +48,7 @@ export interface TextPromptProps {
   readonly onSubmit: (value: string) => void;
   readonly onSlashMove: (direction: 1 | -1) => void;
   readonly onSlashComplete: () => void;
-  readonly onSlashRun: (value: string) => void;
+  readonly onSlashRun: (value: string, replaceDraft: (draft: string) => void) => void;
   readonly onPasteText?: (text: string) => boolean;
   readonly onRemoveLastAttachment?: () => void;
   readonly onRequestClipboardImage?: () => void;
@@ -206,7 +206,7 @@ export function TextPrompt(props: TextPromptProps): ReactElement {
         const submitted =
           before.length > 0 ? insertText(editorRef.current, before) : editorRef.current;
         if (isSlashCommandShaped(submitted.value)) {
-          props.onSlashRun(submitted.value);
+          props.onSlashRun(submitted.value, (draft) => commit(createLineBuffer(draft)));
           return;
         }
         onSubmit(submitted.value);

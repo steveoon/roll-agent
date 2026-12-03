@@ -17,7 +17,7 @@ import { resolveSessionAutoApprove } from "../auto-approve.ts";
 import { useSession } from "./use-session.ts";
 import { CHAT_PHASES, type HistoryItem } from "./state.ts";
 import { StatusLine, type PendingApprovalBadge } from "./status-line.ts";
-import { TextPrompt } from "./text-prompt.ts";
+import { TextPrompt, type TextPromptProps } from "./text-prompt.ts";
 import { ConfirmSelect } from "./confirm-select.ts";
 import { UserInputForm } from "./user-input-form.ts";
 import { SlashPopup } from "./slash-popup.ts";
@@ -831,10 +831,10 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
     setAttachments([]);
   };
 
-  const runSlash = (raw: string): void => {
+  const runSlash: TextPromptProps["onSlashRun"] = (raw, replaceDraft) => {
     handleBannerSettled();
     setTip(undefined);
-    setDraft("");
+    replaceDraft("");
     const text = raw.trim();
     rememberInput(text);
     const parts = text.split(/\s+/);
@@ -994,14 +994,14 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
     const invocation = parseSkillInvocation(text, availableSkills);
     if (invocation) {
       if (invocation.prompt.length === 0) {
-        setDraft(`${invocation.skills.map((skill) => `/${skill.name}`).join(" ")} `);
+        replaceDraft(`${invocation.skills.map((skill) => `/${skill.name}`).join(" ")} `);
         return;
       }
       handleSubmit(text);
       return;
     }
     commitHistory({ kind: "notice", id: randomUUID(), text: `未知命令 ${name}` });
-    setDraft(text);
+    replaceDraft(text);
   };
 
   const onSlashMove = (direction: 1 | -1): void => {
@@ -1018,18 +1018,18 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
       setSelected(0);
     }
   };
-  const onSlashRun = (raw: string): void => {
+  const onSlashRun: TextPromptProps["onSlashRun"] = (raw, replaceDraft) => {
     const token = raw.trim().split(/\s+/, 1)[0] ?? "";
     const exact = SLASH_COMMANDS.some((command) => command.name === token);
     const selectedEntry = matches[selectedIndex];
     if (!exact && selectedEntry?.kind === "skill") {
-      const tokens = state.draft.split(/\s+/);
+      const tokens = raw.split(/\s+/);
       tokens[tokens.length - 1] = selectedEntry.name;
-      setDraft(`${tokens.join(" ")} `);
+      replaceDraft(`${tokens.join(" ")} `);
       setSelected(0);
       return;
     }
-    runSlash(exact ? raw : (selectedEntry?.name ?? raw));
+    runSlash(exact ? raw : (selectedEntry?.name ?? raw), replaceDraft);
   };
 
   const footer =
