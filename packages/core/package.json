@@ -119,7 +119,7 @@
   },
   "scripts": {
     "dev": "node --disable-warning=ExperimentalWarning --experimental-strip-types --experimental-sqlite src/cli/index.ts",
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && node ../../scripts/obfuscate.mjs && vite build --config vite.config.ts",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && node ../../scripts/obfuscate.mjs && node ./scripts/build-win32-process-identity.mjs && node ./scripts/build-runtime-serve-bundle.mjs && vite build --config vite.config.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.ui.json",
     "test": "node --experimental-strip-types --experimental-sqlite --test \"src/**/*.test.ts\" \"ui/**/*.test.ts\"",
     "test:e2e": "node --experimental-strip-types --experimental-sqlite --test \"src/**/*.e2e.ts\"",

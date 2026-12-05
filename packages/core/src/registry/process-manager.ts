@@ -12,10 +12,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { resolve, dirname } from "node:path";
-import { McpClientManager } from "../mcp/client-manager.ts";
 import { readJsonFile } from "./json-file.ts";
 import {
   isProcessStartToken,
+  readOwnProcessStartToken,
   readProcessStartToken,
   verifyProcessStartToken,
   type ProcessStartToken,
@@ -24,6 +24,8 @@ import { resolveDevSpawnSpec } from "./dev-spawn.ts";
 import { inferAgentSourceType } from "./source.ts";
 import type { RegisteredAgent } from "../types/agent.ts";
 import { omitScheduleInvocationEnv } from "../scheduler-host/paths.ts";
+import { resolveCorePackageRoot } from "../execution-environment/package-root.ts";
+import { loadMcpClientManager } from "../mcp/load-client-manager.ts";
 
 const LEGACY_RUNTIME_SIDECAR_SCHEMA_VERSION = 2 as const;
 const RUNTIME_SIDECAR_SCHEMA_VERSION = 3 as const;
@@ -198,7 +200,10 @@ export function getAgentPid(dataDir: string, agentName: string): number | undefi
 
 export function getRollCoreVersion(): string {
   try {
-    const packageJsonPath = resolve(import.meta.dirname, "../../package.json");
+    const packageJsonPath = resolve(
+      resolveCorePackageRoot(import.meta.dirname, "../.."),
+      "package.json",
+    );
     const packageJson = readJsonFile(packageJsonPath);
     return isRecordObject(packageJson) && typeof packageJson.version === "string"
       ? packageJson.version
@@ -389,6 +394,8 @@ export async function probeAgentEndpoint(
     readonly signal?: AbortSignal;
   } = {},
 ): Promise<void> {
+  options.signal?.throwIfAborted();
+  const { McpClientManager } = await loadMcpClientManager();
   options.signal?.throwIfAborted();
   const clientManager = new McpClientManager();
   const deadline =
@@ -810,13 +817,6 @@ export function sameManagedAgentRuntimeIdentity(
     current.processStartToken === expected.processStartToken &&
     current.startedAt === expected.startedAt
   );
-}
-
-let ownProcessStartToken: ProcessStartToken | undefined;
-
-function readOwnProcessStartToken(): ProcessStartToken | undefined {
-  ownProcessStartToken ??= readProcessStartToken(process.pid);
-  return ownProcessStartToken;
 }
 
 export function acquireAgentLifecycleLock(dataDir: string, agentName: string): AgentLifecycleLock {

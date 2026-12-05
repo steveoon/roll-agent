@@ -1,4 +1,5 @@
 import { ModelConfigController, type RuntimeModelConfigHost } from "./model-config-controller.ts";
+import { startPerfSpan } from "../perf-trace.ts";
 import type { SessionClaim } from "../ownership/session-claims.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { ModelMessage } from "ai";
@@ -1349,27 +1350,35 @@ export class RuntimeService {
       RUNTIME_METHODS.threadCreate,
       params,
       async () => {
+        const span = startPerfSpan("runtime.thread.create");
         this.assertOpen();
         const session = await this.engine.createSession(
           params.title !== undefined ? { title: params.title } : {},
         );
         this.rememberSession(session);
-        return {
+        const result = {
           thread: toThreadSummary(this.store, this.requireThread(session.id)),
         };
+        span.end({ reused: false });
+        return result;
       },
     );
   }
 
   async openThread(params: RuntimeMethodParams<"thread.open">): Promise<RuntimeThreadSnapshot> {
+    const span = startPerfSpan("runtime.thread.open");
     this.assertOpen();
-    if (this.requireThread(params.threadId).origin.kind !== "scheduled") {
+    const record = this.requireThread(params.threadId);
+    const wasLoaded = this.sessions.has(params.threadId);
+    if (record.origin.kind !== "scheduled") {
       await this.requireSession(params.threadId);
     }
-    return this.snapshotThread({
+    const snapshot = this.snapshotThread({
       threadId: params.threadId,
       limit: 100,
     });
+    span.end({ reused: wasLoaded, scheduled: record.origin.kind === "scheduled" });
+    return snapshot;
   }
 
   snapshotThread(params: RuntimeMethodParams<"thread.snapshot">): RuntimeThreadSnapshot {
@@ -1685,6 +1694,7 @@ export class RuntimeService {
       RUNTIME_METHODS.turnStart,
       params,
       async () => {
+        const span = startPerfSpan("runtime.turn.start");
         this.assertOpen();
         if (this.requireThread(params.threadId).origin.kind === "scheduled") {
           throw new RuntimeServiceError(
@@ -1776,6 +1786,7 @@ export class RuntimeService {
           },
         ); // Failed projection remains a failed close barrier; never release it.
 
+        span.end({ accepted: true });
         return { accepted: true, turnId: params.turnId };
       },
     );

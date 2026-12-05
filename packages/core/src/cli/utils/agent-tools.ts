@@ -1,4 +1,5 @@
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import { createRequire } from "node:module";
+import type { AjvJsonSchemaValidator as AjvJsonSchemaValidatorClass } from "@modelcontextprotocol/sdk/validation/ajv";
 import { APP_OUTPUT_META_KEY, validateAppOutputContract } from "@roll-agent/protocol/app-output";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { readExecutionTimeoutMs } from "../../tool-runtime/execution-timeout.ts";
@@ -10,6 +11,34 @@ import {
   type JsonSchemaRefIssueReason,
 } from "../../tool-runtime/json-schema-refs.ts";
 import type { AgentTool } from "../../types/agent.ts";
+
+type AjvValidatorCtor = typeof AjvJsonSchemaValidatorClass;
+
+let cachedAjvValidatorCtor: AjvValidatorCtor | undefined;
+
+function isAjvValidatorModule(
+  value: unknown,
+): value is { readonly AjvJsonSchemaValidator: AjvValidatorCtor } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "AjvJsonSchemaValidator" in value &&
+    typeof value.AjvJsonSchemaValidator === "function"
+  );
+}
+
+/** Lazily load Ajv via the SDK's CJS entry so runtime startup skips ~70 Ajv modules unless a tool declares roll/appOutput. */
+function loadAjvValidatorCtor(): AjvValidatorCtor {
+  if (cachedAjvValidatorCtor === undefined) {
+    const require = createRequire(import.meta.url);
+    const mod: unknown = require("@modelcontextprotocol/sdk/validation/ajv");
+    if (!isAjvValidatorModule(mod)) {
+      throw new Error("AjvJsonSchemaValidator unavailable");
+    }
+    cachedAjvValidatorCtor = mod.AjvJsonSchemaValidator;
+  }
+  return cachedAjvValidatorCtor;
+}
 
 type ListedTool = Awaited<ReturnType<Client["listTools"]>>["tools"][number];
 
@@ -286,6 +315,7 @@ function requireAppOutputDeclaration(value: unknown): Record<string, unknown> {
 function validateDiscoveredAppOutput(value: unknown) {
   const contract = validateAppOutputContract(value);
   // Compile before a tool can run; never discover unsupported validators after effects.
+  const AjvJsonSchemaValidator = loadAjvValidatorCtor();
   new AjvJsonSchemaValidator().getValidator(contract.outputSchema);
   return contract;
 }

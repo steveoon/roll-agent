@@ -79,7 +79,9 @@ Runtime 是可复用的执行内核；新增功能必须继续保持这个边界
   调度状态机与账本。
 - **产品与宿主集成**放在 `packages/core`：CLI/UI、完整配置解析、账号/凭证、Provider 创建与协议适配、
   模型能力发现、Agent Registry、MCP 连接管理、守护进程/系统服务与进程身份校验。
-- **进程内注入契约**由 Runtime 的 `host-contracts`、`tool-contracts`、`skills` 等公开出口提供。
+- **进程内注入契约**由 Runtime 的 `host-contracts`、`tool-contracts`、`skills`、`preflight`、`perf-trace` 等公开出口提供。
+  其中 `@roll-agent/runtime/preflight` 提供零重依赖的只读会话库预检（`inspectThreadLibrary`），供外部宿主在不拉起整个 Runtime 模块图时校验会话库；
+  `@roll-agent/runtime/perf-trace` 提供默认关闭零开销的启动/会话分段埋点（`ROLL_PERF_TRACE=1` 时写 JSONL 到 `stderr`，不污染 `stdout`）。
   `ConversationEngine` 接收 `RuntimeSettings`、模型和 `AgentHost` 等依赖；Core 的
   `runtime-host/engine-factory.ts` 将 `RollConfig` 显式投影为执行设置。不得把完整配置、认证服务、
   Registry 或具体 MCP manager 重新传入 Runtime。

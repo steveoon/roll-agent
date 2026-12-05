@@ -23,11 +23,9 @@ import {
   TOOL_RESOURCE_HINT_KINDS,
 } from "@roll-agent/runtime/tool-contracts";
 import type { SkillLibrary } from "@roll-agent/runtime/skills";
-import {
-  McpClientManager,
-  McpConnectionCleanupError,
-  type McpScopedConnectionAcquisition,
-} from "../mcp/client-manager.ts";
+import { startPerfSpan } from "@roll-agent/runtime/perf-trace";
+import type { McpClientManager, McpScopedConnectionAcquisition } from "../mcp/client-manager.ts";
+import { McpConnectionCleanupError } from "../mcp/cleanup-error.ts";
 import { AgentStore } from "../registry/store.ts";
 import { resolveTransportWithDevSpawnSpec } from "../registry/dev-spawn.ts";
 import { getAgentPid, startAgent, waitForAgentReady } from "../registry/process-manager.ts";
@@ -52,6 +50,7 @@ import { installAgent, type InstallAgentEvent } from "../registry/install.ts";
 import type { RollConfig } from "../config/schema.ts";
 import type { RegisteredAgent } from "../types/agent.ts";
 import { createSkillLibrary } from "../skills/library.ts";
+import { loadMcpClientManager } from "../mcp/load-client-manager.ts";
 
 const HOST_CLOSING_MESSAGE = "CoreAgentHost is closing";
 const AGENT_BOOTSTRAP_CONNECT_TIMEOUT_MS = 30_000;
@@ -266,7 +265,8 @@ async function ensureCoreManagedAgentReady(
 /** Owns host resources acquired for one engine; Runtime owns session state. */
 export class CoreAgentHost implements AgentHost {
   private readonly config: RollConfig;
-  private readonly manager: Pick<McpClientManager, "connectScoped">;
+  private manager: Pick<McpClientManager, "connectScoped"> | undefined;
+  private managerPromise: Promise<Pick<McpClientManager, "connectScoped">> | undefined;
   private readonly explicitAgents: readonly RegisteredAgent[] | undefined;
   private readonly explicitSkillLibrary: SkillLibrary | null | undefined;
   private readonly onSkillLibraryIssue: CoreAgentHostOptions["onSkillLibraryIssue"];
@@ -291,7 +291,7 @@ export class CoreAgentHost implements AgentHost {
 
   constructor(options: CoreAgentHostOptions) {
     this.config = options.config;
-    this.manager = options.clientManager ?? new McpClientManager();
+    this.manager = options.clientManager;
     this.explicitAgents = options.agents;
     this.explicitSkillLibrary = options.skillLibrary;
     this.onSkillLibraryIssue = options.onSkillLibraryIssue;
@@ -306,6 +306,17 @@ export class CoreAgentHost implements AgentHost {
             return undefined;
           }
         : (agent, env, signal) => this.acquireDefaultAgentUsage(agent, env, signal));
+  }
+
+  private getClientManager(): Promise<Pick<McpClientManager, "connectScoped">> {
+    if (this.manager !== undefined) {
+      return Promise.resolve(this.manager);
+    }
+    this.managerPromise ??= loadMcpClientManager().then(({ McpClientManager }) => {
+      this.manager ??= new McpClientManager();
+      return this.manager;
+    });
+    return this.managerPromise;
   }
 
   private assertOpen(signal?: AbortSignal): void {
@@ -376,6 +387,7 @@ export class CoreAgentHost implements AgentHost {
   }
 
   private async runPrepare(input: AgentHostOperation): Promise<AgentHostSnapshot> {
+    const prepareSpan = startPerfSpan("agentHost.prepare");
     const timeoutMs = this.config.runtime.agentBootstrap.timeoutMs;
     const deadlineAt = Date.now() + timeoutMs;
     const agents = this.currentAgents();
@@ -457,6 +469,11 @@ export class CoreAgentHost implements AgentHost {
         shortName,
         description,
       }));
+      prepareSpan.end({
+        agentCount: agents.length,
+        sourceCount: sources.length,
+        skillCount: skillLibrary?.list().length ?? 0,
+      });
       return {
         sources,
         ...(skillLibrary ? { skillLibrary } : {}),
@@ -472,6 +489,10 @@ export class CoreAgentHost implements AgentHost {
     reportIssue: (issue: AgentBootstrapIssue) => void,
     options: ConnectAgentSourceOptions,
   ): Promise<AgentToolSource> {
+    const connectSpan = startPerfSpan("agentHost.connectAgent", {
+      agentName: agent.skill.name,
+      transport: agent.transport.type,
+    });
     this.assertOpen(options.signal);
     throwIfDeadlineExpired(options.deadlineAt);
     const transport = resolveTransportWithDevSpawnSpec(agent);
@@ -486,18 +507,16 @@ export class CoreAgentHost implements AgentHost {
       throwIfDeadlineExpired(options.deadlineAt);
       const sampling = this.sampling;
       if (!sampling) throw new Error("CoreAgentHost requires a model before connecting");
-      acquisition = await this.manager.connectScoped(
-        agent.skill.name,
-        transport,
-        agent.installPath,
-        {
-          timeoutMs: remainingStepTimeout(AGENT_BOOTSTRAP_CONNECT_TIMEOUT_MS, options.deadlineAt),
-          samplingModel: sampling.model,
-          ...(sampling.options ? { samplingProviderOptions: sampling.options } : {}),
-          ...(env ? { env } : {}),
-          signal: options.signal,
-        },
-      );
+      const manager = await this.getClientManager();
+      this.assertOpen(options.signal);
+      throwIfDeadlineExpired(options.deadlineAt);
+      acquisition = await manager.connectScoped(agent.skill.name, transport, agent.installPath, {
+        timeoutMs: remainingStepTimeout(AGENT_BOOTSTRAP_CONNECT_TIMEOUT_MS, options.deadlineAt),
+        samplingModel: sampling.model,
+        ...(sampling.options ? { samplingProviderOptions: sampling.options } : {}),
+        ...(env ? { env } : {}),
+        signal: options.signal,
+      });
       this.assertOpen(options.signal);
       throwIfDeadlineExpired(options.deadlineAt);
       const listed = (
@@ -571,6 +590,7 @@ export class CoreAgentHost implements AgentHost {
         this.connections.get(agent.skill.name)?.setSampling(latest.model, latest.options);
       }
       if (acquiredLease !== undefined) this.agentUsageLeases.set(agent.skill.name, acquiredLease);
+      connectSpan.end({ ok: true, toolCount: sourceTools.length });
       return {
         agentName: agent.skill.name,
         client: acquisition.client,
@@ -600,8 +620,10 @@ export class CoreAgentHost implements AgentHost {
         });
       }
       if (cleanupErrors.length > 0) {
+        connectSpan.end({ ok: false });
         throw new AgentBootstrapCleanupError(agent.skill.name, error, cleanupErrors);
       }
+      connectSpan.end({ ok: false });
       throw error;
     }
   }

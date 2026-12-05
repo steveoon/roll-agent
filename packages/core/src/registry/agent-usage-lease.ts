@@ -18,7 +18,7 @@ import {
   PROCESS_START_TOKEN_VERIFICATION_REASONS,
   PROCESS_START_TOKEN_VERIFICATION_STATUSES,
   isProcessStartToken,
-  readProcessStartToken,
+  readOwnProcessStartToken,
   verifyProcessStartToken,
   type ProcessStartToken,
   type ProcessStartTokenVerification,
@@ -826,13 +826,6 @@ function createLeaseHandle(
     released: false,
   });
   return lease;
-}
-
-let ownProcessStartToken: ProcessStartToken | undefined;
-
-function readOwnProcessStartToken(): ProcessStartToken | undefined {
-  ownProcessStartToken ??= readProcessStartToken(process.pid);
-  return ownProcessStartToken;
 }
 
 function verifyMaybeOwnProcessStartToken(

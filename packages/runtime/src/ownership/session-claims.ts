@@ -5,15 +5,9 @@ import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { sessionOccupancySchema, type SessionOccupancy } from "@roll-agent/protocol";
 import type { SessionOwnershipHost } from "../host-contracts/session-ownership.ts";
+import { SESSION_OCCUPANCY_CAPABILITY } from "./session-occupancy-capability.ts";
 
-export const SESSION_OCCUPANCY_CAPABILITY = {
-  version: 1,
-  scope: "canonical-library-and-thread",
-  claims: "sqlite-sidecar-cas",
-  idleOwnership: true,
-  forceTakeover: false,
-  legacyWriters: "unverified-sequential-only",
-} as const;
+export { SESSION_OCCUPANCY_CAPABILITY };
 
 const claimSchema = z.object({
   thread_id: z.string(),

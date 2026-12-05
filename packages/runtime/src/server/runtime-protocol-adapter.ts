@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { startPerfSpan } from "../perf-trace.ts";
 import {
   RUNTIME_ERROR_CODES,
   RUNTIME_EVENT_NOTIFICATION,
@@ -295,6 +296,7 @@ export class RuntimeProtocolAdapter {
       );
     }
     if (request.method === RUNTIME_METHODS.initialize) {
+      const initSpan = startPerfSpan("runtime.rpc.initialize");
       if (this.initialized) {
         throw new RuntimeServiceError(
           RUNTIME_ERROR_CODES.capabilityUnavailable,
@@ -336,6 +338,7 @@ export class RuntimeProtocolAdapter {
         }
       }
       this.initialized = true;
+      initSpan.end({ protocolVersion: result.protocolVersion });
       return result;
     }
     if (!this.initialized) {

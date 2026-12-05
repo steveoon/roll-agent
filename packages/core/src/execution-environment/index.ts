@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { resolveCorePackageRoot } from "./package-root.ts";
 
 export interface InstallationContext {
   readonly channel: "standalone" | "host" | "development" | "unknown";
@@ -50,7 +51,9 @@ export function resolveExecutionEnvironment(
     readonly baseEnv?: NodeJS.ProcessEnv;
   } = {},
 ): ExecutionEnvironment {
-  const packageRoot = realpathSync(options.packageRoot ?? resolve(import.meta.dirname, "../.."));
+  const packageRoot = realpathSync(
+    options.packageRoot ?? resolveCorePackageRoot(import.meta.dirname, "../.."),
+  );
   const pkg = readObject(join(packageRoot, "package.json"));
   const version = typeof pkg["version"] === "string" ? pkg["version"] : "unknown";
   const platform = options.platform ?? process.platform;

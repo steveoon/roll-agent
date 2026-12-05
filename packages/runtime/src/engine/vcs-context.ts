@@ -1,8 +1,25 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve as resolvePath } from "node:path";
+import { startPerfSpan } from "../perf-trace.ts";
 import type { CapabilityVcsSnapshot } from "./capability-manifest.ts";
 
 const DEFAULT_VCS_TIMEOUT_MS = 500;
 const MAX_VCS_OUTPUT_BYTES = 256 * 1024;
+
+function hasGitRepositoryAncestor(cwd: string): boolean {
+  let current = resolvePath(cwd);
+  for (;;) {
+    if (existsSync(join(current, ".git"))) {
+      return true;
+    }
+    const parent = dirname(current);
+    if (parent === current) {
+      return false;
+    }
+    current = parent;
+  }
+}
 
 function branchFromHeader(header: string): string | undefined {
   const value = header.replace(/^##\s*/u, "").trim();
@@ -42,6 +59,14 @@ export async function inspectGitVcsContext(
   cwd: string,
   timeoutMs = DEFAULT_VCS_TIMEOUT_MS,
 ): Promise<CapabilityVcsSnapshot | undefined> {
+  const span = startPerfSpan("turn.vcsContext");
+  const hasExplicitGitEnv =
+    (process.env["GIT_DIR"] !== undefined && process.env["GIT_DIR"].length > 0) ||
+    (process.env["GIT_WORK_TREE"] !== undefined && process.env["GIT_WORK_TREE"].length > 0);
+  if (!existsSync(cwd) || (!hasExplicitGitEnv && !hasGitRepositoryAncestor(cwd))) {
+    span.end({ skipped: true, found: false });
+    return undefined;
+  }
   try {
     const stdout = await new Promise<string>((resolve, reject) => {
       execFile(
@@ -62,8 +87,11 @@ export async function inspectGitVcsContext(
         },
       );
     });
-    return parseGitStatusSnapshot(stdout);
+    const snapshot = parseGitStatusSnapshot(stdout);
+    span.end({ skipped: false, found: snapshot !== undefined });
+    return snapshot;
   } catch {
+    span.end({ skipped: false, found: false });
     return undefined;
   }
 }

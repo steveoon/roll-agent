@@ -75,6 +75,21 @@ citty 子命令通过动态 `import()` 懒加载，CLI 启动不会加载所有�
 - 编码规则：不要在懒加载点直接写死 `import("./xxx.ts")`；统一用 helper 根据 `import.meta.url` 推断当前后缀（`.ts/.js`），再拼接并 `import()`
 - 发布前校验：必须执行 `pnpm --filter @roll-agent/core build && node packages/core/dist/cli/index.js agent health`，无已注册 agent 时输出“暂无已注册 Agent”即通过
 
+### 启动与会话分段性能追踪（`ROLL_PERF_TRACE=1`）
+
+- 设置环境变量 `ROLL_PERF_TRACE=1` 后，CLI 启动链（`bin/roll.js` → `cli/index.ts` → `runtime-serve` → `runtime-server-host`）与 Runtime 会话热路径会向 `stderr` 输出 `{"type":"roll.perf",...}` JSONL 分段耗时记录，绝不污染 `stdout`。
+- 未设置该环境变量时仅做一次环境变量判断，零额外 I/O 开销。
+
+### `runtime serve --stdio` 打包快速入口
+
+- `packages/core` 构建会通过 `scripts/build-runtime-serve-bundle.mjs` 生成 `dist/runtime-serve/entry.mjs`（esbuild ESM + `splitting: true` 按需拆分 `mcp/client-manager` chunk，并自动生成 `dist/runtime-serve/THIRD_PARTY_NOTICES.txt`）。
+- `bin/roll.js` 仅在参数严格匹配 `runtime serve --stdio`（白名单参数，不含 `--help`/`-h`/`--version`）且产物存在时短路加载该入口；设置 `ROLL_DISABLE_RUNTIME_BUNDLE=1` 可强制回退至标准 `dist/cli/index.js` 做对照或紧急回退。
+
+### Windows 原生进程身份模块
+
+- `packages/core` 构建会通过 `scripts/build-win32-process-identity.mjs` 将纯 C Win32 N-API v3 模块复制到 `dist/native/win32-{x64,arm64}/process-identity.node`（进程内直接调用 `GetProcessTimes`，输出与 PowerShell `.NET` 逐位一致的 `pst-v2`/`pst-v1` token）。
+- 仅从 `@roll-agent/core` 包内信任路径加载；缺失、加载失败或设置 `ROLL_DISABLE_WIN32_NATIVE_IDENTITY=1` 时静默回退到可信 `SystemRoot` PowerShell `.NET` 链路。
+
 ## 本地开发态启动回退（Dev Spawn Fallback）
 
 `pnpm dev` 下 roll-core spawn 子 Agent 时读 `package.json#rollAgent.start`（`node dist/index.js`），但 workspace 内 SDK exports 指向 `.ts` 源码，裸 `node` 无法处理。`registry/dev-spawn.ts` 在 spawn 前自动检测并回退：

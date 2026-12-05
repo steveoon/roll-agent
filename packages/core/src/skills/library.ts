@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import matter from "gray-matter";
+import { startPerfSpan } from "@roll-agent/runtime/perf-trace";
 import type { RegisteredAgent } from "../types/agent.ts";
 import { collectReferencedSkillPaths, readReferencedSkillDocument } from "./documents.ts";
 
@@ -33,6 +34,78 @@ interface SkillEntry {
   readonly summary: SkillSummary;
   readonly skillPath?: string;
   readonly fallbackContent?: string;
+}
+
+interface CachedSkillIndex {
+  readonly byName: ReadonlyMap<string, SkillEntry>;
+  readonly issues: readonly string[];
+}
+
+const MAX_SKILL_INDEX_CACHE_ENTRIES = 16;
+const skillIndexCache = new Map<string, CachedSkillIndex>();
+
+function statFingerprint(filePath: string): string {
+  try {
+    const stat = statSync(filePath, { bigint: true });
+    return `${String(stat.dev)}:${String(stat.ino)}:${String(stat.size)}:${String(stat.mtimeNs)}:${String(stat.mode)}`;
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error ? String(error.code) : "err";
+    return `err:${code}`;
+  }
+}
+
+function directoryFingerprint(dir: string, source: SkillSource): string {
+  if (!isDirectory(dir)) {
+    return `${source}:${dir}:missing`;
+  }
+  const directSkill = join(dir, SKILL_FILE_NAME);
+  if (existsSync(directSkill)) {
+    return `${source}:${dir}:direct:${statFingerprint(directSkill)}`;
+  }
+  let children: string[];
+  try {
+    children = readdirSync(dir).sort();
+  } catch {
+    return `${source}:${dir}:unreadable`;
+  }
+  const parts: string[] = [];
+  for (const child of children) {
+    const childDir = join(dir, child);
+    if (!isDirectory(childDir)) {
+      continue;
+    }
+    const skillPath = join(childDir, SKILL_FILE_NAME);
+    if (!existsSync(skillPath)) {
+      continue;
+    }
+    parts.push(`${child}=${statFingerprint(skillPath)}`);
+  }
+  return `${source}:${dir}:${parts.join("|")}`;
+}
+
+function buildSkillLibraryFingerprint(
+  agents: readonly RegisteredAgent[],
+  projectDir: string | undefined,
+  userDir: string,
+  extraDirs: readonly string[],
+): string {
+  const agentParts = agents.map((agent) => {
+    const skillPath = resolveAgentSkillPath(agent);
+    return [
+      agent.skill.name,
+      agent.skill.description,
+      agent.installPath,
+      agent.skillBody ?? "",
+      skillPath === undefined ? "none" : `${skillPath}:${statFingerprint(skillPath)}`,
+    ];
+  });
+  const dirParts = [
+    projectDir === undefined ? "project:none" : directoryFingerprint(projectDir, "project"),
+    directoryFingerprint(userDir, "user"),
+    ...extraDirs.map((dir) => directoryFingerprint(dir, "config")),
+  ];
+  return JSON.stringify([agentParts, dirParts]);
 }
 
 export const SKILL_FILE_NAME = "SKILL.md";
@@ -92,7 +165,9 @@ function parseSkillFile(
   }
   let data: Record<string, unknown>;
   try {
-    data = matter(raw).data as Record<string, unknown>;
+    // Pass an explicit options object to bypass gray-matter's unbounded global string cache
+    // (which also caches empty data when a prior parse threw on malformed YAML).
+    data = matter(raw, {}).data as Record<string, unknown>;
   } catch (error) {
     onIssue?.(
       `SKILL.md frontmatter 解析失败 ${skillPath}: ${error instanceof Error ? error.message : String(error)}`,
@@ -162,38 +237,69 @@ function collectAgentSkills(agents: readonly RegisteredAgent[]): SkillEntry[] {
 }
 
 export function createSkillLibrary(options: CreateSkillLibraryOptions = {}): SkillLibrary {
+  const span = startPerfSpan("skills.createLibrary");
   const onIssue = options.onIssue;
   const cwd = options.cwd ?? process.cwd();
   const home = options.home ?? homedir();
-
-  const candidates: SkillEntry[] = [...collectAgentSkills(options.agents ?? [])];
+  const agents = options.agents ?? [];
+  const extraDirs = options.extraDirs ?? [];
   const projectDir = findProjectSkillsDir(cwd);
-  if (projectDir !== undefined) {
-    candidates.push(...collectDirectorySkills(projectDir, "project", onIssue));
-  }
-  candidates.push(...collectDirectorySkills(join(home, ".agents", "skills"), "user", onIssue));
-  for (const extraDir of options.extraDirs ?? []) {
-    candidates.push(...collectDirectorySkills(extraDir, "config", onIssue));
-  }
+  const userDir = join(home, ".agents", "skills");
 
-  const byName = new Map<string, SkillEntry>();
-  const seenPaths = new Set<string>();
-  for (const entry of candidates) {
-    const realPath = entry.skillPath !== undefined ? safeRealpath(entry.skillPath) : undefined;
-    if (realPath !== undefined && seenPaths.has(realPath)) {
-      continue;
+  const fingerprint = buildSkillLibraryFingerprint(agents, projectDir, userDir, extraDirs);
+  let cached = skillIndexCache.get(fingerprint);
+  const hit = cached !== undefined;
+  if (cached !== undefined) {
+    // Refresh insertion order for simple LRU behavior.
+    skillIndexCache.delete(fingerprint);
+    skillIndexCache.set(fingerprint, cached);
+    for (const issue of cached.issues) {
+      onIssue?.(issue);
     }
-    if (byName.has(entry.summary.name)) {
-      onIssue?.(
-        `skill "${entry.summary.name}" 重名，保留 ${byName.get(entry.summary.name)?.summary.source} 来源，跳过 ${entry.summary.source} 来源`,
-      );
-      continue;
+  } else {
+    const recordedIssues: string[] = [];
+    const recordIssue = (message: string): void => {
+      recordedIssues.push(message);
+      onIssue?.(message);
+    };
+    const candidates: SkillEntry[] = [...collectAgentSkills(agents)];
+    if (projectDir !== undefined) {
+      candidates.push(...collectDirectorySkills(projectDir, "project", recordIssue));
     }
-    byName.set(entry.summary.name, entry);
-    if (realPath !== undefined) {
-      seenPaths.add(realPath);
+    candidates.push(...collectDirectorySkills(userDir, "user", recordIssue));
+    for (const extraDir of extraDirs) {
+      candidates.push(...collectDirectorySkills(extraDir, "config", recordIssue));
     }
+
+    const byName = new Map<string, SkillEntry>();
+    const seenPaths = new Set<string>();
+    for (const entry of candidates) {
+      const realPath = entry.skillPath !== undefined ? safeRealpath(entry.skillPath) : undefined;
+      if (realPath !== undefined && seenPaths.has(realPath)) {
+        continue;
+      }
+      if (byName.has(entry.summary.name)) {
+        recordIssue(
+          `skill "${entry.summary.name}" 重名，保留 ${byName.get(entry.summary.name)?.summary.source} 来源，跳过 ${entry.summary.source} 来源`,
+        );
+        continue;
+      }
+      byName.set(entry.summary.name, entry);
+      if (realPath !== undefined) {
+        seenPaths.add(realPath);
+      }
+    }
+    cached = { byName, issues: recordedIssues };
+    if (skillIndexCache.size >= MAX_SKILL_INDEX_CACHE_ENTRIES) {
+      const oldestKey = skillIndexCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        skillIndexCache.delete(oldestKey);
+      }
+    }
+    skillIndexCache.set(fingerprint, cached);
   }
+  const byName = cached.byName;
+  span.end({ cached: hit, skillCount: byName.size });
 
   const loadEntry = (name: string): LoadedSkill | undefined => {
     const entry = byName.get(name);
