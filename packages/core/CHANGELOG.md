@@ -1,5 +1,37 @@
 # @roll-agent/core
 
+## 2.3.0
+
+### Minor Changes
+
+- [#334](https://github.com/steveoon/roll-agent/pull/334) [`e4c66d5`](https://github.com/steveoon/roll-agent/commit/e4c66d5fbe4d1072b876079a57545bd8620ae45a) Thanks [@steveoon](https://github.com/steveoon)! - 新增定时任务待确认与自动完成脱敏 Push 通知及一键确定性放行续跑闭环（含 CLI、Roll UI 与 `roll chat` 交互入口）：
+  
+  - **结构化待确认账本、完成通知原子认领与确定性工具执行（`@roll-agent/runtime`）**：`UnattendedToolPolicy` 完整捕获被拦截的工具入参，文件写操作在无人值守拦截期仍遵循原有前置校验并持久化审批瞬间的字节摘要与路径准入基线；`schedules.db` 升级至 `v12`（只读兼容 `v5–v12`）新增 `schedule_approvals` 表、任务级完成通知策略 `schedules.notify_on_complete`（`inherit`/`on`/`off`）与 `invocations.completion_notified_attempt` 原子去重列，将审批决定、工具执行与续跑收尾三段独立记账，并通过 `ScheduleStore.claimInvocationCompletionNotification` 在 `BEGIN IMMEDIATE` 事务内保证并发多审批收尾时每轮至多发一次完成通知；`roll__schedule_create` / `roll__schedule_list` 支持任务级 `notifyOnComplete`；新增 `AgentSession.executeApprovedTool`（遵守显式 `deny` 红线，长跑 `exec_command` 持续轮询至终态退出，`roll.edit_file` 与 `roll.write_file` 严格复核审批基线并在等待期文件变更时 fail-closed 保留用户内容）与 `ConversationEngine` 可选 `workdir` 支持；进程崩溃重启时区分动作中断（fail-closed 标为 `uncertain` 绝不重试）与续跑中断（保留动作成功并标续跑 `failed`）；多代 `forkSnapshot` 保留定时任务 `scheduled` 来源血统；同时修正工作区内绝对路径在 `path-audit` 中被误判为 `outside-workspace` 的问题。
+  - **脱敏 Push 通知（待确认 + 完成提醒）、CLI 审批、Roll UI 收件箱与 `roll chat` `/approvals` 面板（`@roll-agent/core`）**：定时任务进入 `needs_confirmation` 时默认发送本机原生桌面通知，新增全局默认关闭的自动定时完成通知开关 `scheduler.notifications.on-complete`（支持任务级 `on`/`off`/`inherit` 覆盖，覆盖直接完成与放行后真正续跑收尾，不误报手动 `run-now`、仅执行不续跑或多项未决审批，复用现有桌面、普通 JSON `schedule.run_completed` 与飞书 Card 2.0 脱敏完成卡片，严禁外发模型正文 `outputExcerpt`）；支持 `scheduler.notifications` 配置可选 Webhook（`json` / `feishu`；其中 `feishu` 发送面向群聊阅读的 Card 2.0 脱敏消息卡片，支持 `webhook-secret` HMAC-SHA256 签名校验、严格飞书成功回执白名单检测、`${ENV_VAR}` 占位符兼容与同指纹冷却去重）；新增 `roll schedule add --notify-on-complete`、`roll schedule approvals` / `approve`（含本机原样参数预览）/ `reject` / `test-notification`（支持 `--config` 显式绑定配置）子命令、`roll ui`「定时任务管理」顶部「待确认操作」卡片化收件箱、「测试通知」入口、任务级完成通知策略切换器与侧边栏计数徽标（`roll ui --config` 严格绑定目标配置），以及 `roll chat`（Ink 全屏与基础 REPL）启动待确认提醒、状态栏待确认徽标与 `/approvals` 交互审批面板；放行前实时校验显式 `deny` 与默认 `deny` 策略，续跑阶段通过 `ContinuationReplayGuardPolicy` 对原线程及同一运行尝试内全部已成功放行动作（含 `path` / `file_path` 路径归一化）做运行时防重放保护。
+
+- [#334](https://github.com/steveoon/roll-agent/pull/334) [`0576fbf`](https://github.com/steveoon/roll-agent/commit/0576fbf5438b37b861f45395982324c3480be058) Thanks [@steveoon](https://github.com/steveoon)! - 对齐 `runtime.approval.default: auto` 的常规 Shell 命令放行与越界拦截契约，并新增 `chat.auto-approve` 会话自动批准开关：
+  
+  - **策略层放行工作区常规 Shell 并贯穿越界与破坏性拦截（`@roll-agent/runtime`）**：将工作区内普通未归类命令注解调整为非只读，使 `runtime.approval.default: auto` 在前台与无人值守中统一自动放行普通工作区操作（默认 `guarded` 策略保持逐条确认）；同时区分路径审计明确拒绝的越界风险（`workspace-escape` / `escapesWorkspaceHint`）与破坏性操作（`rm` / 管道解释器 / 高危 Git 覆写等），覆盖 `roll.bash`、`roll.powershell` 与 `roll.exec_command`，确保越界与高危目标在前台要求确认、在无人值守留下待确认记录。
+  - **支持 `roll chat` 启动默认开启 `⚡ auto` 并按线程来源隔离（`@roll-agent/core`）**：新增 `chat.auto-approve`（默认 `false`），开启后普通交互式 `roll chat`（Ink TUI 与基础 REPL）自动进入会话自动批准模式，并按线程来源（`origin` / `derivedFrom`）对原定时任务线程及源自定时任务的讨论会话（覆盖启动、`--from-run`、`--session`、`--last`、`/resume` 与 `/schedule`）统一保持关闭；同时在 `roll ui` 配置台的 `runtime.approval.overrides` 输入框提供内置工具名下拉补全建议。
+
+### Patch Changes
+
+- [#334](https://github.com/steveoon/roll-agent/pull/334) [`ad9dc20`](https://github.com/steveoon/roll-agent/commit/ad9dc20da1be6d22a74ac5433f0fe29508159234) Thanks [@steveoon](https://github.com/steveoon)! - 修复终端聊天中连续提交斜杠命令时，后一条命令可能拼接到前一条的问题。将 Ink 使用的 `ws` 更新至 8.23.0，修复 GHSA-37g9-w4hg-h9qr。
+
+- [#334](https://github.com/steveoon/roll-agent/pull/334) [`4eef789`](https://github.com/steveoon/roll-agent/commit/4eef7899750d47a53be1dc17bef513e366db00fc) Thanks [@steveoon](https://github.com/steveoon)! - 修复 `qwen4-max` 等模型在会话中缺少推理档位的问题。Runtime 使用动态模型目录查询上下文窗口和推理能力，Core 按模型能力和 Provider 支持的参数提供可选档位。
+  
+  - **Runtime** 的 v2 模型目录保留推理开关、档位和预算信息，新增可在浏览器使用的 `@roll-agent/runtime/model-catalog` 导出，以及 `ModelCatalog.lookupEntry()` 和 `lookupCatalogModelEntry()`。启动时遇到 v1 缓存会先使用内置 v2 快照，后台刷新成功后再替换旧缓存。
+  - **已打开的会话** 在目录刷新后，通过 `thread.model.get` 即可看到当前模型和目标模型的新档位。已选强度、挂起的模型切换和会话模型修订号均保留。
+  - **Core** 的 `roll chat` 首次启动、会话内切模、配置台和 `roll runtime serve` 使用同一目录校验推理强度。`gemini-3-pro-image` 只接受 `low` 和 `high`。`qwen-max` 省略推理字段，只有开关能力的 `qwen3-omni-flash` 仅发送开关。未知自定义模型的能力仍标记为 `unknown`。
+
+- [#334](https://github.com/steveoon/roll-agent/pull/334) [`3a4b4da`](https://github.com/steveoon/roll-agent/commit/3a4b4da372944a2225da6403ac77db4e98453544) Thanks [@steveoon](https://github.com/steveoon)! - 更新 `cross-spawn` 至 7.1.2，修复 Windows 启动批处理 Agent 时的命令注入漏洞（GHSA-ghv9-86vm-4v8m）。
+- Updated dependencies [[`4eef789`](https://github.com/steveoon/roll-agent/commit/4eef7899750d47a53be1dc17bef513e366db00fc), [`774c128`](https://github.com/steveoon/roll-agent/commit/774c1287017a3bfd6029de0ce4a9e3d1989d6c13), [`e4c66d5`](https://github.com/steveoon/roll-agent/commit/e4c66d5fbe4d1072b876079a57545bd8620ae45a), [`0576fbf`](https://github.com/steveoon/roll-agent/commit/0576fbf5438b37b861f45395982324c3480be058)]:
+  - @roll-agent/runtime@1.9.0
+  - @roll-agent/protocol@0.15.0
+  - @roll-agent/client-node@0.11.0
+  - @roll-agent/companion@1.1.1
+  - @roll-agent/relay-protocol@0.6.1
+
 ## 2.2.1
 
 ### Patch Changes
