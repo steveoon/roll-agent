@@ -6,13 +6,13 @@ import {
   type AppOutputResult,
 } from "@roll-agent/protocol";
 import type { JSONValue } from "@ai-sdk/provider";
-import { TOOL_OUTCOME_KINDS, isToolCancellationExecutionState } from "./normalize-result.ts";
+import { TOOL_OUTCOME_KINDS, isToolCancellationExecutionState } from "./tool-outcome.ts";
 import type {
   NormalizedToolResult,
   ToolModelContentPart,
   ToolModelOutput,
   ToolOutcome,
-} from "./normalize-result.ts";
+} from "./tool-outcome.ts";
 
 export const TOOL_EXECUTION_RECORD_VERSION = 1 as const;
 export const TOOL_EXECUTION_VALUE_ENVELOPE_VERSION = 1 as const;

@@ -543,3 +543,45 @@ test("PowerShell profile killTree 对永不 close 的 taskkill 使用独立 dead
   assert.equal(taskkillKilled, 1);
   assert.equal(taskkillUnrefed, 1);
 });
+
+test("resolveShellProfile 在默认依赖下缓存 Windows 探测结果，注入测试依赖时绕过缓存", () => {
+  const prevTrace = process.env["ROLL_PERF_TRACE"];
+  process.env["ROLL_PERF_TRACE"] = "1";
+  let stderr = "";
+  const origStderr = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+    stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    const emptyWinEnv = { Path: "", ProgramFiles: "", LocalAppData: "" };
+    const first = resolveShellProfile({ platform: "win32", env: emptyWinEnv });
+    const second = resolveShellProfile({ platform: "win32", env: emptyWinEnv });
+    assert.deepEqual(first, { supported: false, reason: "pwsh-not-found" });
+    assert.deepEqual(second, { supported: false, reason: "pwsh-not-found" });
+
+    // Custom test stub must bypass process cache even with identical env.
+    const overridden = resolveShellProfile({
+      platform: "win32",
+      env: { Path: TRUSTED_PWSH_DIR, SystemRoot: SYSTEM_ROOT },
+      fileExists: (candidate) => candidate === TRUSTED_PWSH,
+      spawnSync: spawnSyncWith("7\n"),
+    });
+    assert.equal(overridden.supported, true);
+
+    const shellEvents = stderr
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { phase?: string; meta?: { cached?: boolean } })
+      .filter((event) => event.phase === "shell.resolveProfile");
+    assert.equal(shellEvents.length, 3);
+    assert.equal(shellEvents[0]?.meta?.cached, false);
+    assert.equal(shellEvents[1]?.meta?.cached, true);
+    assert.equal(shellEvents[2]?.meta?.cached, false);
+  } finally {
+    process.stderr.write = origStderr;
+    if (prevTrace === undefined) delete process.env["ROLL_PERF_TRACE"];
+    else process.env["ROLL_PERF_TRACE"] = prevTrace;
+  }
+});

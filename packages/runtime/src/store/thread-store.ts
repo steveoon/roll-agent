@@ -14,20 +14,21 @@ import {
   type ContextRecoveryState,
   type SemanticLedgerRow,
 } from "./semantic-ledger.ts";
-import {
-  chmodSync,
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  realpathSync,
-  rmSync,
-  statSync,
-} from "node:fs";
-import { homedir } from "node:os";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, renameSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import {
+  THREAD_LIBRARY_STATUSES,
+  THREAD_STORE_BUSY_TIMEOUT_MS,
+  THREAD_STORE_SCHEMA_VERSION,
+  ThreadLibraryMigrationRequiredError,
+  defaultThreadsDir,
+  expandTilde,
+  inspectThreadLibrary,
+  type ThreadLibraryPreflight,
+  type ThreadLibraryStatus,
+} from "./thread-library-preflight.ts";
 import { modelMessageSchema, type ModelMessage, type UserModelMessage } from "ai";
 import {
   APP_OUTPUT_LIMITS,
@@ -104,15 +105,22 @@ import {
 } from "./turn-input.ts";
 import type { ExplicitSkillCheckpointV1 } from "../engine/explicit-skill-context.ts";
 
-// V12 adds optional workspace attribution; model selection remains process-local.
-export const THREAD_STORE_SCHEMA_VERSION = 12;
+export {
+  THREAD_LIBRARY_STATUSES,
+  THREAD_STORE_SCHEMA_VERSION,
+  ThreadLibraryMigrationRequiredError,
+  defaultThreadsDir,
+  expandTilde,
+  inspectThreadLibrary,
+  type ThreadLibraryPreflight,
+  type ThreadLibraryStatus,
+};
 const SCHEMA_VERSION = THREAD_STORE_SCHEMA_VERSION;
 const DEFAULT_TOOL_EXECUTION_LIMIT = 100;
 const MAX_TOOL_EXECUTION_LIMIT = 500;
 const DEFAULT_TRANSCRIPT_LIMIT = 50;
 const MAX_TRANSCRIPT_LIST_LIMIT = 500;
 const MAX_TRANSCRIPT_PAGE_LIMIT = 100;
-const THREAD_STORE_BUSY_TIMEOUT_MS = 15_000;
 
 export const TOOL_EXECUTION_RETENTION_POLICY = {
   maxBytesPerThread: 16 * 1_024 * 1_024,
@@ -495,14 +503,6 @@ export interface ReadCheckpointTranscriptOptions {
   readonly limit?: number;
 }
 
-export function expandTilde(path: string): string {
-  return path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : path;
-}
-
-export function defaultThreadsDir(): string {
-  return resolve(homedir(), ".roll-agent", "threads");
-}
-
 function messagesHaveThreadDeleteCascade(db: DatabaseSync): boolean {
   const foreignKeys = db
     .prepare("PRAGMA foreign_key_list(messages)")
@@ -687,8 +687,10 @@ export class ThreadStore {
         : new SessionClaims(resolve(resolved, "threads.db"), options.ownership);
     const databasePath = this.claims?.databasePath ?? resolve(resolved, "threads.db");
     let opened: DatabaseSync | undefined;
+    let stagedFreshPath: string | undefined;
     let releaseInitialization: ReturnType<SessionClaims["beginLibraryInitialization"]> | undefined;
     try {
+      let createFreshLibrary = false;
       releaseInitialization = this.claims?.beginLibraryInitialization(() => {
         const inspection = inspectThreadLibrary(resolved);
         if (
@@ -697,13 +699,35 @@ export class ThreadStore {
           inspection.schemaVersion !== null &&
           inspection.schemaVersion > 0
         ) {
+          createFreshLibrary = false;
           return true;
         }
         if (inspection.status !== "current" && inspection.status !== "new") {
           throw new ThreadLibraryMigrationRequiredError(inspection);
         }
-        return inspection.status === "new";
+        createFreshLibrary = inspection.status === "new";
+        return createFreshLibrary;
       });
+      if (createFreshLibrary) {
+        // Stage brand-new libraries in a private sibling file and publish atomically once
+        // PRAGMA user_version = SCHEMA_VERSION is committed, so concurrent read-only
+        // inspectThreadLibrary() probes never observe a transient 0-byte v0 threads.db.
+        stagedFreshPath = `${databasePath}.init-${randomUUID()}.sqlite`;
+        const reserved = openSync(stagedFreshPath, "wx", 0o600);
+        closeSync(reserved);
+        this.db = opened = new DatabaseSync(stagedFreshPath);
+        if (process.platform !== "win32") chmodSync(stagedFreshPath, 0o600);
+        this.init(true, options.migrateOnOpen === true);
+        opened.close();
+        opened = undefined;
+        if (existsSync(databasePath)) {
+          throw new Error(
+            `ThreadStore library appeared unexpectedly during initialization: ${databasePath}`,
+          );
+        }
+        renameSync(stagedFreshPath, databasePath);
+        stagedFreshPath = undefined;
+      }
       this.db = opened = new DatabaseSync(databasePath);
       if (process.platform !== "win32") chmodSync(databasePath, 0o600);
       this.migrationBackupPath = this.init(
@@ -711,7 +735,14 @@ export class ThreadStore {
         options.migrateOnOpen === true,
       );
     } catch (error) {
-      opened?.close();
+      try {
+        opened?.close();
+      } catch {
+        // Preserve initiating error.
+      }
+      if (stagedFreshPath !== undefined) {
+        removeStagedFreshDatabase(stagedFreshPath);
+      }
       releaseInitialization?.();
       this.claims?.close();
       throw error;
@@ -3625,70 +3656,6 @@ export class ThreadStore {
   }
 }
 
-export const THREAD_LIBRARY_STATUSES = [
-  "new",
-  "current",
-  "needs_migration",
-  "unsupported",
-] as const;
-export interface ThreadLibraryPreflight {
-  readonly databasePath: string;
-  readonly physicalIdentity?: string;
-  readonly writableAliasSafe?: boolean;
-  readonly schemaVersion: number | null;
-  readonly supportedSchemaVersion: number;
-  readonly status: (typeof THREAD_LIBRARY_STATUSES)[number];
-}
-export class ThreadLibraryMigrationRequiredError extends Error {
-  readonly preflight: ThreadLibraryPreflight;
-  constructor(preflight: ThreadLibraryPreflight) {
-    super(
-      `会话库需要显式备份升级或受支持的新版本：${preflight.status} (v${String(preflight.schemaVersion)})。请停止所有客户端后确认迁移；未修改历史。`,
-    );
-    this.name = "ThreadLibraryMigrationRequiredError";
-    this.preflight = preflight;
-  }
-}
-
-/** Read-only preflight: does not create a directory, database, claim, or run migrations. */
-export function inspectThreadLibrary(dir: string = defaultThreadsDir()): ThreadLibraryPreflight {
-  const path = resolve(expandTilde(dir), "threads.db");
-  if (!existsSync(path)) {
-    return {
-      databasePath: path,
-      schemaVersion: null,
-      supportedSchemaVersion: SCHEMA_VERSION,
-      status: "new",
-    };
-  }
-  const canonical = realpathSync(path);
-  const identity = statSync(canonical, { bigint: true });
-  const db = new DatabaseSync(canonical, { readOnly: true });
-  try {
-    db.exec(
-      `PRAGMA busy_timeout = ${String(THREAD_STORE_BUSY_TIMEOUT_MS)}; PRAGMA query_only = ON;`,
-    );
-    const row = db.prepare("PRAGMA user_version").get();
-    const version = row?.user_version;
-    if (typeof version !== "number") throw new Error("Invalid ThreadStore schema version");
-    return {
-      databasePath: canonical,
-      physicalIdentity: `inode:${identity.dev}:${identity.ino}:${identity.birthtimeNs}`,
-      writableAliasSafe: identity.nlink === 1n,
-      schemaVersion: version,
-      supportedSchemaVersion: SCHEMA_VERSION,
-      status:
-        version === SCHEMA_VERSION
-          ? "current"
-          : version > SCHEMA_VERSION
-            ? "unsupported"
-            : "needs_migration",
-    };
-  } finally {
-    db.close();
-  }
-}
-
 /** Call only after explicit user choice and stopping old clients (which do not honor claims). */
 export function migrateThreadLibrary(input: {
   readonly dir: string;
@@ -3768,6 +3735,16 @@ function discardFailedThreadLibraryBackup(backupPath: string, error: unknown): n
     );
   }
   throw error;
+}
+
+function removeStagedFreshDatabase(stagedPath: string): void {
+  for (const suffix of ["", "-journal", "-wal", "-shm"] as const) {
+    try {
+      rmSync(`${stagedPath}${suffix}`, { force: true });
+    } catch {
+      // Best-effort cleanup of failed temporary staging artifacts.
+    }
+  }
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {

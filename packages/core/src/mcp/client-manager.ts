@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { LanguageModelV4, SharedV4ProviderOptions } from "@ai-sdk/provider";
 import type { AgentTransport } from "../types/agent.ts";
+import { McpConnectionCleanupError } from "./cleanup-error.ts";
 import { registerSamplingHandler } from "./sampling-handler.ts";
 import type { SamplingHandlerController } from "./sampling-handler.ts";
 
@@ -91,8 +92,7 @@ export interface McpScopedConnectionAcquisition extends McpConnectionAcquisition
   setSampling(model: LanguageModelV4, providerOptions: SharedV4ProviderOptions | undefined): void;
 }
 
-/** A failed connection also failed to settle an external MCP resource. */
-export class McpConnectionCleanupError extends AggregateError {}
+export { McpConnectionCleanupError };
 
 export interface McpClientManagerOptions {
   /** 仅供内部测试/清理调优；不属于 roll.config.yaml。 */

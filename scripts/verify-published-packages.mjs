@@ -78,6 +78,10 @@ const PACKAGE_CHECKS = [
     expectedFiles: [
       "package/dist/cli/index.js",
       "package/dist/cli/index.d.ts",
+      "package/dist/native/win32-x64/process-identity.node",
+      "package/dist/native/win32-arm64/process-identity.node",
+      "package/dist/runtime-serve/entry.mjs",
+      "package/dist/runtime-serve/THIRD_PARTY_NOTICES.txt",
       "package/dist/ui-assets/index.html",
       "package/dist/ui-assets/assets/app.js",
       "package/dist/ui-assets/assets/app.css",
@@ -494,7 +498,8 @@ function assertNoBlockedLifecycleScripts(packageName, manifest) {
 
 function assertNoMapFiles(packageName, tarEntries) {
   const mapFiles = tarEntries.filter(
-    (entry) => entry.endsWith(".js.map") || entry.endsWith(".d.ts.map"),
+    (entry) =>
+      entry.endsWith(".js.map") || entry.endsWith(".mjs.map") || entry.endsWith(".d.ts.map"),
   );
   assert.equal(
     mapFiles.length,
@@ -605,7 +610,7 @@ async function assertExpectedFixtureManifest(
 
 async function assertNoSourceMapComments(packageName, tarballPath, tarEntries) {
   const textEntries = tarEntries.filter(
-    (entry) => entry.endsWith(".js") || entry.endsWith(".d.ts"),
+    (entry) => entry.endsWith(".js") || entry.endsWith(".mjs") || entry.endsWith(".d.ts"),
   );
 
   for (const entry of textEntries) {

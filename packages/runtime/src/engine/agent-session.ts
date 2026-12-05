@@ -1,6 +1,7 @@
 import { describeAppOutput } from "@roll-agent/protocol";
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { startPerfSpan } from "../perf-trace.ts";
 import { buildSessionModelRequest } from "./model-request.ts";
 import { ModelRecoveryBudget, type ModelTurnRecovery } from "./model-recovery.ts";
 import {
@@ -1918,6 +1919,7 @@ export class AgentSession {
   }
 
   private async refreshSkills(signal: AbortSignal): Promise<void> {
+    const span = startPerfSpan("turn.refreshSkills");
     if (this.refreshSkillLibrary !== undefined) {
       const library = await awaitAbortable(this.refreshSkillLibrary(signal), signal);
       signal.throwIfAborted();
@@ -1925,6 +1927,7 @@ export class AgentSession {
     }
     // Only request boundaries update execution lookup; an in-flight tool batch keeps its snapshot.
     this.skillExecutionLibrary = this.skillLibrary;
+    span.end({ skillCount: this.skillSummaries.length });
   }
 
   private skillToolInputError(toolName: string, input: unknown) {
@@ -2119,6 +2122,8 @@ export class AgentSession {
         turnTimeout = setTimeout(expireTurn, remainingMs);
         if (remainingMs === 0) expireTurn();
       }
+      const prepareToStreamSpan = startPerfSpan("turn.prepareToStream");
+      let prepareToStreamRecorded = false;
       this.debug(queue, "turn", "start", turnStartedAt, {
         messages: this.messages.length,
         tools: Object.keys(this.modelTools()).length,
@@ -2266,6 +2271,21 @@ export class AgentSession {
           contextRecoveryAttempts,
           ...(this.turnTimeoutMs !== undefined ? { timeoutMs: this.turnTimeoutMs } : {}),
         });
+        const recordFirstStream = !prepareToStreamRecorded;
+        if (!prepareToStreamRecorded) {
+          prepareToStreamRecorded = true;
+          prepareToStreamSpan.end({
+            messages: this.messages.length,
+            tools: Object.keys(streamTools).length,
+          });
+        }
+        const firstStreamEventSpan = recordFirstStream
+          ? startPerfSpan("turn.firstStreamEvent")
+          : undefined;
+        const firstVisibleTextSpan = recordFirstStream
+          ? startPerfSpan("turn.firstVisibleText")
+          : undefined;
+        let firstVisibleRecorded = false;
         let lastPreparedComparableTokens = 0;
         let projectedBaselineTokens = 0;
         let contextInputBaselineTokens: number | undefined;
@@ -2586,6 +2606,7 @@ export class AgentSession {
             }
             if (!firstPartSeen) {
               firstPartSeen = true;
+              firstStreamEventSpan?.end({ partType: part.type });
               this.clearDebugTimer(firstPartTimer);
               this.debug(queue, "model", "first stream event", turnStartedAt, { part: part.type });
             }
@@ -2627,6 +2648,10 @@ export class AgentSession {
                 break;
               case "reasoning-delta": {
                 if (part.text.length === 0) break;
+                if (!firstVisibleRecorded) {
+                  firstVisibleRecorded = true;
+                  firstVisibleTextSpan?.end({ kind: "reasoning" });
+                }
                 const kind = nativeDeltas?.[nativeIndex] === part.text ? display?.kind : undefined;
                 if (kind) nativeIndex++;
                 else nativeDeltas = undefined; // Never resynchronize by searching ahead for a match.
@@ -2643,6 +2668,10 @@ export class AgentSession {
                 break;
               case "text-delta": {
                 if (part.text.length === 0) break;
+                if (!firstVisibleRecorded) {
+                  firstVisibleRecorded = true;
+                  firstVisibleTextSpan?.end({ kind: "text" });
+                }
                 if (!sawToolCall) {
                   const candidate = pendingEchoText + part.text;
                   if (isPotentialInputEcho(candidate, explicitSkillContext.userPrompt)) {

@@ -4,19 +4,10 @@ import { z } from "zod";
 import type { SessionOwnershipHost } from "@roll-agent/runtime/host-contracts";
 import {
   isProcessStartToken,
-  readProcessStartToken,
+  readOwnProcessStartToken,
   verifyProcessStartToken,
-  type ProcessStartToken,
 } from "../registry/process-identity.ts";
 import type { RuntimeModule } from "./engine-factory.ts";
-import { log } from "../cli/utils/output.ts";
-
-let ownProcessStartToken: ProcessStartToken | undefined;
-
-function readOwnProcessStartToken(): ProcessStartToken | undefined {
-  ownProcessStartToken ??= readProcessStartToken(process.pid);
-  return ownProcessStartToken;
-}
 
 /** Capability attests the public host factory, not an unconfigured embedded Runtime. */
 export const ROLL_SESSION_OCCUPANCY_CAPABILITY = {
@@ -71,7 +62,7 @@ export function createOwnedThreadStore(runtime: RuntimeModule, dir: string, kind
       migrateOnOpen: true,
     });
     if (store.migrationBackupPath !== null) {
-      log.info(`会话库已自动升级；升级前备份：${store.migrationBackupPath}`);
+      process.stderr.write(`→ 会话库已自动升级；升级前备份：${store.migrationBackupPath}\n`);
     }
     if (launchBinding?.expected?.state === "missing") {
       launchBinding = { expected: inspectSessionLibraryBinding(runtime, dir) };
@@ -163,7 +154,10 @@ function canonicalFuturePath(path: string): string {
   return resolve(realpathSync(ancestor), ...suffix);
 }
 
-function inspectSessionLibraryBinding(runtime: RuntimeModule, dir: string): SessionLibraryBinding {
+function inspectSessionLibraryBinding(
+  runtime: Pick<RuntimeModule, "inspectThreadLibrary">,
+  dir: string,
+): SessionLibraryBinding {
   const preflight = runtime.inspectThreadLibrary(dir);
   return sessionLibraryBindingSchema.parse(
     preflight.schemaVersion === null
@@ -178,7 +172,10 @@ function inspectSessionLibraryBinding(runtime: RuntimeModule, dir: string): Sess
 }
 
 /** Read-only opaque launch token. Pass unchanged through EXPECTED_SESSION_LIBRARY_ENV. */
-export function createSessionLibraryBinding(runtime: RuntimeModule, dir: string): string {
+export function createSessionLibraryBinding(
+  runtime: Pick<RuntimeModule, "inspectThreadLibrary">,
+  dir: string,
+): string {
   return JSON.stringify(inspectSessionLibraryBinding(runtime, dir));
 }
 

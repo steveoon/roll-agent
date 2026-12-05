@@ -15,6 +15,10 @@ import {
   type ThreadModelStatusV16,
   type ThreadModelTarget,
 } from "@roll-agent/protocol";
+import {
+  ThreadModelError,
+  type ThreadModelErrorReason,
+} from "../host-contracts/thread-model-error.ts";
 import type { AgentSession } from "./agent-session.ts";
 import type {
   ConversationEngine,
@@ -71,21 +75,7 @@ export interface ThreadModelHost {
 
 export type ThreadModelFailure = Extract<ThreadModelStatus, { status: "failed" }>["reason"];
 type ThreadModelFailureV16 = Extract<ThreadModelStatusV16, { status: "failed" }>["reason"];
-export type ThreadModelErrorReason =
-  | "revision-conflict"
-  | "config-changed"
-  | "model-unavailable"
-  | "effort-unsupported"
-  | "compaction-effort-incompatible"
-  | "unavailable";
-
-export class ThreadModelError extends Error {
-  readonly reason: ThreadModelErrorReason;
-  constructor(reason: ThreadModelErrorReason, message?: string) {
-    super(message ?? `Conversation model selection: ${reason}`);
-    this.reason = reason;
-  }
-}
+export { ThreadModelError, type ThreadModelErrorReason };
 
 type SessionLifecycle = Pick<
   ConversationEngineOptions,

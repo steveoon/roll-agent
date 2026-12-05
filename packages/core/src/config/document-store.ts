@@ -14,7 +14,7 @@ import { parseDocument } from "yaml";
 import { atomicTextFileWriter } from "../internal/config-atomic-write.ts";
 import {
   isProcessStartToken,
-  readProcessStartToken,
+  readOwnProcessStartToken,
   verifyProcessStartToken,
 } from "../registry/process-identity.ts";
 import type { ProcessStartToken } from "../registry/process-identity.ts";
@@ -421,7 +421,7 @@ interface ConfigWriteLock {
 function acquireConfigWriteLock(configPath: string): ConfigWriteLock {
   mkdirSync(dirname(configPath), { recursive: true });
   const lockPath = `${configPath}.roll-write.lock`;
-  const processStartToken = readProcessStartToken(process.pid);
+  const processStartToken = readOwnProcessStartToken();
   if (processStartToken === undefined) {
     throw new Error(
       `无法验证当前 Roll 进程 (PID: ${String(process.pid)}) 的 OS 启动身份，拒绝获取配置写锁。`,

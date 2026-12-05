@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { win32 } from "node:path";
+import { createRequire } from "node:module";
+import { join, win32 } from "node:path";
 import { performance } from "node:perf_hooks";
+import { emitPerfTrace, startPerfSpan } from "@roll-agent/runtime/perf-trace";
+import { resolveCorePackageRoot } from "../execution-environment/package-root.ts";
 
 declare const PROCESS_START_TOKEN_BRAND: unique symbol;
 
@@ -70,6 +73,92 @@ type ProcessStartTokenPrefix =
 const PROCESS_IDENTITY_COMMAND_TIMEOUT_MS = 2_000;
 const WINDOWS_PROCESS_IDENTITY_COMMAND_TIMEOUT_MS = 8_000;
 const WINDOWS_DRIVE_PATH_PATTERN = /^[A-Za-z]:[\\/]/u;
+export const WINDOWS_NATIVE_IDENTITY_DISABLE_ENV = "ROLL_DISABLE_WIN32_NATIVE_IDENTITY";
+const SUPPORTED_WINDOWS_NATIVE_ARCHES = new Set(["x64", "arm64"]);
+
+interface WindowsNativeProcessIdentityAddon {
+  readProcessStartTicks(pid: number): string | undefined;
+}
+
+type ProcessIdentitySource =
+  | "native-win32"
+  | "powershell"
+  | "darwin"
+  | "linux"
+  | "posix"
+  | "unavailable";
+
+interface ProcessIdentityReadResult {
+  readonly rawIdentity: string | undefined;
+  readonly source: ProcessIdentitySource;
+}
+
+function isWindowsNativeProcessIdentityAddon(
+  value: unknown,
+): value is WindowsNativeProcessIdentityAddon {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "readProcessStartTicks" in value &&
+    typeof value.readProcessStartTicks === "function"
+  );
+}
+
+export function isWindowsNativeIdentityDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[WINDOWS_NATIVE_IDENTITY_DISABLE_ENV] === "1";
+}
+
+/**
+ * Resolve the trusted package-local Win32 native identity addon path.
+ * Never resolves from PATH, cwd, or arbitrary environment overrides.
+ */
+export function resolveTrustedWindowsNativeIdentityAddonPath(
+  options: {
+    readonly arch?: string;
+    readonly packageRoot?: string;
+    readonly exists?: (path: string) => boolean;
+  } = {},
+): string | undefined {
+  const arch = options.arch ?? process.arch;
+  if (!SUPPORTED_WINDOWS_NATIVE_ARCHES.has(arch)) {
+    return undefined;
+  }
+  const packageRoot = options.packageRoot ?? resolveCorePackageRoot(import.meta.dirname, "../..");
+  const exists = options.exists ?? existsSync;
+  const candidates = [
+    join(packageRoot, "dist", "native", `win32-${arch}`, "process-identity.node"),
+    join(packageRoot, "native", "prebuilt", `win32-${arch}`, "process-identity.node"),
+  ];
+  return candidates.find((candidate) => exists(candidate));
+}
+
+let cachedWindowsNativeAddonState:
+  | { readonly addon: WindowsNativeProcessIdentityAddon | undefined }
+  | undefined;
+
+function loadWindowsNativeIdentityAddon(): WindowsNativeProcessIdentityAddon | undefined {
+  if (isWindowsNativeIdentityDisabled()) {
+    return undefined;
+  }
+  if (cachedWindowsNativeAddonState !== undefined) {
+    return cachedWindowsNativeAddonState.addon;
+  }
+  const addonPath = resolveTrustedWindowsNativeIdentityAddonPath();
+  if (addonPath === undefined) {
+    cachedWindowsNativeAddonState = { addon: undefined };
+    return undefined;
+  }
+  try {
+    const localRequire = createRequire(import.meta.url);
+    const loaded: unknown = localRequire(addonPath);
+    const addon = isWindowsNativeProcessIdentityAddon(loaded) ? loaded : undefined;
+    cachedWindowsNativeAddonState = { addon };
+    return addon;
+  } catch {
+    cachedWindowsNativeAddonState = { addon: undefined };
+    return undefined;
+  }
+}
 
 export function identityCommandTimeoutMs(platform: NodeJS.Platform = process.platform): number {
   return platform === "win32"
@@ -102,6 +191,8 @@ export function isProcessStartToken(value: unknown): value is ProcessStartToken 
   );
 }
 
+let cachedOwnProcessStartToken: ProcessStartToken | undefined;
+
 /**
  * Reads an OS-owned process creation value and turns it into a stable opaque token.
  *
@@ -109,12 +200,46 @@ export function isProcessStartToken(value: unknown): value is ProcessStartToken 
  * identity when the platform cannot prove which process instance currently owns it.
  */
 export function readProcessStartToken(pid: number): ProcessStartToken | undefined {
-  if (!isValidPid(pid)) return undefined;
+  return readProcessStartTokenWithSource(pid).token;
+}
 
-  const rawIdentity = readVersion2RawProcessStartIdentity(pid);
-  if (rawIdentity === undefined) return undefined;
+function readProcessStartTokenWithSource(pid: number): {
+  readonly token: ProcessStartToken | undefined;
+  readonly source: ProcessIdentitySource;
+} {
+  if (!isValidPid(pid)) return { token: undefined, source: "unavailable" };
 
-  return createProcessStartToken(PROCESS_START_TOKEN_PREFIXES.V2, rawIdentity);
+  const { rawIdentity, source } = readVersion2RawProcessStartIdentityWithSource(pid);
+  if (rawIdentity === undefined) return { token: undefined, source };
+
+  const token = createProcessStartToken(PROCESS_START_TOKEN_PREFIXES.V2, rawIdentity);
+  return { token, source: token === undefined ? "unavailable" : source };
+}
+
+/**
+ * Process-scoped cached reader for the current process's own creation token only.
+ *
+ * The current process's OS start time is immutable for its lifetime, whereas other PIDs may exit
+ * and be reused at any time and must always be probed live via `verifyProcessStartToken()`.
+ */
+export function readOwnProcessStartToken(): ProcessStartToken | undefined {
+  if (cachedOwnProcessStartToken !== undefined) {
+    emitPerfTrace("processIdentity.readOwn", {
+      durationMs: 0,
+      meta: { cached: true, platform: process.platform },
+    });
+    return cachedOwnProcessStartToken;
+  }
+  const span = startPerfSpan("processIdentity.readOwn", {
+    cached: false,
+    platform: process.platform,
+  });
+  const { token, source } = readProcessStartTokenWithSource(process.pid);
+  if (token !== undefined) {
+    cachedOwnProcessStartToken = token;
+  }
+  span.end({ ok: token !== undefined, source });
+  return token;
 }
 
 /**
@@ -172,17 +297,23 @@ function createProcessStartToken(
   return isProcessStartToken(token) ? token : undefined;
 }
 
-function readVersion2RawProcessStartIdentity(pid: number): string | undefined {
+function readVersion2RawProcessStartIdentityWithSource(pid: number): ProcessIdentityReadResult {
   switch (process.platform) {
     case "linux":
-    case "android":
-      return readLinuxProcessStartIdentity(pid, "v2");
-    case "darwin":
-      return readDarwinProcessStartIdentity(pid);
+    case "android": {
+      const rawIdentity = readLinuxProcessStartIdentity(pid, "v2");
+      return { rawIdentity, source: rawIdentity === undefined ? "unavailable" : "linux" };
+    }
+    case "darwin": {
+      const rawIdentity = readDarwinProcessStartIdentity(pid);
+      return { rawIdentity, source: rawIdentity === undefined ? "unavailable" : "darwin" };
+    }
     case "win32":
-      return readWindowsProcessStartIdentity(pid, "v2");
-    default:
-      return readPosixProcessStartIdentity(pid);
+      return readWindowsProcessStartIdentityWithSource(pid, "v2");
+    default: {
+      const rawIdentity = readPosixProcessStartIdentity(pid);
+      return { rawIdentity, source: rawIdentity === undefined ? "unavailable" : "posix" };
+    }
   }
 }
 
@@ -194,7 +325,7 @@ function readLegacyRawProcessStartIdentity(pid: number): string | undefined {
     case "darwin":
       return readLegacyDarwinProcessStartIdentity(pid);
     case "win32":
-      return readWindowsProcessStartIdentity(pid, "v1");
+      return readWindowsProcessStartIdentityWithSource(pid, "v1").rawIdentity;
     default:
       return readLegacyPosixProcessStartIdentity(pid);
   }
@@ -249,9 +380,33 @@ function readLegacyDarwinProcessStartIdentity(pid: number): string | undefined {
   return `darwin:${bootTime}:${startedAt}`;
 }
 
-function readWindowsProcessStartIdentity(pid: number, version: "v1" | "v2"): string | undefined {
-  if (readProcessLiveness(pid) === "missing") return undefined;
-  // Windows PowerShell's Get-Process cmdlet can stall on ARM64.
+function readWindowsProcessStartIdentityWithSource(
+  pid: number,
+  version: "v1" | "v2",
+): ProcessIdentityReadResult {
+  if (readProcessLiveness(pid) === "missing") {
+    return { rawIdentity: undefined, source: "unavailable" };
+  }
+
+  const nativeAddon = loadWindowsNativeIdentityAddon();
+  if (nativeAddon !== undefined) {
+    try {
+      const nativeTicks = nativeAddon.readProcessStartTicks(pid);
+      if (typeof nativeTicks === "string" && /^\d+$/u.test(nativeTicks)) {
+        return {
+          rawIdentity: version === "v1" ? `win32:${nativeTicks}` : `win32-v2:${nativeTicks}`,
+          source: "native-win32",
+        };
+      }
+    } catch {
+      // Fall through to liveness check and trusted PowerShell fallback.
+    }
+    if (readProcessLiveness(pid) === "missing") {
+      return { rawIdentity: undefined, source: "unavailable" };
+    }
+  }
+
+  // Fallback: Windows PowerShell's Get-Process cmdlet can stall on ARM64.
   // Read the same OS-owned StartTime through .NET without depending on module discovery.
   const script =
     "$ErrorActionPreference = 'Stop'; " +
@@ -262,7 +417,7 @@ function readWindowsProcessStartIdentity(pid: number, version: "v1" | "v2"): str
   const executables = resolveTrustedWindowsPowerShellExecutables();
   for (const [index, executable] of executables.entries()) {
     if (index > 0 && readProcessLiveness(pid) === "missing") {
-      return undefined;
+      return { rawIdentity: undefined, source: "unavailable" };
     }
     const remainingMs = Math.ceil(deadline - performance.now());
     if (remainingMs <= 0) {
@@ -272,10 +427,13 @@ function readWindowsProcessStartIdentity(pid: number, version: "v1" | "v2"): str
     const candidateBudgetMs = Math.ceil(remainingMs / (executables.length - index));
     const startedAt = runIdentityCommand(executable, args, true, candidateBudgetMs);
     if (startedAt !== undefined && /^\d+$/u.test(startedAt)) {
-      return version === "v1" ? `win32:${startedAt}` : `win32-v2:${startedAt}`;
+      return {
+        rawIdentity: version === "v1" ? `win32:${startedAt}` : `win32-v2:${startedAt}`,
+        source: "powershell",
+      };
     }
   }
-  return undefined;
+  return { rawIdentity: undefined, source: "unavailable" };
 }
 
 function readPosixProcessStartIdentity(pid: number): string | undefined {

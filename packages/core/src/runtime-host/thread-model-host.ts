@@ -5,13 +5,13 @@ import {
   type ThreadEffortCapability,
   type ThreadEffortLevel,
 } from "@roll-agent/protocol";
-import {
-  ThreadModelError,
-  type EngineModelSwitch,
-  type ModelCatalog,
-  type PreparedThreadEffort,
-  type PreparedThreadModel,
-  type ThreadModelHost,
+import { ThreadModelError } from "@roll-agent/runtime/host-contracts";
+import type {
+  EngineModelSwitch,
+  ModelCatalog,
+  PreparedThreadEffort,
+  PreparedThreadModel,
+  ThreadModelHost,
 } from "@roll-agent/runtime";
 import type { ModelCatalogData } from "@roll-agent/runtime/model-catalog";
 import type { RollConfig } from "../config/schema.ts";

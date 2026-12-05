@@ -8,7 +8,7 @@ import {
 import { loadChatConfigBinding } from "../../runtime-host/chat-config-binding.ts";
 import { resolveChatWorkspace } from "../../runtime-host/workspace-identity.ts";
 import { withReadOnlyChatHistory, readOnlyConversationText } from "../chat/read-only-history.ts";
-import type { RuntimeConfigContext, RuntimeConfigOptions } from "../../config/runtime-context.ts";
+import type { RuntimeConfigOptions } from "../../config/runtime-context.ts";
 import {
   createOwnedThreadStore,
   captureSessionLibraryBinding,
@@ -16,11 +16,10 @@ import {
 import { resolveReasoningPresentation } from "../../llm/reasoning-presentation.ts";
 import { ChatGptConnection, type ChatConnection } from "../../runtime-host/chatgpt-connection.ts";
 import { createChatGptSessionPreparation } from "../../runtime-host/chatgpt-session-preparation.ts";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import { defineCommand } from "citty";
 import { isCancel, select } from "@clack/prompts";
 import type { AgentSession, EngineModelSwitch, SessionEvent } from "@roll-agent/runtime";
-import { UnsupportedThinkingLevelError } from "../../llm/providers.ts";
 import {
   assertChatGptFastModeSupported,
   withChatGptFastMode,
@@ -64,11 +63,9 @@ import {
   isSlashCommandShaped,
   parseSkillInvocation,
 } from "../chat/ink/commands.ts";
-import { installCurrentCliShim } from "../utils/current-cli-shim.ts";
 import {
   createChatEngineSignalScope,
   type ChatEngineSignalScope,
-  type ChatEngineShutdownSignal,
 } from "../chat/engine-signal-scope.ts";
 import {
   createClackUserInputPrompt,
@@ -100,7 +97,6 @@ import {
   CHAT_ENGINE_SURFACES,
   chatHostModeForSurface,
   createChatEngine,
-  createRuntimeChatEngine,
   loadRuntime,
   resolveChatLlmCalls,
   resolveChatLlmReadiness,
@@ -110,8 +106,12 @@ import {
   type ThreadStoreInstance,
 } from "../../runtime-host/engine-factory.ts";
 import { runJsonTurn } from "../../runtime-host/json-turn.ts";
-import { createRuntimeModelConfig } from "../../runtime-host/runtime-model-config.ts";
 import { createChatGptCatalog } from "../../runtime-host/chatgpt-catalog.ts";
+import {
+  createChatCliScope,
+  runServer,
+  shutdownSignalExitCode,
+} from "../../runtime-host/runtime-server-host.ts";
 
 export {
   CHAT_ENGINE_SURFACES,
@@ -121,15 +121,11 @@ export {
   resolveChatLlmReadiness,
   resolveChatLlmSwitch,
   runJsonTurn,
+  runServer,
 };
 export type { ChatEngineSurface };
 
 const moduleExtension = import.meta.url.endsWith(".ts") ? "ts" : "js";
-
-interface ChatCliScope {
-  readonly env: NodeJS.ProcessEnv;
-  dispose(): void;
-}
 
 interface ReplIo {
   readonly terminalAgentStatus?: TerminalAgentStatus;
@@ -159,23 +155,6 @@ interface ReplIo {
 
 function printChatJson(result: ChatCommandResult): void {
   console.log(JSON.stringify(result, null, 2));
-}
-
-function shutdownSignalExitCode(signal: ChatEngineShutdownSignal): number {
-  return signal === "SIGINT" ? 130 : 143;
-}
-
-function createChatCliScope(): ChatCliScope {
-  const env = { ...process.env };
-  try {
-    const shim = installCurrentCliShim({ env });
-    return { env, dispose: () => shim.dispose() };
-  } catch (error) {
-    log.warn(
-      `无法锁定当前 Roll CLI，子任务将继续按 PATH 查找 roll：${error instanceof Error ? error.message : String(error)}`,
-    );
-    return { env, dispose: () => undefined };
-  }
 }
 
 async function readReplLine(
@@ -208,151 +187,6 @@ async function runChatOnboardingFlow(
   const specifier = new URL(`./setup.${moduleExtension}`, import.meta.url).href;
   const setupModule = (await import(specifier)) as typeof import("./setup.ts");
   return setupModule.runChatOnboarding({}, { ...options, provider, model });
-}
-
-export async function runServer(
-  config: RollConfig,
-  configContext?: RuntimeConfigContext,
-  readBoundConfig?: () => RollConfig,
-): Promise<void> {
-  captureSessionLibraryBinding();
-  const llmStatus = resolveChatLlmReadiness(config);
-  if (!llmStatus.configured || !llmStatus.providerConfig) {
-    log.error(llmStatus.message);
-    process.exitCode = 1;
-    return;
-  }
-  const providerConfig = llmStatus.providerConfig;
-  const provider = llmStatus.provider;
-  const modelName = llmStatus.model;
-
-  const runtime = await loadRuntime();
-  const {
-    AttachmentStore,
-    RuntimeClientRequestCoordinator,
-    RuntimeService,
-    RuntimeServer,
-    createStdioConnection,
-  } = runtime;
-  const modelCatalog = runtime.createDefaultModelCatalog(runtime.defaultModelCatalogCachePath());
-  let calls: ReturnType<typeof resolveChatLlmCalls>;
-  try {
-    calls = resolveChatLlmCalls(
-      provider,
-      modelName,
-      providerConfig.apiKey,
-      providerConfig.baseUrl,
-      config.runtime.thinkingLevel,
-      config.runtime.compaction.thinkingLevel,
-      config.runtime.compaction.strategy === "summarize",
-      modelCatalog.data(),
-    );
-  } catch (error) {
-    if (!(error instanceof UnsupportedThinkingLevelError)) throw error;
-    log.error(error.message);
-    process.exitCode = 1;
-    return;
-  }
-  const { model, providerOptions, structuredOutputProviderOptions, structuredOutputReasoning } =
-    calls;
-  const display = resolveReasoningPresentation(model, providerOptions);
-  const store = createOwnedThreadStore(runtime, config.runtime.threadsDir, "runtime");
-  const chatCliScope = createChatCliScope();
-  const catalogRefreshController = new AbortController();
-  let engine: ReturnType<typeof createRuntimeChatEngine> | undefined;
-  let signalScope: ChatEngineSignalScope | undefined;
-  try {
-    backfillScheduledThreads(config, runtime, store);
-    engine = createRuntimeChatEngine({
-      runtime,
-      config,
-      model,
-      store,
-      surface: CHAT_ENGINE_SURFACES.server,
-      modelCatalog,
-      ...(configContext === undefined ? {} : { configContext }),
-      ...(display || readBoundConfig !== undefined ? { resolveReasoningPresentation } : {}),
-      shellEnv: chatCliScope.env,
-      ...(providerOptions ? { providerOptions } : {}),
-      ...(structuredOutputProviderOptions ? { structuredOutputProviderOptions } : {}),
-      ...(structuredOutputReasoning ? { structuredOutputReasoning } : {}),
-    });
-    const activeEngine = engine;
-    const connection = createStdioConnection(process.stdin, process.stdout);
-    const runtimeService = new RuntimeService(activeEngine, store, {
-      serverVersion: "1.0",
-      runtimeVersion: getCurrentVersion(),
-      ...(display ? { providerReasoning: display.kind } : {}),
-      ...(readBoundConfig === undefined
-        ? {}
-        : {
-            modelConfig: createRuntimeModelConfig(
-              config,
-              { provider, model: modelName },
-              readBoundConfig,
-              activeEngine,
-              { modelCatalog },
-            ),
-          }),
-      attachmentStore: new AttachmentStore({
-        dir: join(config.runtime.threadsDir, "attachments"),
-      }),
-    });
-    const runtimeClientRequests = new RuntimeClientRequestCoordinator({
-      onDiagnostic: (message) => {
-        log.warn(message);
-      },
-    });
-    const server = new RuntimeServer(activeEngine, connection, {
-      runtimeService,
-      runtimeClientRequests,
-    });
-
-    modelCatalog
-      .refreshIfStale(catalogRefreshController.signal)
-      .then((result) => {
-        log.debug(`model catalog refresh: ${result}`);
-      })
-      .catch((error: unknown) => {
-        log.debug(`model catalog refresh failed: ${String(error)}`);
-      });
-
-    connection.onClose(() => {
-      catalogRefreshController.abort();
-      server
-        .abortAll()
-        .then(() => activeEngine.dispose())
-        .catch(() => {})
-        .finally(() => {
-          signalScope?.dispose();
-          chatCliScope.dispose();
-          store.close();
-          // Let pending HTTP/libuv handle cleanup drain before exiting the stdio host.
-          process.exitCode ??= 0;
-        });
-    });
-    signalScope = createChatEngineSignalScope({
-      onSignal: (signal) => {
-        process.exitCode = shutdownSignalExitCode(signal);
-        connection.close();
-      },
-      onDisposeError: (error) => {
-        log.warn(
-          `roll runtime-server 关闭 Engine 失败：${error instanceof Error ? error.message : String(error)}`,
-        );
-      },
-    });
-    signalScope.setEngine(activeEngine);
-  } catch (error) {
-    catalogRefreshController.abort();
-    signalScope?.dispose();
-    await engine?.dispose().catch(() => {});
-    chatCliScope.dispose();
-    store.close();
-    throw error;
-  }
-
-  log.info("roll runtime serve 已启动（stdio JSON-RPC，等待客户端连接）");
 }
 
 async function listSessions(

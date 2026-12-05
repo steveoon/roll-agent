@@ -2,6 +2,7 @@ import { spawn, spawnSync, type SpawnOptions } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
 import { win32 as pathWin32 } from "node:path";
 import { performance } from "node:perf_hooks";
+import { emitPerfTrace, startPerfSpan } from "../perf-trace.ts";
 import type { CommandClassification } from "../types/command-classification.ts";
 import { containsDangerousCommand } from "./classifier/dangerous.ts";
 import { containsEscapingRedirection } from "./classifier/path-audit.ts";
@@ -89,6 +90,32 @@ const TASKKILL_TIMEOUT_MS = 2_000;
 const TASKKILL_PROCESS_NOT_FOUND_EXIT_CODE = 128;
 const POWERSHELL_STANDARD_INSTALL_SUBPATH = ["PowerShell", "7", "pwsh.exe"] as const;
 const TASKKILL_SYSTEM_SUBPATH = ["System32", "taskkill.exe"] as const;
+const MAX_SHELL_PROFILE_CACHE_ENTRIES = 16;
+const MAX_POSIX_PIPE_PROBE_CACHE_ENTRIES = 32;
+
+const posixPipeProbeProcessCache = new Map<string, ShellPipeProbe>();
+const windowsPowerShellResolutionCache = new Map<string, PowerShellExecutableResolution>();
+
+function isCacheableShellDeps(deps: ShellProfileResolutionDeps): boolean {
+  return (
+    deps.fileExists === undefined &&
+    deps.spawnSync === undefined &&
+    deps.spawn === undefined &&
+    deps.now === undefined &&
+    deps.taskkillTimeoutMs === undefined
+  );
+}
+
+function windowsPowerShellCacheKey(deps: ShellProfileResolutionDeps): string {
+  return JSON.stringify([
+    deps.platform,
+    getWindowsEnvValue(deps.env, "Path") ?? "",
+    getWindowsEnvValue(deps.env, "ProgramFiles") ?? "",
+    getWindowsEnvValue(deps.env, "ProgramW6432") ?? "",
+    getWindowsEnvValue(deps.env, "ProgramFiles(x86)") ?? "",
+    getWindowsEnvValue(deps.env, "LocalAppData") ?? "",
+  ]);
+}
 
 function waitForGrace(ms: number, signal: AbortSignal | undefined): Promise<boolean> {
   if (signal?.aborted) {
@@ -114,13 +141,19 @@ function waitForGrace(ms: number, signal: AbortSignal | undefined): Promise<bool
 function createPosixShellProfile(deps: ShellProfileResolutionDeps): ShellProfile {
   const fileExists = deps.fileExists ?? existsSync;
   const spawnSyncImpl = deps.spawnSync ?? spawnSync;
-  const probeCache = new Map<string, ShellPipeProbe>();
+  const useProcessCache = deps.spawnSync === undefined;
+  const probeCache = useProcessCache
+    ? posixPipeProbeProcessCache
+    : new Map<string, ShellPipeProbe>();
   const probeFor = (shellPath: string): ShellPipeProbe => {
     const cached = probeCache.get(shellPath);
     if (cached !== undefined) {
       return cached;
     }
     const probe = probeShellPipeCapability(shellPath, spawnSyncImpl);
+    if (useProcessCache && probeCache.size >= MAX_POSIX_PIPE_PROBE_CACHE_ENTRIES) {
+      probeCache.clear();
+    }
     probeCache.set(shellPath, probe);
     return probe;
   };
@@ -462,7 +495,31 @@ function resolvePowerShellExecutable(
 
 function createPowerShellProfile(deps: ShellProfileResolutionDeps): ShellProfileResolutionResult {
   const spawnSyncImpl = deps.spawnSync ?? spawnSync;
-  const executable = resolvePowerShellExecutable(deps, spawnSyncImpl);
+  const useProcessCache = isCacheableShellDeps(deps);
+  const cacheKey = useProcessCache ? windowsPowerShellCacheKey(deps) : undefined;
+  const cachedExecutable =
+    cacheKey === undefined ? undefined : windowsPowerShellResolutionCache.get(cacheKey);
+  let executable: PowerShellExecutableResolution;
+  if (cachedExecutable !== undefined) {
+    emitPerfTrace("shell.resolveProfile", {
+      durationMs: 0,
+      meta: { platform: deps.platform, supported: cachedExecutable.supported, cached: true },
+    });
+    executable = cachedExecutable;
+  } else {
+    const span = startPerfSpan("shell.resolveProfile", {
+      platform: deps.platform,
+      cached: false,
+    });
+    executable = resolvePowerShellExecutable(deps, spawnSyncImpl);
+    if (cacheKey !== undefined) {
+      if (windowsPowerShellResolutionCache.size >= MAX_SHELL_PROFILE_CACHE_ENTRIES) {
+        windowsPowerShellResolutionCache.clear();
+      }
+      windowsPowerShellResolutionCache.set(cacheKey, executable);
+    }
+    span.end({ supported: executable.supported });
+  }
   if (!executable.supported) {
     return executable;
   }
@@ -518,5 +575,11 @@ export function resolveShellProfile(
   if (deps.platform === "win32") {
     return createPowerShellProfile(deps);
   }
-  return { supported: true, profile: createPosixShellProfile(deps) };
+  const span = startPerfSpan("shell.resolveProfile", {
+    platform: deps.platform,
+    cached: deps.spawnSync === undefined,
+  });
+  const result = { supported: true as const, profile: createPosixShellProfile(deps) };
+  span.end({ supported: true });
+  return result;
 }

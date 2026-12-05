@@ -1,9 +1,21 @@
 import { defineCommand } from "citty";
 import { resolve } from "node:path";
+import { startPerfSpan } from "@roll-agent/runtime/perf-trace";
 import { loadConfig } from "../../config/loader.ts";
 import { loadRuntimeConfig, resolveRuntimeConfigContext } from "../../config/runtime-context.ts";
 import { log } from "../utils/output.ts";
-import { runServer } from "./chat.ts";
+
+const moduleExtension = import.meta.url.endsWith(".ts") ? "ts" : "js";
+
+async function loadRuntimeServerHost(): Promise<
+  typeof import("../../runtime-host/runtime-server-host.ts")
+> {
+  const specifier = new URL(
+    `../../runtime-host/runtime-server-host.${moduleExtension}`,
+    import.meta.url,
+  ).href;
+  return (await import(specifier)) as typeof import("../../runtime-host/runtime-server-host.ts");
+}
 
 export default defineCommand({
   meta: {
@@ -24,6 +36,7 @@ export default defineCommand({
       process.exitCode = 1;
       return;
     }
+    const configSpan = startPerfSpan("runtime.serve.config");
     const options = {
       ...(args.config === undefined ? {} : { configPath: args.config }),
       ...(args["config-workspace"] === undefined
@@ -39,6 +52,11 @@ export default defineCommand({
         : boundPath === undefined
           ? undefined
           : () => loadConfig({ configPath: boundPath }).config;
+    configSpan.end();
+
+    const hostImportSpan = startPerfSpan("runtime.serve.hostImport");
+    const { runServer } = await loadRuntimeServerHost();
+    hostImportSpan.end();
     await runServer(config, context, readBoundConfig);
   },
 });

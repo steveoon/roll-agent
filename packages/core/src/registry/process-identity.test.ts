@@ -9,12 +9,15 @@ import test from "node:test";
 
 import {
   isProcessStartToken,
+  isWindowsNativeIdentityDisabled,
   PROCESS_START_TOKEN_VERIFICATION_REASONS,
   PROCESS_START_TOKEN_VERIFICATION_STATUSES,
   readProcessStartToken,
   identityCommandTimeoutMs,
+  resolveTrustedWindowsNativeIdentityAddonPath,
   resolveTrustedWindowsPowerShellExecutables,
   verifyProcessStartToken,
+  WINDOWS_NATIVE_IDENTITY_DISABLE_ENV,
 } from "./process-identity.ts";
 import type { ProcessStartToken } from "./process-identity.ts";
 
@@ -313,7 +316,12 @@ assert.ok(probes >= 2, 'both reads must use the restricted PowerShell environmen
         {
           encoding: "utf8",
           cwd: fixtureHome,
-          env: { ...process.env, HOME: fixtureHome, USERPROFILE: fixtureHome },
+          env: {
+            ...process.env,
+            HOME: fixtureHome,
+            USERPROFILE: fixtureHome,
+            [WINDOWS_NATIVE_IDENTITY_DISABLE_ENV]: "1",
+          },
           timeout: 30_000,
           windowsHide: true,
         },
@@ -564,3 +572,282 @@ test("Windows identity short-circuits ESRCH without spawning PowerShell", (t) =>
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("readOwnProcessStartToken 仅缓存当前进程自身身份，不缓存其他 PID 核验", () => {
+  const script = `
+import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { once } from 'node:events';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+
+let spawnCalls = 0;
+const originalSpawnSync = childProcess.spawnSync;
+childProcess.spawnSync = function (command, args, options) {
+  spawnCalls += 1;
+  return originalSpawnSync.call(this, command, args, options);
+};
+syncBuiltinESMExports();
+
+const {
+  isWindowsNativeIdentityDisabled,
+  readOwnProcessStartToken,
+  readProcessStartToken,
+  resolveTrustedWindowsNativeIdentityAddonPath,
+  verifyProcessStartToken,
+} = await import(${JSON.stringify(new URL("./process-identity.ts", import.meta.url).href)});
+
+const nativeAddonPath =
+  process.platform === 'win32' && !isWindowsNativeIdentityDisabled()
+    ? resolveTrustedWindowsNativeIdentityAddonPath()
+    : undefined;
+const nativePids = [];
+if (nativeAddonPath !== undefined) {
+  const addon = createRequire(import.meta.url)(nativeAddonPath);
+  const originalReadTicks = addon.readProcessStartTicks;
+  addon.readProcessStartTicks = (pid) => {
+    nativePids.push(pid);
+    return originalReadTicks(pid);
+  };
+}
+
+const first = readOwnProcessStartToken();
+assert.ok(first);
+const afterFirstSpawn = spawnCalls;
+const afterFirstNative = nativePids.length;
+
+const second = readOwnProcessStartToken();
+assert.equal(second, first);
+assert.equal(spawnCalls, afterFirstSpawn);
+assert.equal(nativePids.length, afterFirstNative);
+
+// External PID verification must never reuse the own-process cache.
+const child = childProcess.spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], {
+  stdio: 'ignore',
+  windowsHide: true,
+});
+await once(child, 'spawn');
+try {
+  assert.ok(typeof child.pid === 'number' && child.pid > 0);
+  const childToken = readProcessStartToken(child.pid);
+  assert.ok(childToken);
+  const differentToken = childToken.endsWith('0'.repeat(64))
+    ? 'pst-v2:' + '1'.repeat(64)
+    : 'pst-v2:' + '0'.repeat(64);
+
+  const beforeVerifySpawn = spawnCalls;
+  const beforeVerifyNative = nativePids.length;
+  const verifyMatch = verifyProcessStartToken(child.pid, childToken);
+  assert.equal(verifyMatch.status, 'match');
+  const verifyMismatch = verifyProcessStartToken(child.pid, differentToken);
+  assert.equal(verifyMismatch.status, 'mismatch');
+
+  if (nativeAddonPath !== undefined) {
+    assert.equal(spawnCalls, 0, 'native Win32 path must not spawn PowerShell');
+    assert.equal(nativePids.length - beforeVerifyNative, 2, 'external verify must probe native addon each time');
+  } else if (process.platform === 'darwin' || process.platform === 'win32') {
+    assert.ok(spawnCalls > beforeVerifySpawn, 'fallback path must probe external PID live');
+  }
+
+  const exited = once(child, 'exit');
+  child.kill();
+  await exited;
+  const afterExit = verifyProcessStartToken(child.pid, childToken);
+  assert.equal(afterExit.status, 'mismatch');
+} finally {
+  if (child.exitCode === null && child.signalCode === null) {
+    child.kill();
+  }
+}
+`;
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", "-e", script], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+});
+
+test("Windows 原生进程身份模块仅从包内信任路径加载并支持环境变量禁用开关", () => {
+  assert.equal(isWindowsNativeIdentityDisabled({}), false);
+  assert.equal(
+    isWindowsNativeIdentityDisabled({ [WINDOWS_NATIVE_IDENTITY_DISABLE_ENV]: "0" }),
+    false,
+  );
+  assert.equal(
+    isWindowsNativeIdentityDisabled({ [WINDOWS_NATIVE_IDENTITY_DISABLE_ENV]: "1" }),
+    true,
+  );
+
+  const distPreferred = resolveTrustedWindowsNativeIdentityAddonPath({
+    arch: "arm64",
+    packageRoot: "/mock/core",
+    exists: () => true,
+  });
+  assert.equal(
+    distPreferred,
+    join("/mock/core", "dist", "native", "win32-arm64", "process-identity.node"),
+  );
+
+  const prebuiltFallback = resolveTrustedWindowsNativeIdentityAddonPath({
+    arch: "x64",
+    packageRoot: "/mock/core",
+    exists: (candidate) => candidate.includes("prebuilt"),
+  });
+  assert.equal(
+    prebuiltFallback,
+    join("/mock/core", "native", "prebuilt", "win32-x64", "process-identity.node"),
+  );
+
+  assert.equal(
+    resolveTrustedWindowsNativeIdentityAddonPath({
+      arch: "ia32",
+      packageRoot: "/mock/core",
+      exists: () => true,
+    }),
+    undefined,
+  );
+
+  // 确认仓库内预编译产物在当前工作区可读且满足 PE/N-API 导出格式
+  for (const [arch, expectedMachine] of [
+    ["x64", 0x8664],
+    ["arm64", 0xaa64],
+  ] as const) {
+    const addonPath = resolveTrustedWindowsNativeIdentityAddonPath({ arch });
+    assert.ok(addonPath, `missing prebuilt Win32 addon for ${arch}`);
+    const bytes = readFileSync(addonPath);
+    assert.equal(bytes[0], 0x4d);
+    assert.equal(bytes[1], 0x5a);
+    const peOffset = bytes.readUInt32LE(0x3c);
+    assert.equal(bytes.readUInt16LE(peOffset + 4), expectedMachine);
+    const ascii = bytes.toString("latin1");
+    assert.ok(ascii.includes("napi_register_module_v1"));
+    assert.ok(ascii.includes("node_api_module_get_api_version_v1"));
+  }
+});
+
+test(
+  "Windows 原生模块与 PowerShell 生成逐位一致的 pst-v2 token 且零子进程 spawn",
+  { skip: process.platform !== "win32" },
+  () => {
+    const script = `
+import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+
+let spawnCalls = 0;
+const original = childProcess.spawnSync;
+childProcess.spawnSync = function (command, args, options) {
+  spawnCalls += 1;
+  return original.call(this, command, args, options);
+};
+syncBuiltinESMExports();
+
+const {
+  readProcessStartToken,
+  verifyProcessStartToken,
+  WINDOWS_NATIVE_IDENTITY_DISABLE_ENV,
+} = await import(${JSON.stringify(new URL("./process-identity.ts", import.meta.url).href)});
+
+delete process.env[WINDOWS_NATIVE_IDENTITY_DISABLE_ENV];
+const nativeToken = readProcessStartToken(process.pid);
+assert.ok(nativeToken, 'native Win32 addon must produce a pst-v2 token');
+assert.equal(spawnCalls, 0, 'native Win32 identity must not spawn PowerShell');
+assert.equal(verifyProcessStartToken(process.pid, nativeToken).status, 'match');
+assert.equal(spawnCalls, 0, 'native Win32 verify must not spawn PowerShell');
+
+process.env[WINDOWS_NATIVE_IDENTITY_DISABLE_ENV] = '1';
+const psToken = readProcessStartToken(process.pid);
+assert.ok(psToken, 'PowerShell fallback must produce a pst-v2 token');
+assert.ok(spawnCalls >= 1, 'disabled native mode must exercise PowerShell fallback');
+assert.equal(nativeToken, psToken, 'native and PowerShell tokens must be bit-for-bit identical');
+`;
+    const result = spawnSync(process.execPath, ["--experimental-strip-types", "-e", script], {
+      encoding: "utf8",
+      timeout: 30_000,
+      windowsHide: true,
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+  },
+);
+
+test(
+  "Windows 原生模块对已退出但仍被持有句柄的僵尸 PID（含退出码 259）绝不误判为存活",
+  { skip: process.platform !== "win32" },
+  () => {
+    const script = `
+import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { createInterface } from 'node:readline';
+
+const {
+  readProcessStartToken,
+  resolveTrustedWindowsPowerShellExecutables,
+  verifyProcessStartToken,
+  WINDOWS_NATIVE_IDENTITY_DISABLE_ENV,
+} = await import(${JSON.stringify(new URL("./process-identity.ts", import.meta.url).href)});
+
+delete process.env[WINDOWS_NATIVE_IDENTITY_DISABLE_ENV];
+const [psExe] = resolveTrustedWindowsPowerShellExecutables();
+assert.ok(psExe, 'trusted PowerShell executable required for zombie handle fixture');
+
+// Spawn a child with exit code 259 (STILL_ACTIVE), keep its OS handle open in PowerShell
+// after exit so OpenProcess() still succeeds on the zombie PID, and verify native rejects it.
+const psScript = [
+  "$ErrorActionPreference = 'Stop'",
+  "$psi = New-Object System.Diagnostics.ProcessStartInfo",
+  "$psi.FileName = '" + process.execPath.replace(/'/g, "''") + "'",
+  "$psi.Arguments = '-e setTimeout(()=>process.exit(259),200)'",
+  "$psi.UseShellExecute = $false",
+  "$p = [System.Diagnostics.Process]::Start($psi)",
+  "[Console]::Out.WriteLine('ALIVE:' + $p.Id)",
+  "[Console]::Out.Flush()",
+  "$p.WaitForExit()",
+  "[Console]::Out.WriteLine('EXITED:' + $p.Id + ':' + $p.ExitCode)",
+  "[Console]::Out.Flush()",
+  "[void][Console]::In.ReadLine()",
+  "$p.Dispose()",
+].join('; ');
+
+const holder = childProcess.spawn(
+  psExe,
+  ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', psScript],
+  { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
+);
+const rl = createInterface({ input: holder.stdout });
+try {
+  let alivePid = 0;
+  let aliveToken;
+  for await (const line of rl) {
+    if (line.startsWith('ALIVE:')) {
+      alivePid = Number(line.slice('ALIVE:'.length).trim());
+      aliveToken = readProcessStartToken(alivePid);
+      assert.ok(aliveToken, 'live child must yield a native pst-v2 token');
+      assert.equal(verifyProcessStartToken(alivePid, aliveToken).status, 'match');
+    } else if (line.startsWith('EXITED:')) {
+      const parts = line.split(':');
+      assert.equal(Number(parts[1]), alivePid);
+      assert.equal(Number(parts[2]), 259);
+      assert.equal(
+        readProcessStartToken(alivePid),
+        undefined,
+        'exited zombie PID with held handle and exit code 259 must not return a live token',
+      );
+      const verification = verifyProcessStartToken(alivePid, aliveToken);
+      assert.notEqual(verification.status, 'match');
+      holder.stdin.write('release\\n');
+      break;
+    }
+  }
+  assert.ok(alivePid > 0 && aliveToken !== undefined);
+} finally {
+  rl.close();
+  holder.stdin.end();
+  holder.kill();
+}
+`;
+    const result = spawnSync(process.execPath, ["--experimental-strip-types", "-e", script], {
+      encoding: "utf8",
+      timeout: 30_000,
+      windowsHide: true,
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+  },
+);

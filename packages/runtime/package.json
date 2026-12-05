@@ -31,6 +31,14 @@
     "./model-catalog": {
       "types": "./src/engine/model-catalog-data.ts",
       "default": "./src/engine/model-catalog-data.ts"
+    },
+    "./perf-trace": {
+      "types": "./src/perf-trace.ts",
+      "default": "./src/perf-trace.ts"
+    },
+    "./preflight": {
+      "types": "./src/store/thread-library-preflight.ts",
+      "default": "./src/store/thread-library-preflight.ts"
     }
   },
   "publishConfig": {
@@ -55,6 +63,14 @@
       "./model-catalog": {
         "types": "./dist/engine/model-catalog-data.d.ts",
         "default": "./dist/engine/model-catalog-data.js"
+      },
+      "./perf-trace": {
+        "types": "./dist/perf-trace.d.ts",
+        "default": "./dist/perf-trace.js"
+      },
+      "./preflight": {
+        "types": "./dist/store/thread-library-preflight.d.ts",
+        "default": "./dist/store/thread-library-preflight.js"
       }
     }
   },

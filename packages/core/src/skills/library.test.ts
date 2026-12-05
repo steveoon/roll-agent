@@ -194,3 +194,88 @@ test("frontmatter 解析失败时跳过并上报 issue，未知 skill 返回 und
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("createSkillLibrary 命中元数据缓存时复用索引并重放 issue，文件修改或新增后立即失效", () => {
+  const home = tempDir();
+  const cwd = tempDir();
+  const dir = tempDir();
+  const prevTrace = process.env["ROLL_PERF_TRACE"];
+  process.env["ROLL_PERF_TRACE"] = "1";
+  let stderr = "";
+  const origStderr = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+    stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    const skillDir = join(dir, "alpha");
+    const brokenDir = join(dir, "broken");
+    mkdirSync(skillDir, { recursive: true });
+    mkdirSync(brokenDir, { recursive: true });
+    const skillPath = join(skillDir, "SKILL.md");
+    writeFileSync(skillPath, "---\nname: alpha\ndescription: 第一版\n---\n\n正文1\n", "utf-8");
+    writeFileSync(join(brokenDir, "SKILL.md"), "---\nname: [broken\n---\n\n正文\n", "utf-8");
+
+    const issues1: string[] = [];
+    const lib1 = createSkillLibrary({
+      cwd,
+      home,
+      extraDirs: [dir],
+      onIssue: (message) => issues1.push(message),
+    });
+    assert.equal(lib1.list()[0]?.description, "第一版");
+    assert.equal(issues1.length, 1);
+
+    const issues2: string[] = [];
+    const lib2 = createSkillLibrary({
+      cwd,
+      home,
+      extraDirs: [dir],
+      onIssue: (message) => issues2.push(message),
+    });
+    assert.equal(lib2.list()[0]?.description, "第一版");
+    assert.deepEqual(issues2, issues1);
+
+    // Edit file content (different size/mtime) -> cache must invalidate immediately.
+    writeFileSync(
+      skillPath,
+      "---\nname: alpha\ndescription: 第二版已更新描述\n---\n\n正文2\n",
+      "utf-8",
+    );
+    const lib3 = createSkillLibrary({ cwd, home, extraDirs: [dir] });
+    assert.equal(lib3.list()[0]?.description, "第二版已更新描述");
+
+    // Add a new skill directory -> cache must invalidate immediately.
+    const betaDir = join(dir, "beta");
+    mkdirSync(betaDir, { recursive: true });
+    writeFileSync(
+      join(betaDir, "SKILL.md"),
+      "---\nname: beta\ndescription: 新增技能\n---\n\n正文\n",
+      "utf-8",
+    );
+    const lib4 = createSkillLibrary({ cwd, home, extraDirs: [dir] });
+    assert.deepEqual(
+      lib4.list().map((item) => item.name),
+      ["alpha", "beta"],
+    );
+
+    const events = stderr
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { phase?: string; meta?: { cached?: boolean } })
+      .filter((event) => event.phase === "skills.createLibrary");
+    assert.equal(events.length, 4);
+    assert.equal(events[0]?.meta?.cached, false);
+    assert.equal(events[1]?.meta?.cached, true);
+    assert.equal(events[2]?.meta?.cached, false);
+    assert.equal(events[3]?.meta?.cached, false);
+  } finally {
+    process.stderr.write = origStderr;
+    if (prevTrace === undefined) delete process.env["ROLL_PERF_TRACE"];
+    else process.env["ROLL_PERF_TRACE"] = prevTrace;
+    rmSync(home, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

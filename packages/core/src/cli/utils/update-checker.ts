@@ -3,6 +3,7 @@ import { resolve, dirname } from "node:path";
 import { homedir } from "node:os";
 import { npmViewNetworkArgs, runPackageManager } from "./package-manager.ts";
 import { getExecutionEnvironment } from "../../execution-environment/index.ts";
+import { readCorePackageVersion } from "../../execution-environment/package-root.ts";
 import {
   DISTRIBUTION_ORIGIN,
   fetchDistributionManifest,
@@ -204,20 +205,7 @@ async function queryPublishedVersion(
 }
 
 export function getCurrentVersion(): string {
-  try {
-    const pkgPath = resolve(import.meta.dirname, "../../../package.json");
-    const raw = readFileSync(pkgPath, "utf-8");
-    const pkg: unknown = JSON.parse(raw);
-    if (typeof pkg === "object" && pkg !== null && "version" in pkg) {
-      const version = (pkg as { version: unknown }).version;
-      if (typeof version === "string") {
-        return version;
-      }
-    }
-  } catch {
-    // fallback
-  }
-  return "0.0.0";
+  return readCorePackageVersion(import.meta.dirname, "../../..");
 }
 
 export function isNewerVersion(latest: string, current: string): boolean {

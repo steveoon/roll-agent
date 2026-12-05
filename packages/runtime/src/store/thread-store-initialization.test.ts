@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -43,7 +43,9 @@ test(
     try {
       const [message] = await once(initializer, "message");
       assert.equal(message, "initializing");
-      assert.equal(inspectThreadLibrary(dir).schemaVersion, 0);
+      const during = inspectThreadLibrary(dir);
+      assert.equal(during.status, "new");
+      assert.equal(during.schemaVersion, null);
       const store = new ThreadStore(dir, { ownership: host("second") });
       try {
         const id = store.createThread({ title: "concurrent opener" });
@@ -73,6 +75,47 @@ test("coordinated open still refuses existing v0 evidence without changing it", 
     );
     assert.deepEqual(readFileSync(path), before);
     assert.equal(inspectThreadLibrary(dir).status, "needs_migration");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("coordinated open still refuses a pre-existing 0-byte v0 threads.db", () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-existing-empty-v0-"));
+  try {
+    const path = join(dir, "threads.db");
+    writeFileSync(path, "");
+    assert.throws(
+      () => new ThreadStore(dir, { ownership: host("reader"), migrateOnOpen: true }),
+      ThreadLibraryMigrationRequiredError,
+    );
+    assert.equal(readFileSync(path).length, 0);
+    assert.equal(inspectThreadLibrary(dir).status, "needs_migration");
+    assert.equal(inspectThreadLibrary(dir).schemaVersion, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("failed first initialization cleans up staged file without leaving a v0 threads.db", () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-failed-fresh-init-"));
+  try {
+    assert.throws(
+      () =>
+        new ThreadStore(dir, {
+          ownership: host("failing-init"),
+          now: () => {
+            throw new Error("simulated init failure");
+          },
+        }),
+      /simulated init failure/u,
+    );
+    assert.equal(inspectThreadLibrary(dir).status, "new");
+    assert.equal(inspectThreadLibrary(dir).schemaVersion, null);
+    assert.deepEqual(
+      readdirSync(dir).filter((name) => name.includes(".init-")),
+      [],
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
