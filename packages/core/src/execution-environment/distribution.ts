@@ -27,7 +27,7 @@ import {
   type DistributionUpdateEvent,
 } from "./distribution-progress.ts";
 
-export const DISTRIBUTION_ORIGIN = "https://roll.duliday.com";
+export const DISTRIBUTION_ORIGIN = "https://roll-dist.duliday.com";
 export const distributionVersionSchema = z
   .string()
   .regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/);

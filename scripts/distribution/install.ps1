@@ -6,7 +6,7 @@ param(
     [switch]$NoModifyPath
 )
 $ErrorActionPreference = 'Stop'
-$Origin = 'https://roll.duliday.com'
+$Origin = 'https://roll-dist.duliday.com'
 $Semver = '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?'
 function Test-Version([string]$Value) {
     if ($Value -cnotmatch "\A$Semver\z") { return $false }

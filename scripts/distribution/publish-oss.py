@@ -18,7 +18,7 @@ INSTALLERS = {"install.sh": b"ORIGIN=", "install.ps1": b"$Origin = "}
 INDEXES = tuple(f"{platform}.txt" for platform in PLATFORMS)
 MANIFEST = "manifest.json"
 CHECKSUMS = "CHECKSUMS.sha256"
-PUBLIC_ORIGIN = b"https://roll.duliday.com"
+SUPPORTED_ORIGINS = (b"https://roll.duliday.com", b"https://roll-dist.duliday.com")
 OSSUTIL = "/usr/local/bin/ossutil"
 
 
@@ -87,6 +87,21 @@ def content_type(key):
     if key.endswith(".tar.gz"):
         return "application/gzip"
     return "text/plain; charset=utf-8"
+
+
+def rewrite_installer_origin(name, source, target_origin):
+    prefix = INSTALLERS[name]
+    target = target_origin.encode("ascii")
+    allowed = {prefix + b"'" + origin + b"'" for origin in (*SUPPORTED_ORIGINS, target)}
+    replacement = prefix + b"'" + target + b"'"
+    lines = source.splitlines(keepends=True)
+    matched = [index for index, line in enumerate(lines) if line.rstrip(b"\r\n") in allowed]
+    if len(matched) != 1:
+        raise ValueError(f"Expected one supported origin declaration in {name}")
+    index = matched[0]
+    ending = lines[index][len(lines[index].rstrip(b"\r\n")) :]
+    lines[index] = replacement + ending
+    return b"".join(lines)
 
 
 class Mirror:
@@ -174,21 +189,18 @@ class Mirror:
             key = f"releases/{version}/{name}"
             self.put(directory / name, key, digests[name], self.head(key))
 
-    def stable(self, directory, version, digests):
+    def prepare_installers(self, directory):
         installers = {}
-        for name, prefix in INSTALLERS.items():
+        for name in INSTALLERS:
             path = self.work / name
             source = (directory / name).read_bytes()
-            old_line = prefix + b"'" + PUBLIC_ORIGIN + b"'"
-            updated, count = re.subn(
-                rb"(?m)^" + re.escape(old_line) + rb"(?=\r?$)",
-                prefix + b"'" + self.origin.encode("ascii") + b"'",
-                source,
-            )
-            if count != 1:
-                raise ValueError(f"Expected one supported origin declaration in {name}")
-            path.write_bytes(updated)
+            path.write_bytes(rewrite_installer_origin(name, source, self.origin))
             installers[name] = path
+        return installers
+
+    def stable(self, directory, version, digests, installers=None):
+        if installers is None:
+            installers = self.prepare_installers(directory)
         stable_keys = [*installers, *(f"releases/stable/{name}" for name in (*INDEXES, MANIFEST))]
         existing = {key: self.head(key) for key in stable_keys}
         # A failed attempt may have updated only some aliases before the next run.
@@ -219,13 +231,11 @@ def backfill(root, mirror):
         )
         if stable not in versions:
             raise ValueError("Local stable must point to a versioned release")
+        verified = {version: verify_release(releases / version, version) for version in versions}
+        stable_installers = mirror.prepare_installers(releases / stable)
         for version in versions:
-            directory = releases / version
-            digests = verify_release(directory, version)
-            mirror.release(directory, version, digests)
-            if version == stable:
-                stable_digests = digests
-        mirror.stable(releases / stable, stable, stable_digests)
+            mirror.release(releases / version, version, verified[version])
+        mirror.stable(releases / stable, stable, verified[stable], stable_installers)
     finally:
         lock.rmdir()
 
@@ -248,8 +258,9 @@ def main():
             backfill(root, mirror)
         else:
             digests = verify_release(args.directory, args.version)
+            installers = mirror.prepare_installers(args.directory)
             mirror.release(args.directory, args.version, digests)
-            mirror.stable(args.directory, args.version, digests)
+            mirror.stable(args.directory, args.version, digests, installers)
 
 
 if __name__ == "__main__":

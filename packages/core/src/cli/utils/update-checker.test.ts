@@ -147,7 +147,7 @@ describe("update-checker", () => {
         checkForUpdate({ allowNetwork: false }),
       );
       assert.equal(npmOnly.hasUpdate, false);
-      writePackageCache(fakeHome, "standalone:https://roll.duliday.com:darwin-arm64", latest);
+      writePackageCache(fakeHome, "standalone:https://roll-dist.duliday.com:darwin-arm64", latest);
       const matching = await withExecutionEnvironment(environment, () =>
         checkForUpdate({ allowNetwork: false }),
       );

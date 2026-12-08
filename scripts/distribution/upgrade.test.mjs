@@ -323,7 +323,7 @@ createInterface({input:process.stdin}).on('line',line=>{
         wrapper,
         `
 const originalFetch=globalThis.fetch;
-globalThis.fetch=(input,options)=>{const url=new URL(String(input));if(url.origin==='https://roll.duliday.com')return originalFetch(${JSON.stringify(origin)}+url.pathname,options);return originalFetch(input,options);};
+globalThis.fetch=(input,options)=>{const url=new URL(String(input));if(url.origin==='https://roll-dist.duliday.com')return originalFetch(${JSON.stringify(origin)}+url.pathname,options);return originalFetch(input,options);};
 process.argv[1]=${JSON.stringify(join(versionRoot, "app/bin/roll.js"))};
 await import(${JSON.stringify(pathToFileURL(cli).href)});
 `,

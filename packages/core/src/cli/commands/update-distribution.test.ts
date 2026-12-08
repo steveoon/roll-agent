@@ -43,7 +43,7 @@ test("standalone update uses the independent deadline and cleans up after timeou
         "const originalTimeout = AbortSignal.timeout;",
         "AbortSignal.timeout = ms => { deadlines.push(ms); return originalTimeout(ms === expectedDeadline ? 200 : ms); };",
         "globalThis.fetch = async (url, options) => {",
-        "  assert.equal(new URL(String(url)).origin, 'https://roll.duliday.com');",
+        "  assert.equal(new URL(String(url)).origin, 'https://roll-dist.duliday.com');",
         "  if (String(url).endsWith('/manifest.json')) return new Response(JSON.stringify(manifest));",
         "  return new Response(new ReadableStream({ start(controller) {",
         "    controller.enqueue(bytes.subarray(0, 3));",

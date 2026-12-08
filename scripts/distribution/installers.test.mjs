@@ -113,7 +113,7 @@ set -eu
 url= out= progress=0 silent=0
 while [ "$#" -gt 0 ]; do
  case "$1" in
-  https://roll.duliday.com/*) url=$1; shift ;;
+  https://roll-dist.duliday.com/*) url=$1; shift ;;
   -o) out=$2; shift 2 ;;
   --progress-bar) progress=1; shift ;;
   --silent) silent=1; shift ;;
@@ -157,7 +157,7 @@ test(
   () => {
     command("/bin/sh", ["-n", installer]);
     const source = readFileSync(installer, "utf8");
-    assert.match(source, /ORIGIN='https:\/\/roll\.duliday\.com'/);
+    assert.match(source, /ORIGIN='https:\/\/roll-dist\.duliday\.com'/);
     assert.match(source, /--proto '=https'/);
     assert.match(source, /--max-redirs 0/);
     assert.doesNotMatch(source, /curl[^\n]* --location/);
@@ -283,7 +283,7 @@ test(
 
 test("PowerShell installer limits itself to verified private-runtime bootstrap", () => {
   const source = readFileSync(join(import.meta.dirname, "install.ps1"), "utf8");
-  assert.match(source, /\$Origin = 'https:\/\/roll\.duliday\.com'/);
+  assert.match(source, /\$Origin = 'https:\/\/roll-dist\.duliday\.com'/);
   assert.match(source, /-MaximumRedirection 0/);
   assert.match(source, /runtime\/node\.exe/);
   assert.match(source, /app\/bin\/install-bootstrap\.cjs/);

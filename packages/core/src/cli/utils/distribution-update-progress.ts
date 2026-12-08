@@ -1,3 +1,4 @@
+import { DISTRIBUTION_ORIGIN } from "../../execution-environment/distribution.ts";
 import type {
   DistributionDownloadNetworkError,
   DistributionDownloadTimeoutError,
@@ -10,6 +11,7 @@ import {
 import { createSpinner, log } from "./output.ts";
 
 const MIB = 1024 * 1024;
+const DISTRIBUTION_HOST = new URL(DISTRIBUTION_ORIGIN).host;
 interface ProgressSpinner {
   text: string;
   readonly isEnabled?: boolean;
@@ -52,7 +54,7 @@ export function formatDistributionDownloadTimeout(error: DistributionDownloadTim
   const { downloadedBytes, totalBytes, elapsedMs } = error.progress;
   const advice =
     downloadedBytes === 0
-      ? "尚未收到发行包数据，请检查网络、代理及 roll.duliday.com 的连通性后重试。"
+      ? `尚未收到发行包数据，请检查网络、代理及 ${DISTRIBUTION_HOST} 的连通性后重试。`
       : "可调大 install.distribution-download-timeout-ms 后重试。";
   return `下载超时：已下载 ${(downloadedBytes / MIB).toFixed(1)} / ${(totalBytes / MIB).toFixed(1)} MiB，耗时 ${Math.round(elapsedMs / 1000)} 秒（下载时限 ${error.timeoutMs / 1000} 秒）。${advice}`;
 }
@@ -70,7 +72,7 @@ export function formatDistributionDownloadNetworkError(
     typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "string"
       ? `（${cause.code}）`
       : "";
-  return `下载网络错误：已下载 ${(downloadedBytes / MIB).toFixed(1)} / ${(totalBytes / MIB).toFixed(1)} MiB，耗时 ${Math.round(elapsedMs / 1000)} 秒。原因：${reason}${code}。请检查网络、代理及 roll.duliday.com 的连通性后重试。`;
+  return `下载网络错误：已下载 ${(downloadedBytes / MIB).toFixed(1)} / ${(totalBytes / MIB).toFixed(1)} MiB，耗时 ${Math.round(elapsedMs / 1000)} 秒。原因：${reason}${code}。请检查网络、代理及 ${DISTRIBUTION_HOST} 的连通性后重试。`;
 }
 
 /** Keep byte notifications cheap; render at a bounded rate, including while a download stalls. */

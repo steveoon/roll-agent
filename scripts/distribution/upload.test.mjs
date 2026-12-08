@@ -21,7 +21,7 @@ import { assetFilename, PLATFORMS, sha256, writeManifest } from "./metadata.mjs"
 
 const exec = promisify(execFile);
 const upload = join(import.meta.dirname, "upload.sh");
-const finalizer = join(import.meta.dirname, "finalize.sh");
+const publisherSource = join(import.meta.dirname, "publish-oss.py");
 
 test(
   "download uses fresh tickets on disconnect, verifies the ZIP and gates atomic publication",
@@ -139,13 +139,19 @@ test(
       '#!/bin/sh\nset -eu\ntest -z "${GH_TOKEN-}${ROLL_DIST_SSH_KEY-}${ROLL_DIST_SSH_KNOWN_HOSTS-}"\nfor command do :; done\ncase "$command" in python3*) command="exec $command";; esac\nexec sh -c "$command"\n',
       { mode: 0o755 },
     );
-    const finalize = process.platform === "linux" ? finalizer : join(home, "finalize.sh");
-    if (finalize !== finalizer) {
-      await writeFile(
-        finalize,
-        'set -eu\nmv "$3/staging/$2" "$3/releases/$1"\nln -s "$1" "$3/releases/stable"\n',
-      );
-    }
+    const receivedPublisher = join(home, "received-publisher.py");
+    const finalize = join(home, "finalize.sh");
+    await writeFile(
+      finalize,
+      [
+        "set -eu",
+        'test "$#" -eq 4',
+        `printf '%s' "$4" > ${JSON.stringify(receivedPublisher)}`,
+        'mv "$3/staging/$2" "$3/releases/$1"',
+        'ln -s "$1" "$3/releases/stable"',
+        "",
+      ].join("\n"),
+    );
     const env = {
       ...process.env,
       TMPDIR: keys,
@@ -209,6 +215,10 @@ test(
     assert.deepEqual(
       await readFile(join(root, "releases/stable/manifest.json")),
       await readFile(join(assets, "manifest.json")),
+    );
+    assert.equal(
+      await readFile(receivedPublisher, "utf8"),
+      await readFile(publisherSource, "utf8"),
     );
     assert.match(stdout, /Received \d+\/\d+ bytes/);
     assert.doesNotMatch(stdout + stderr, /private-test-token|fixture-private-key|signature=/);

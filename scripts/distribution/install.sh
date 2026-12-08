@@ -1,7 +1,7 @@
 #!/bin/sh
 # Roll standalone installer. This file intentionally needs no Node, npm, jq or Python.
 set -eu
-ORIGIN='https://roll.duliday.com'
+ORIGIN='https://roll-dist.duliday.com'
 VERSION=stable
 INSTALL_DIR=
 MODIFY_PATH=1

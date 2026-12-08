@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readlink, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readlink,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -70,11 +81,26 @@ test(
       await writeFile(join(directory, "CHECKSUMS.sha256"), rows.join(""));
       return directory;
     }
-    function finalize(version, id, publisher = "") {
+    function finalize(version, id, publisher = "pass") {
       return spawnSync("sh", [scriptPath, version, id, root, publisher], { encoding: "utf8" });
     }
-    await stage("1.2.3", "first");
-    const first = finalize("1.2.3", "first");
+    const missingMirror = await stage("1.2.3", "missing-mirror");
+    const noMirror = finalize("1.2.3", "missing-mirror");
+    assert.notEqual(noMirror.status, 0);
+    assert.match(noMirror.stderr, /Missing required \.oss-mirror\.json/);
+    assert.ok((await readdir(missingMirror)).length > 0);
+    await assert.rejects(readdir(join(root, "releases/1.2.3")), { code: "ENOENT" });
+    await assert.rejects(readlink(join(root, "releases/stable")), { code: "ENOENT" });
+
+    await writeFile(join(root, "mirror-target.json"), "{}");
+    await symlink(join(root, "mirror-target.json"), join(root, ".oss-mirror.json"));
+    const linkedMirror = finalize("1.2.3", "missing-mirror");
+    assert.notEqual(linkedMirror.status, 0);
+    assert.match(linkedMirror.stderr, /Missing required \.oss-mirror\.json/);
+    await unlink(join(root, ".oss-mirror.json"));
+    await writeFile(join(root, ".oss-mirror.json"), "{}");
+
+    const first = finalize("1.2.3", "missing-mirror");
     assert.equal(first.status, 0, first.stderr);
     assert.equal(await readlink(join(root, "releases/stable")), "1.2.3");
     await cp(join(root, "releases/1.2.3"), join(root, "staging/retry"), { recursive: true });
@@ -90,7 +116,6 @@ test(
     assert.equal(await readlink(join(root, "releases/stable")), "1.2.3");
     await assert.rejects(readdir(join(root, "releases/1.2.2")), { code: "ENOENT" });
 
-    await writeFile(join(root, ".oss-mirror.json"), "{}");
     const pending = await stage("1.2.4", "pending");
     const failed = finalize("1.2.4", "pending", 'raise SystemExit("simulated OSS failure")');
     assert.notEqual(failed.status, 0);
@@ -111,3 +136,96 @@ test(
     assert.equal(await readlink(join(root, "releases/stable")), "1.2.4");
   },
 );
+
+test("OSS publisher validates and rewrites installer origins before uploading versioned OSS objects", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "roll-oss-publisher-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, ".roll-distribution-root"), "roll-distribution-v1\n");
+  await writeFile(
+    join(root, ".oss-mirror.json"),
+    JSON.stringify({
+      bucket: "test-roll-dist",
+      region: "cn-hangzhou",
+      role: "RollDistributionPublisher",
+      origin: "https://roll-dist.duliday.com",
+    }),
+  );
+  const badRelease = join(root, "stage");
+  await mkdir(badRelease);
+  for (const platform of PLATFORMS) {
+    await writeFile(join(badRelease, assetFilename("1.2.3", platform)), platform);
+  }
+  await writeManifest(badRelease, "1.2.3");
+  await writeFile(join(badRelease, "install.sh"), "#!/bin/sh\nORIGIN='https://evil.example'\n");
+  await writeFile(join(badRelease, "install.ps1"), "$Origin = 'https://roll-dist.duliday.com'\r\n");
+  const rows = [];
+  for (const name of (await readdir(badRelease)).sort()) {
+    rows.push(`${await sha256(join(badRelease, name))}  ${name}\n`);
+  }
+  await writeFile(join(badRelease, "CHECKSUMS.sha256"), rows.join(""));
+
+  const script = `
+import importlib.util
+from pathlib import Path
+import sys
+
+dist_dir = Path(sys.argv[1])
+root = Path(sys.argv[2])
+bad_release = Path(sys.argv[3])
+spec = importlib.util.spec_from_file_location("publish_oss", dist_dir / "publish-oss.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+for name in ("install.sh", "install.ps1"):
+    source = (dist_dir / name).read_bytes()
+    assert mod.rewrite_installer_origin(name, source, "https://roll-dist.duliday.com") == source
+    custom = mod.rewrite_installer_origin(name, source, "https://cdn-next.duliday.com")
+    assert b"https://cdn-next.duliday.com" in custom
+    assert b"https://roll-dist.duliday.com" not in custom
+
+legacy_sh = b"#!/bin/sh\\nORIGIN='https://roll.duliday.com'\\nVERSION=stable\\n"
+assert mod.rewrite_installer_origin("install.sh", legacy_sh, "https://roll-dist.duliday.com") == (
+    b"#!/bin/sh\\nORIGIN='https://roll-dist.duliday.com'\\nVERSION=stable\\n"
+)
+
+legacy_ps1 = b"$ErrorActionPreference = 'Stop'\\r\\n$Origin = 'https://roll.duliday.com'\\r\\n"
+assert mod.rewrite_installer_origin("install.ps1", legacy_ps1, "https://roll-dist.duliday.com") == (
+    b"$ErrorActionPreference = 'Stop'\\r\\n$Origin = 'https://roll-dist.duliday.com'\\r\\n"
+)
+
+for name, bad in (
+    ("install.sh", b"#!/bin/sh\\nORIGIN='https://evil.example'\\n"),
+    ("install.sh", b"#!/bin/sh\\nORIGIN='https://roll-dist.duliday.com'\\nORIGIN='https://roll.duliday.com'\\n"),
+    ("install.sh", b"#!/bin/sh\\nVERSION=stable\\n"),
+    ("install.ps1", b"$Origin = 'https://evil.example'\\r\\n"),
+    ("install.ps1", b"$Origin = 'https://roll-dist.duliday.com'\\r\\n$Origin = 'https://roll.duliday.com'\\r\\n"),
+):
+    try:
+        mod.rewrite_installer_origin(name, bad, "https://roll-dist.duliday.com")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"Expected ValueError for {name}: {bad!r}")
+
+calls = []
+def fail_if_called(self, *args):
+    calls.append(args)
+    raise AssertionError("OSS upload must not run before installer origin validation")
+
+mod.Mirror.run = fail_if_called
+sys.argv = ["publish-oss.py", "publish", str(root), "1.2.3", str(bad_release)]
+try:
+    mod.main()
+except ValueError as err:
+    assert "Expected one supported origin declaration in install.sh" in str(err)
+else:
+    raise AssertionError("Expected publish main() to fail before touching OSS")
+assert calls == [], f"Unexpected ossutil calls before origin validation: {calls!r}"
+`;
+  const result = spawnSync(
+    process.platform === "win32" ? "python" : "python3",
+    ["-c", script, import.meta.dirname, root, badRelease],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});

@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish to roll.duliday.com after all native checks pass
+        description: Publish standalone releases to ECS and OSS/CDN after all native checks pass
         type: boolean
         default: false
   workflow_call:

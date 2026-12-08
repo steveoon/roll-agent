@@ -17,7 +17,7 @@ curl -fsS https://roll.duliday.com/install.sh -o install.sh
 sh install.sh --version 2.1.0 --install-dir "$HOME/roll" --no-modify-path
 ```
 
-上面的版本号为参数示例，实际请传入已发布的版本号。指定自定义安装目录时，CLI 入口位于该目录下的 `bin/roll`。
+上面的版本号为参数示例，实际请传入已发布的版本号。指定自定义安装目录时，CLI 入口位于该目录下的 `bin/roll`。在线安装脚本本身继续通过 `https://roll.duliday.com` 提供入口，脚本内部与后续 `roll update` 默认从 CDN 域名 `https://roll-dist.duliday.com` 下载独立发行包。
 
 Windows PowerShell：
 

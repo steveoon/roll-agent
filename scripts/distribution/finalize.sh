@@ -53,10 +53,11 @@ if test -e "$RELEASE" || test -L "$RELEASE"; then
   test ! -L "$RELEASE"
   diff -qr "$STAGE" "$RELEASE"
 fi
-if test -e "$ROOT/.oss-mirror.json" || test -L "$ROOT/.oss-mirror.json"; then
-  test -f "$ROOT/.oss-mirror.json" && test ! -L "$ROOT/.oss-mirror.json"
-  python3 -c "${4:?OSS publisher required}" publish "$ROOT" "$VERSION" "$STAGE"
+if ! test -f "$ROOT/.oss-mirror.json" || test -L "$ROOT/.oss-mirror.json"; then
+  echo 'Missing required .oss-mirror.json; refusing to publish without OSS mirror' >&2
+  exit 1
 fi
+python3 -c "${4:?OSS publisher required}" publish "$ROOT" "$VERSION" "$STAGE"
 if test -e "$RELEASE"; then
   # Discard this exact duplicate only after both destinations have passed.
   cd "$ROOT"

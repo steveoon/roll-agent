@@ -52,13 +52,13 @@ node scripts/distribution/render-nginx.mjs /path/outside/checkout/distribution.c
 
 ## 原子发布与失败处理
 
-`release.yml` 在 npm OIDC 发布成功后查询当前 Core 版本的六平台 manifest：404 才请求构建，完整有效则跳过。判断不依赖本次提交是否改变版本号，因此 release 首次失败后，后续同版本的测试修复或文档提交也能补齐缺失发行包。已发布版本不会因普通 main 提交或工作流重试而重复构建；非 404 HTTP 错误、超时和不完整 manifest 都使门禁失败，不覆盖未知或损坏的发行状态。
+`release.yml` 在 npm OIDC 发布成功后同时检查当前 Core 版本在 `https://roll-dist.duliday.com` 与 `https://roll.duliday.com` 上的六平台 manifest，以及两端 `stable` manifest：仅当两端版本清单均完整有效且两端 `stable` 版本均已达到当前或更高版本时才跳过；任一端缺失或 `stable` 尚未切换都会请求构建补发。判断不依赖本次提交是否改变版本号，因此 release 首次失败或中途断在 OSS/ECS 切换阶段后，后续同版本的测试修复或文档提交也能补齐未完成的发布。已完整发布的版本不会因普通 main 提交或工作流重试而重复构建；非 404 HTTP 错误、超时或不完整 manifest 都使门禁失败，不覆盖未知或损坏的发行状态。
 
 自动分发等待 GitHub Release job 完成，确保 `@roll-agent/core@<version>` 标签已经创建。`distribution.yml` 的 `resolve_source` job 将该标签解析为固定 commit SHA，验证它属于当前 workflow commit 的祖先，且标签内 Core 的包名与版本正确。正式发布的六平台构建和 assemble 使用这个 SHA，避免将较新 main 上未发布的代码装进旧版本。deploy 使用 workflow 自身固定提交的部署脚本，使同版本补发也能使用更新后的校验和传输逻辑。标签缺失或不匹配时发布失败，不回退到当前 main。普通分支验证和 `publish=false` 的手动运行继续构建 workflow 的 HEAD。
 
 同版本补发可在 `main` 上手动运行 `distribution.yml` 并选择 `publish=true`；它同样使用 Core 发布标签的源码，无需再次提升版本或发布 npm。仓库发布开关仍需为 `ROLL_DISTRIBUTION_ENABLED=true`。构建 job 没有 SSH credentials；assemble job 校验六个平台后上传完整 publication artifact；只有最后的 deploy step 读取 SSH secrets，且不安装依赖或执行构建。
 
-发行服务器下载至本次部署专用的 `staging/<run-id>-<attempt>`。`finalize.sh` 在服务器取得互斥目录锁，拒绝链接、未知文件数量和非法路径，核对所有 SHA-256 及平台 TSV，启用 OSS 镜像时先同步 OSS，再把完整目录移入 `releases/<version>`。最后原子替换 `releases/stable` 符号链接，脚本、manifest 和平台索引同时切换。过期 CI 运行不能降级 stable。
+发行服务器下载至本次部署专用的 `staging/<run-id>-<attempt>`。`finalize.sh` 在服务器取得互斥目录锁，拒绝链接、未知文件数量和非法路径，核对所有 SHA-256 及平台 TSV，强制要求 `.oss-mirror.json` 存在并先同步 OSS（上传前先校验并生成 CDN 安装脚本），再把完整目录移入 `releases/<version>`。最后原子替换 `releases/stable` 符号链接，脚本、manifest 和平台索引同时切换。过期 CI 运行不能降级 stable。
 
 发布后的路径为：
 
@@ -89,9 +89,11 @@ node scripts/distribution/render-nginx.mjs /path/outside/checkout/distribution.c
 
 角色需要发行 Bucket 的 `ListObjects` 和 `ListMultipartUploads`，以及发行对象的 `GetObject`、`PutObject`、`ListParts`、`AbortMultipartUpload`。为 CDN 配置私有 OSS 回源，允许读取安装脚本和发行路径。版本化对象可长期缓存，根目录安装脚本、`/releases/stable/` 和 404 应配置为不缓存。
 
-首次同步用专用发布用户在服务器执行 `python3 publish-oss.py backfill <发行根目录>`。同步脚本与 CI 使用同一把发布锁，从已完成的版本目录核对 SHA-256、manifest 和平台索引，然后上传全部版本化文件。随后生成指向 CDN 域名的根目录安装脚本，并更新 stable 的六个平台索引，最后更新 stable manifest。版本化安装脚本保留原始字节和校验值。OSS 的多个 stable 对象逐个更新，每个索引发布时其包已完整上传。失败重跑会核对并跳过匹配的对象，补齐发布。若已有对象的版本更高，脚本拒绝降级。
+首次同步用专用发布用户在服务器执行 `python3 publish-oss.py backfill <发行根目录>`。同步脚本与 CI 使用同一把发布锁，从已完成的版本目录核对 SHA-256、manifest 和平台索引，然后上传全部版本化文件。随后校验并生成指向 CDN 域名的根目录安装脚本（兼容旧版 `https://roll.duliday.com` 与新版 `https://roll-dist.duliday.com` 来源声明，拒绝未知或重复声明），并更新 stable 的六个平台索引，最后更新 stable manifest。版本化安装脚本保留原始字节和校验值。OSS 的多个 stable 对象逐个更新，每个索引发布时其包已完整上传。失败重跑会核对并跳过匹配的对象，补齐发布。若已有对象的版本更高，脚本拒绝降级。
 
-同步后从 CDN 下载根目录安装脚本、stable manifest、平台索引和正式安装包。核对索引与 manifest 中的版本、大小及 SHA-256，验证归档的完整下载和 Range 请求，并用隔离目录执行当前平台的安装脚本。未配置镜像的服务器仍通过现有本地发布入口分发。
+独立安装脚本、`roll update` 与发布门禁默认从 `https://roll-dist.duliday.com`（OSS + CDN）获取发行清单与安装包。`https://roll.duliday.com/install.sh` 与 `/install.ps1` 仍作为对外安装入口保留，执行后会从 `https://roll-dist.duliday.com` 下载大包；ECS 本地 `/releases/` 继续同步写入，用于兼容 `2.4.0` 及更早独立安装版本执行首次 `roll update` 过渡升级。
+
+同步后从 CDN 下载根目录安装脚本、stable manifest、平台索引和正式安装包。核对索引与 manifest 中的版本、大小及 SHA-256，验证归档的完整下载和 Range 请求，并用隔离目录执行当前平台的安装脚本。切流后 `.oss-mirror.json` 与 OSS 同步成功是 `finalize.sh` 激活本地 `stable` 的硬前提，配置缺失或为符号链接时直接拒绝发布，避免激活指向未同步 CDN 的安装脚本。
 
 ### CI 下载与发布恢复
 
