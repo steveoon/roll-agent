@@ -58,7 +58,7 @@ node scripts/distribution/render-nginx.mjs /path/outside/checkout/distribution.c
 
 同版本补发可在 `main` 上手动运行 `distribution.yml` 并选择 `publish=true`；它同样使用 Core 发布标签的源码，无需再次提升版本或发布 npm。仓库发布开关仍需为 `ROLL_DISTRIBUTION_ENABLED=true`。构建 job 没有 SSH credentials；assemble job 校验六个平台后上传完整 publication artifact；只有最后的 deploy step 读取 SSH secrets，且不安装依赖或执行构建。
 
-发行服务器下载至本次部署专用的 `staging/<run-id>-<attempt>`。`finalize.sh` 在服务器取得互斥目录锁，拒绝链接、未知文件数量和非法路径，核对所有 SHA-256 及平台 TSV，强制要求 `.oss-mirror.json` 存在并先同步 OSS（上传前先校验并生成 CDN 安装脚本），再把完整目录移入 `releases/<version>`。最后原子替换 `releases/stable` 符号链接，脚本、manifest 和平台索引同时切换。过期 CI 运行不能降级 stable。
+发行服务器校验整包后解压至本次部署专用的 `staging/<run-id>-<attempt>`。`finalize.sh` 在服务器取得互斥目录锁，拒绝链接、未知文件数量和非法路径，核对所有 SHA-256 及平台 TSV，强制要求 `.oss-mirror.json` 存在并先同步 OSS（上传前先校验并生成 CDN 安装脚本），再把完整目录移入 `releases/<version>`。最后原子替换 `releases/stable` 符号链接，脚本、manifest 和平台索引同时切换。过期 CI 运行不能降级 stable。
 
 发布后的路径为：
 
@@ -99,7 +99,9 @@ node scripts/distribution/render-nginx.mjs /path/outside/checkout/distribution.c
 
 六个平台通过原生验收后，assemble 上传 `standalone-publication`，将不可变 artifact ID 交给 deploy。部署工具来自本次 workflow 的固定提交。Runner 通过只读 Actions API 获取该 artifact 的大小、SHA-256 和短期 HTTPS 下载地址，使用已校验主机密钥的 SSH 连接将下载地址通过标准输入交给专用发行用户。GitHub token 只在 runner 上使用。
 
-发行服务器在本次 run/attempt 的 staging 目录直接下载。日志显示已收字节、总量和平均速率。连接中断、30 秒无数据、临时 HTTP 错误或截断会重新申请下载地址，从头重试，最多三次。完整 ZIP 的大小和 SHA-256 校验通过后才解包；最终由 workflow 提交中的 `finalize.sh` 检查各文件及六个平台索引，再执行镜像和本地发布。摘要错误立即中止。部署 step 限时 15 分钟，job 限时 20 分钟。
+发行服务器最多用 4 条 HTTPS 连接并行下载，每段 4 MiB。每段 15 秒无数据、连接中断、提前结束，或连续 20 秒平均低于 80 KiB/s 时，从该段已收字节处重连。每段每张票据最多请求 3 次。票据过期或临时错误时，runner 可重新签发下载地址，每次 deploy 最多使用 3 张票据。服务端忽略 Range 时，接收器从零开始单独请求完整 ZIP。
+
+已收字节保存在发行用户私有的 `staging/.pull-cache/<GitHub SHA-256>/`，同一产物跨 CI 重跑可继续下载。缓存锁随进程退出释放。日志显示已收字节、总量和本次传输的平均速率。接收器按顺序拼接各段，核对整包大小和 SHA-256 后，才解压至本次 run/attempt 的 staging。解包成功或摘要不匹配时删除对应缓存。其他中断留下的缓存会在后续下载时清理，保留期为距最后一次尝试 3 天。`finalize.sh` 继续核对各文件及六个平台索引，随后同步 OSS 并激活本地 stable。部署 step 限时 30 分钟，job 限时 35 分钟。
 
 同一工作流可只重跑失败的 deploy，复用已通过验收的 artifact。在更新部署工具后，使用新 main 上的 `distribution.yml` 并指定 `publish=true`。流程优先复用该 Core 发布提交对应的 main push Release run 中仍有效的 publication artifact；过期或缺失时重新按发布标签构建。保留期为 3 天。发布失败后保留对应 staging 供诊断，仅在确认旧进程退出后定向清理。
 

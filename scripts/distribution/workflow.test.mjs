@@ -65,12 +65,12 @@ test("native builds and assembly consume the selected release commit", () => {
 
 test("deployment bounds both the job and credential-bearing upload step", () => {
   const { deploy } = workflow("distribution").jobs;
-  assert.equal(deploy["timeout-minutes"], 20);
+  assert.equal(deploy["timeout-minutes"], 35);
   const upload = deploy.steps.find((step) =>
     step.run?.endsWith(" scripts/distribution/finalize.sh"),
   );
   assert.ok(upload);
-  assert.equal(upload["timeout-minutes"], 15);
+  assert.equal(upload["timeout-minutes"], 30);
   assert.deepEqual(deploy.permissions, { contents: "read", actions: "read" });
   assert.deepEqual(
     workflow("release").jobs.standalone_distribution.permissions,
