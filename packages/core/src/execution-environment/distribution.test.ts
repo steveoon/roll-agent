@@ -277,7 +277,7 @@ test("manifest only admits canonical immutable filenames and unique platforms", 
 test("manifest fetch uses fixed HTTPS origin, refuses redirects and enforces version identity", async () => {
   const manifest = manifestFor(Buffer.from("archive"));
   const fetch: typeof globalThis.fetch = async (url, options) => {
-    assert.equal(String(url), "https://roll.duliday.com/releases/1.0.1/manifest.json");
+    assert.equal(String(url), "https://roll-dist.duliday.com/releases/1.0.1/manifest.json");
     assert.equal(options?.redirect, "error");
     return new Response(JSON.stringify(manifest));
   };
@@ -304,7 +304,7 @@ test("streaming download rejects corrupt or oversized archives", async () => {
       fetch: async (url, init) => {
         assert.equal(
           String(url),
-          `https://roll.duliday.com/releases/${manifest.version}/${asset.filename}`,
+          `https://roll-dist.duliday.com/releases/${manifest.version}/${asset.filename}`,
         );
         assert.equal(init?.redirect, "error");
         return new Response(new Uint8Array(bytes));

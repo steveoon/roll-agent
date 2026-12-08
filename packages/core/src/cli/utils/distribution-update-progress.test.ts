@@ -151,7 +151,7 @@ test("zero-byte timeout suggests checking connectivity instead of extending the 
       new Error("timeout"),
     ),
   );
-  assert.match(text, /尚未收到发行包数据.*网络、代理/);
+  assert.match(text, /尚未收到发行包数据.*网络、代理及 roll-dist\.duliday\.com/);
   assert.doesNotMatch(text, /调大/);
 });
 
@@ -166,7 +166,7 @@ test("network diagnostics surface transport causes and error codes with download
     );
     assert.match(text, /已下载 3\.0 \/ 70\.0 MiB，耗时 302 秒/);
     assert.ok(text.includes(`transport failure（${code}）`));
-    assert.match(text, /检查网络、代理/);
+    assert.match(text, /检查网络、代理及 roll-dist\.duliday\.com/);
     assert.doesNotMatch(text, /调大/);
   }
 });
