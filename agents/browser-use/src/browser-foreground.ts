@@ -1,7 +1,12 @@
-import type { BrowserRuntime } from "@roll-agent/browser";
+import type { NativeBrowserRuntimePort } from "@roll-agent/browser";
 import { getRuntime } from "./runtime-holder.ts";
 
-type ForegroundRuntime = Pick<BrowserRuntime, "getConfig" | "getNativePageWindowState">;
+type ForegroundRuntime = Pick<
+  NativeBrowserRuntimePort,
+  "getConfig" | "getNativePageWindowState"
+> & {
+  readonly mode?: NativeBrowserRuntimePort["mode"];
+};
 
 type ForegroundTarget = {
   readonly targetId: string;
@@ -35,6 +40,12 @@ export async function maybeBringToFront(
   }
   if (foregroundPolicy === "always") {
     await bringToFrontSafely(target);
+    return;
+  }
+
+  // Desktop 内置浏览器模式下不探测 /json/version 与浏览器级 WebSocket，
+  // 后台操作目标页签时默认不抢占用户正在查看的其他页签焦点。
+  if (runtime.mode === "desktop-bridge") {
     return;
   }
 

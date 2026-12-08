@@ -1,6 +1,6 @@
-import { defineTool } from "@roll-agent/sdk";
+import { StructuredToolError, defineTool } from "@roll-agent/sdk";
 import { z } from "zod";
-import { BrowserActionApprovalSchema } from "@roll-agent/browser";
+import { BrowserActionApprovalSchema, DESKTOP_BRIDGE_ERROR_CODES } from "@roll-agent/browser";
 import { getContextManager, getRuntime } from "../runtime-holder.ts";
 import { sendReply } from "../pages/yupao/chat.ts";
 import {
@@ -35,6 +35,14 @@ export const yupaoSendReply = defineTool({
 
     const ctxManager = getContextManager();
     const runtime = getRuntime();
+    if (runtime.mode === "desktop-bridge" || ctx.hostContext?.desktopBrowser !== undefined) {
+      throw new StructuredToolError({
+        code: DESKTOP_BRIDGE_ERROR_CODES.playwrightUnsupported,
+        message:
+          "yupao_send_reply 当前依赖 Playwright 浏览器级连接，暂不支持 Desktop 内置浏览器模式；" +
+          "为防止跨浏览器误操作，禁止静默切换到外部 Chrome。",
+      });
+    }
     const guard = assertBrowserActionAllowed(ctx, runtime, {
       action: "yupao_send_reply",
       target: conversationId,

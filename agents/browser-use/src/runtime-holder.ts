@@ -1,7 +1,12 @@
 import { createAgentLogger } from "@roll-agent/sdk";
-import { BrowserRuntime, BrowserContextManager, SessionStore } from "@roll-agent/browser";
-import type { BrowserRuntimeConfig } from "@roll-agent/browser";
+import { BrowserContextManager, SessionStore } from "@roll-agent/browser";
+import type {
+  BrowserRuntimeConfig,
+  BrowserSecurityConfig,
+  NativeBrowserRuntimePort,
+} from "@roll-agent/browser";
 import { BrowserInstancePool, type BrowserRuntimeBundle } from "./browser-instance-pool.ts";
+import { getActiveDesktopBrowserRequest } from "./desktop-browser-session.ts";
 import type { BrowserInstancesConfig } from "./runtime-config.ts";
 
 /**
@@ -10,10 +15,11 @@ import type { BrowserInstancesConfig } from "./runtime-config.ts";
  * 单进程 HTTP 服务中，通过 browserInstance 显式选择 profile/CDP runtime。
  */
 let instancePool: BrowserInstancePool | undefined;
-let runtime: BrowserRuntime | undefined;
+let runtime: NativeBrowserRuntimePort | undefined;
 let contextManager: BrowserContextManager | undefined;
 let sessionStore: SessionStore | undefined;
 let replyAuthorityKeysLoaded = false;
+let defaultSecurityConfig: BrowserSecurityConfig | undefined;
 const logger = createAgentLogger("browser-use-agent");
 
 export async function initRuntime(
@@ -23,6 +29,7 @@ export async function initRuntime(
   if (instancePool || runtime) return;
 
   replyAuthorityKeysLoaded = false;
+  defaultSecurityConfig = config.security;
   instancePool = new BrowserInstancePool(config, instancesConfig);
 
   const defaultInstanceId = instancePool.getDefaultInstanceId();
@@ -36,7 +43,15 @@ export async function initRuntime(
   }
 }
 
-export function getRuntime(): BrowserRuntime {
+export function getDefaultBrowserSecurityConfig(): BrowserSecurityConfig | undefined {
+  return defaultSecurityConfig;
+}
+
+export function getRuntime(): NativeBrowserRuntimePort {
+  const desktopRequest = getActiveDesktopBrowserRequest();
+  if (desktopRequest !== undefined) {
+    return desktopRequest.adapter;
+  }
   if (instancePool) {
     return instancePool.getBundle().runtime;
   }
@@ -47,6 +62,10 @@ export function getRuntime(): BrowserRuntime {
 }
 
 export function getContextManager(): BrowserContextManager {
+  const desktopRequest = getActiveDesktopBrowserRequest();
+  if (desktopRequest !== undefined) {
+    return desktopRequest.contextManager;
+  }
   if (instancePool) {
     return instancePool.getBundle().contextManager;
   }
@@ -54,6 +73,14 @@ export function getContextManager(): BrowserContextManager {
     throw new Error("BrowserContextManager not initialized. Call initRuntime() first.");
   }
   return contextManager;
+}
+
+export function getCurrentBrowserInstanceId(): string {
+  const desktopRequest = getActiveDesktopBrowserRequest();
+  if (desktopRequest !== undefined) {
+    return desktopRequest.instanceId;
+  }
+  return instancePool?.getBundle().id ?? "default";
 }
 
 export function getSessionStore(): SessionStore {
@@ -86,6 +113,9 @@ export function getBrowserInstancePool(): BrowserInstancePool {
 }
 
 export async function ensureCurrentBundleStarted(): Promise<void> {
+  if (getActiveDesktopBrowserRequest() !== undefined) {
+    return;
+  }
   await getBrowserInstancePool().ensureBundleStarted();
 }
 
@@ -113,7 +143,7 @@ export function getCurrentBrowserBundle(): BrowserRuntimeBundle {
 }
 
 export function setRuntimeStateForTests(state: {
-  readonly runtime?: BrowserRuntime;
+  readonly runtime?: NativeBrowserRuntimePort;
   readonly contextManager?: BrowserContextManager;
   readonly sessionStore?: SessionStore;
   readonly instancePool?: BrowserInstancePool;
@@ -122,6 +152,10 @@ export function setRuntimeStateForTests(state: {
   runtime = state.runtime;
   contextManager = state.contextManager;
   sessionStore = state.sessionStore;
+  defaultSecurityConfig =
+    (typeof state.runtime?.getConfig === "function"
+      ? state.runtime.getConfig().security
+      : undefined) ?? state.instancePool?.listBundles()[0]?.config.security;
 }
 
 export async function shutdownRuntime(): Promise<void> {
@@ -134,6 +168,7 @@ export async function shutdownRuntime(): Promise<void> {
   contextManager = undefined;
   runtime = undefined;
   sessionStore = undefined;
+  defaultSecurityConfig = undefined;
   replyAuthorityKeysLoaded = false;
 
   if (currentInstancePool) {

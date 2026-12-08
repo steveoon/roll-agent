@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { toNamespacedPath } from "node:path";
 import { rgPath } from "@vscode/ripgrep";
+import { stripDesktopBrowserBridgeEnv } from "../../desktop-browser-bridge.ts";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -39,6 +40,7 @@ export function runRg(
       [...args],
       {
         cwd,
+        env: stripDesktopBrowserBridgeEnv(process.env),
         timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         maxBuffer: maxOutputBytes * 2,
         encoding: "utf8",

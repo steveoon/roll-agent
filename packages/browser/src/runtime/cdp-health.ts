@@ -5,6 +5,7 @@ export interface BrowserCdpHealth {
   readonly port?: number;
   readonly versionReachable: boolean;
   readonly listReachable: boolean;
+  readonly availableTabsCount?: number;
 }
 
 export type FetchCdpHealth = (
@@ -59,12 +60,46 @@ export async function probeBrowserRuntimeCdpHealth(
     "/json/version",
     timeoutMs,
   );
-  const listReachable = await probeCdpPath(fetchImpl, target.endpoint, "/json/list", timeoutMs);
+  const listProbe = await probeCdpList(fetchImpl, target.endpoint, timeoutMs);
   return {
     ...target,
     versionReachable,
-    listReachable,
+    listReachable: listProbe.reachable,
+    ...(listProbe.availableTabsCount !== undefined
+      ? { availableTabsCount: listProbe.availableTabsCount }
+      : {}),
   };
+}
+
+async function probeCdpList(
+  fetchImpl: FetchCdpHealth,
+  endpoint: string,
+  timeoutMs: number,
+): Promise<{ readonly reachable: boolean; readonly availableTabsCount?: number }> {
+  try {
+    const response = await fetchImpl(new URL("/json/list", endpoint), {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) {
+      return { reachable: false };
+    }
+    if (typeof response.json !== "function") {
+      return { reachable: true };
+    }
+    const payload: unknown = await response.json().catch(() => undefined);
+    if (!Array.isArray(payload)) {
+      return { reachable: true };
+    }
+    const availableTabsCount = payload.filter(
+      (entry) =>
+        typeof entry === "object" &&
+        entry !== null &&
+        (entry as Record<string, unknown>)["type"] === "page",
+    ).length;
+    return { reachable: true, availableTabsCount };
+  } catch {
+    return { reachable: false };
+  }
 }
 
 async function probeCdpPath(

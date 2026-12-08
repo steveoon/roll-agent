@@ -1,4 +1,5 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { stripDesktopBrowserBridgeEnv } from "@roll-agent/runtime/desktop-browser";
 import { getExecutionEnvironment } from "../execution-environment/index.ts";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -100,7 +101,10 @@ export interface McpClientManagerOptions {
 }
 
 export function buildStdioChildEnv(env?: Readonly<Record<string, string>>): Record<string, string> {
-  const baseEnv = { ...process.env, ...(env ?? {}) } as Record<string, string>;
+  const baseEnv = stripDesktopBrowserBridgeEnv({ ...process.env, ...(env ?? {}) }) as Record<
+    string,
+    string
+  >;
 
   return {
     ...baseEnv,

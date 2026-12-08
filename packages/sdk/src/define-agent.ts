@@ -13,8 +13,13 @@ import type {
   AnyToolDefinition,
   ListenOptions,
 } from "./types/index.ts";
-import { AgentGenerateTextOptionsSchema, createAgentLogger } from "./context.ts";
-import type { AgentContext, LogLevel } from "./context.ts";
+import {
+  AgentGenerateTextOptionsSchema,
+  DesktopBrowserHostContextSchema,
+  ROLL_DESKTOP_BROWSER_META_KEY,
+  createAgentLogger,
+} from "./context.ts";
+import type { AgentContext, AgentHostContext, LogLevel } from "./context.ts";
 import { getMcpCompatibleInputSchema, parseToolInput } from "./mcp-schema.ts";
 import { isStructuredToolError } from "./tool-error.ts";
 
@@ -361,8 +366,11 @@ export function registerTool(server: McpServer, tool: AnyToolDefinition, ctx: Ag
       ...(tool.annotations ? { annotations: tool.annotations } : {}),
       ...(Object.keys(metadata).length > 0 ? { _meta: metadata } : {}),
     },
-    async (params: unknown, extra: { signal: AbortSignal }) =>
-      await executeToolForMcp(tool, ctx, params, extra.signal),
+    async (params: unknown, extra: { signal: AbortSignal; _meta?: Record<string, unknown> }) =>
+      await executeToolForMcp(tool, ctx, params, {
+        signal: extra.signal,
+        ...(extra._meta !== undefined ? { meta: extra._meta } : {}),
+      }),
   );
 }
 
@@ -407,16 +415,65 @@ function extractToolResultImages(result: unknown): {
   return { payload, images };
 }
 
+export interface ExecuteToolForMcpOptions {
+  readonly signal?: AbortSignal;
+  readonly meta?: Readonly<Record<string, unknown>>;
+}
+
+function isAbortSignalLike(value: unknown): value is AbortSignal {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "aborted" in value &&
+    typeof (value as { aborted?: unknown }).aborted === "boolean"
+  );
+}
+
+function parseHostContextFromMeta(
+  meta: Readonly<Record<string, unknown>> | undefined,
+): AgentHostContext | undefined {
+  if (meta === undefined || !Object.hasOwn(meta, ROLL_DESKTOP_BROWSER_META_KEY)) {
+    return undefined;
+  }
+  const parsed = DesktopBrowserHostContextSchema.safeParse(meta[ROLL_DESKTOP_BROWSER_META_KEY]);
+  if (!parsed.success) {
+    return undefined;
+  }
+  return Object.freeze({
+    desktopBrowser: Object.freeze({
+      bridgeUrl: parsed.data.bridgeUrl,
+      authToken: parsed.data.authToken,
+      threadId: parsed.data.threadId,
+      ...(parsed.data.turnId !== undefined ? { turnId: parsed.data.turnId } : {}),
+    }),
+  });
+}
+
 export async function executeToolForMcp(
   tool: AnyToolDefinition,
   ctx: AgentContext,
   params: unknown,
-  signal?: AbortSignal,
+  signalOrOptions?: AbortSignal | ExecuteToolForMcpOptions,
 ): Promise<McpToolResult> {
   // Reject unsupported output contracts before any business effects, including direct calls.
   const appOutput = prepareAppOutput(tool);
   const parsedInput = await parseToolInput(tool.input, params);
-  const callCtx: AgentContext = signal === undefined ? ctx : { ...ctx, signal };
+  const options: ExecuteToolForMcpOptions =
+    signalOrOptions === undefined
+      ? {}
+      : isAbortSignalLike(signalOrOptions)
+        ? { signal: signalOrOptions }
+        : signalOrOptions;
+  const parsedHostContext = parseHostContextFromMeta(options.meta);
+  const effectiveHostContext = parsedHostContext ?? ctx.hostContext;
+  const callCtx: AgentContext =
+    options.signal === undefined && parsedHostContext === undefined
+      ? ctx
+      : {
+          ...ctx,
+          ...(options.signal !== undefined ? { signal: options.signal } : {}),
+          ...(effectiveHostContext !== undefined ? { hostContext: effectiveHostContext } : {}),
+        };
   try {
     const result = await (tool.execute as (input: unknown, ctx: AgentContext) => Promise<unknown>)(
       parsedInput,

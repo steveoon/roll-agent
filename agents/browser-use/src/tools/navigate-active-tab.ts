@@ -2,10 +2,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { AgentContext } from "@roll-agent/sdk";
 import { defineTool } from "@roll-agent/sdk";
 import type {
+  BrowserActionPolicyOptions,
   BrowserContextManager,
   BrowserInspectablePage,
   BrowserPageInfo,
-  BrowserRuntime,
+  NativeBrowserRuntimePort,
   NativeCdpController,
   Platform,
 } from "@roll-agent/browser";
@@ -19,6 +20,10 @@ import {
   createBrowserActionPolicyOptions,
 } from "../browser-security.ts";
 import { maybeBringToFront } from "../browser-foreground.ts";
+import {
+  createBoundPrimaryUnavailableError,
+  inspectBoundPrimaryPage,
+} from "../pages/bound-primary-page.ts";
 
 const NATIVE_NAVIGATION_READY_TIMEOUT_MS = 15_000;
 const NATIVE_NAVIGATION_READY_POLL_MS = 250;
@@ -112,13 +117,33 @@ function assertNavigationAllowed(url: string, platform: Platform | undefined): v
 
 async function resolveNativeNavigationTarget(
   ctxManager: BrowserContextManager,
-  runtime: BrowserRuntime,
+  runtime: NativeBrowserRuntimePort,
   deps: NavigateActiveTabDeps,
   url: string,
   logger: AgentContext["logger"],
 ): Promise<NativeNavigationTarget> {
   const inputPlatform = deps.detectPlatformFromUrl(url);
   const nativePages = await runtime.listNativePages();
+  const shouldActivate =
+    runtime.mode !== "desktop-bridge" || runtime.getConfig().security.foregroundPolicy === "always";
+
+  const boundPrimary = inspectBoundPrimaryPage(runtime, nativePages);
+  if (boundPrimary.kind === "revoked" || boundPrimary.kind === "closed") {
+    throw createBoundPrimaryUnavailableError(boundPrimary);
+  }
+  if (boundPrimary.kind === "present") {
+    logger.info("Reusing bound primary native page for navigation");
+    if (shouldActivate) {
+      await runtime.activateNativePage(boundPrimary.page.targetId);
+    }
+    if (inputPlatform) {
+      ctxManager.rememberNativePageSelection(inputPlatform, boundPrimary.page);
+    }
+    return {
+      page: boundPrimary.page,
+      ...(inputPlatform !== undefined ? { platform: inputPlatform } : {}),
+    };
+  }
 
   if (inputPlatform) {
     const matchedNative = nativePages.find((page) =>
@@ -126,7 +151,9 @@ async function resolveNativeNavigationTarget(
     );
     if (matchedNative) {
       logger.info(`Reusing native ${inputPlatform} page for navigation`);
-      await runtime.activateNativePage(matchedNative.targetId);
+      if (shouldActivate) {
+        await runtime.activateNativePage(matchedNative.targetId);
+      }
       ctxManager.rememberNativePageSelection(inputPlatform, matchedNative);
       return {
         page: matchedNative,
@@ -215,11 +242,18 @@ function hasReachedNavigationUrl(
 }
 
 async function navigateNativePageIfNeeded(
+  runtime: NativeBrowserRuntimePort,
   controller: NativeCdpController,
   page: BrowserInspectablePage,
   url: string,
+  actionOptions: BrowserActionPolicyOptions,
 ): Promise<void> {
   if (page.url === url) {
+    return;
+  }
+
+  if (runtime.navigateNativePage !== undefined) {
+    await runtime.navigateNativePage(page.targetId, url, actionOptions);
     return;
   }
 
@@ -227,7 +261,7 @@ async function navigateNativePageIfNeeded(
 }
 
 async function readRefreshedNativePage(
-  runtime: BrowserRuntime,
+  runtime: NativeBrowserRuntimePort,
   page: BrowserInspectablePage,
   state: NativePageLoadState,
 ): Promise<BrowserInspectablePage> {
@@ -271,13 +305,12 @@ export const navigateActiveTab = defineTool({
       input.url,
       ctx.logger,
     );
-    const controller = await runtime.connectNativePage(target.page, {
-      ...createBrowserActionPolicyOptions(ctx, runtime, {
-        approval: input.browserActionApproval,
-        approvedByConfirmation: guard.approvedByConfirmation,
-        logActions: false,
-      }),
+    const actionPolicyOptions = createBrowserActionPolicyOptions(ctx, runtime, {
+      approval: input.browserActionApproval,
+      approvedByConfirmation: guard.approvedByConfirmation,
+      logActions: false,
     });
+    const controller = await runtime.connectNativePage(target.page, actionPolicyOptions);
 
     try {
       await maybeBringToFront(
@@ -289,7 +322,13 @@ export const navigateActiveTab = defineTool({
         },
         { runtime },
       );
-      await navigateNativePageIfNeeded(controller, target.page, input.url);
+      await navigateNativePageIfNeeded(
+        runtime,
+        controller,
+        target.page,
+        input.url,
+        actionPolicyOptions,
+      );
       const loadState = await waitForNativePageReady(controller, deps, input.url, target.page.url);
       const finalPage = await readRefreshedNativePage(runtime, target.page, loadState);
       const detectedPlatform = target.platform ?? deps.detectPlatformFromUrl(finalPage.url);

@@ -9,7 +9,9 @@ import {
   readBrowserDocumentIdentity,
 } from "@roll-agent/browser";
 import type { NativeCdpFrameTree } from "@roll-agent/browser";
-import { getRuntime, getBrowserInstancePoolOrUndefined } from "../runtime-holder.ts";
+import { getCurrentBrowserInstanceId, getRuntime } from "../runtime-holder.ts";
+import { assertExplicitTabAccessible } from "../pages/bound-primary-page.ts";
+import { toStructuredDesktopBridgeError } from "../desktop-browser-session.ts";
 import { assertBrowserActionAllowed } from "../browser-security.ts";
 import { browserElementRefStore } from "../element-ref-store.ts";
 import { observeBrowserPage } from "../browser-observation.ts";
@@ -101,7 +103,7 @@ export async function operateBrowser(
       ? createSamplingProvider(ctx)
       : createJevProvider({ apiKey: apiKey!, model: input.model ?? "jev-latest" });
   const runtime = getRuntime();
-  const browserInstance = getBrowserInstancePoolOrUndefined()?.getBundle().id ?? "default";
+  const browserInstance = getCurrentBrowserInstanceId();
   const assertDomains = (): void => {
     signal.throwIfAborted();
     if (
@@ -121,6 +123,7 @@ export async function operateBrowser(
     (candidate) => candidate.targetId === input.pageId,
   );
   if (!page) {
+    assertExplicitTabAccessible(runtime, input.pageId);
     throw new StructuredToolError({ code: "not_found", message: "Browser page no longer exists" });
   }
   if (!input.allowedOrigins.includes(normalizeBrowserOrigin(page.url))) {
@@ -295,6 +298,10 @@ export async function operateBrowser(
       signal.aborted ? "执行已取消 · 已发出动作未回滚" : "执行中断 · 检查页面结果",
       "error",
     );
+    const desktopError = toStructuredDesktopBridgeError(error);
+    if (desktopError !== undefined) {
+      throw desktopError;
+    }
     throw error;
   } finally {
     driver?.close();

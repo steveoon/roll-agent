@@ -38,6 +38,11 @@ import {
 } from "./tool-execution-coordinator.ts";
 import { executeWithToolApproval } from "./tool-approval-continuation.ts";
 import { currentObservationModelOutput } from "../engine/observation-projection.ts";
+import {
+  DESKTOP_BROWSER_TARGET_AGENT_NAME,
+  ROLL_DESKTOP_BROWSER_META_KEY,
+  type DesktopBrowserToolMeta,
+} from "../desktop-browser-bridge.ts";
 
 export {
   readExecutionTimeoutMs,
@@ -80,6 +85,14 @@ export interface ToolBridgeContext {
   readonly requestApproval: (request: ApprovalRequest) => Promise<ApprovalDecision>;
   readonly coordinator?: ToolExecutionCoordinator;
   readonly approvalMemory?: SessionApprovalMemory;
+  /**
+   * 仅当目标 Agent 为 browser-use-agent 时，按请求实时解析受信任宿主 Desktop Browser 桥接上下文，
+   * 经 MCP 请求级 `_meta["roll/desktopBrowser"]` 透传，避免进入模型 arguments 或全局环境变量。
+   * 返回 `undefined` 表示当前对话未启用或宿主明确路由为外部 Chrome。
+   */
+  readonly resolveDesktopBrowserContext?: (options?: {
+    readonly signal?: AbortSignal;
+  }) => DesktopBrowserToolMeta | undefined | Promise<DesktopBrowserToolMeta | undefined>;
 }
 
 interface ApprovalDisplayOptions {
@@ -561,12 +574,38 @@ export function buildAgentToolset(
                 annotations,
                 ctx,
                 signal: options.abortSignal,
-                call: async (callArgs) =>
-                  await client.callTool(
-                    { name: agentTool.name, arguments: callArgs },
+                call: async (callArgs) => {
+                  const desktopBrowser =
+                    agentName === DESKTOP_BROWSER_TARGET_AGENT_NAME
+                      ? await ctx.resolveDesktopBrowserContext?.(
+                          options.abortSignal !== undefined
+                            ? { signal: options.abortSignal }
+                            : undefined,
+                        )
+                      : undefined;
+                  const meta =
+                    desktopBrowser !== undefined
+                      ? {
+                          [ROLL_DESKTOP_BROWSER_META_KEY]: {
+                            bridgeUrl: desktopBrowser.bridgeUrl,
+                            authToken: desktopBrowser.authToken,
+                            threadId: desktopBrowser.threadId,
+                            ...(desktopBrowser.turnId !== undefined
+                              ? { turnId: desktopBrowser.turnId }
+                              : {}),
+                          },
+                        }
+                      : undefined;
+                  return await client.callTool(
+                    {
+                      name: agentTool.name,
+                      arguments: callArgs,
+                      ...(meta !== undefined ? { _meta: meta } : {}),
+                    },
                     undefined,
                     requestOptions,
-                  ),
+                  );
+                },
               });
             },
           );

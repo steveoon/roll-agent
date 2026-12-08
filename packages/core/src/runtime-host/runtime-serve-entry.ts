@@ -1,5 +1,6 @@
 import "../cli/default-node-env.ts";
 import { resolve } from "node:path";
+import { captureDesktopBrowserBridgeConfigFromEnv } from "@roll-agent/runtime/desktop-browser";
 import { startPerfSpan } from "@roll-agent/runtime/perf-trace";
 import { loadConfig } from "../config/loader.ts";
 import { loadRuntimeConfig, resolveRuntimeConfigContext } from "../config/runtime-context.ts";
@@ -94,6 +95,7 @@ export function parseRuntimeServeArgv(argv: readonly string[]): ParsedRuntimeSer
 export async function runRuntimeServeEntry(
   argv: readonly string[] = process.argv.slice(2),
 ): Promise<void> {
+  captureDesktopBrowserBridgeConfigFromEnv();
   setLogLevel(resolveLogLevelFromArgv(argv));
   getExecutionEnvironment();
 

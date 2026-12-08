@@ -13,6 +13,7 @@ import { WorkflowStore, workflowDraftSchema, workflowStatusSchema } from "../wor
 import type { StoredWorkflow } from "../workflows/store.ts";
 import { validateParameters } from "../workflows/parameters.ts";
 import { getRuntime } from "../runtime-holder.ts";
+import { assertExplicitTabAccessible } from "../pages/bound-primary-page.ts";
 import {
   approveToolAction,
   createToolActionApprovalRequest,
@@ -77,10 +78,12 @@ const defaults: WorkflowDependencies = {
   execute: async (input, ctx, options) =>
     await (await import("../browser-execution.ts")).executeBrowserTool(input, ctx, options),
   readPageUrl: async (pageId) => {
-    const page = (await getRuntime().listNativePages()).find(
+    const runtime = getRuntime();
+    const page = (await runtime.listNativePages()).find(
       (candidate) => candidate.targetId === pageId,
     );
     if (!page) {
+      assertExplicitTabAccessible(runtime, pageId);
       throw new StructuredToolError({
         code: "not_found",
         message: "Workflow page was not found; select an existing page",

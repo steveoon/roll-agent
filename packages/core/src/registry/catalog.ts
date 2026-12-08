@@ -16,20 +16,15 @@ export const OFFICIAL_AGENT_CATALOG = [
     packageName: "@roll-agent/browser-use-agent",
     skillName: "browser-use-agent",
     description:
-      "浏览器操控 Agent。控制浏览器操作招聘平台：读取消息、发送签名回复、筛选候选人，并提供通用 AX snapshot 与元素点击/输入能力。",
-    requiredEnv: [
-      "REPLY_AUTHORITY_URL",
-      "REPLY_AUTHORITY_BEARER_TOKEN",
-      "REPLY_AUTHORITY_KEYS_URL",
-      "RECRUITMENT_EVENTS_DEFAULT_AGENT_ID",
-      "RECRUITMENT_EVENTS_API_TOKEN",
-    ],
+      "浏览器操控 Agent。提供通用网页浏览、AX snapshot 与元素点击/输入、受控脚本执行，并可选支持 BOSS 直聘消息读取、签名回复与候选人筛选。",
+    requiredEnv: [],
   },
   {
     shortName: "smart-reply",
     packageName: "@roll-agent/smart-reply-agent",
     skillName: "smart-reply-agent",
-    description: "招聘智能回复 Agent。根据候选人消息和上下文，向 Reply Authority Service 请求已签名回复。",
+    description:
+      "招聘智能回复 Agent。根据候选人消息和上下文，向 Reply Authority Service 请求已签名回复。",
     requiredEnv: ["REPLY_AUTHORITY_URL", "REPLY_AUTHORITY_BEARER_TOKEN"],
   },
   {

@@ -1,0 +1,867 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo, Socket } from "node:net";
+import { afterEach, describe, it } from "node:test";
+import { AuthenticatedWebSocket } from "./authenticated-websocket.ts";
+import { DesktopBridgeAdapter, createDesktopBridgeThreadState } from "./desktop-bridge-adapter.ts";
+import {
+  DESKTOP_BRIDGE_ERROR_CODES,
+  DesktopBridgeError,
+  parseDesktopBridgeErrorPayload,
+} from "./desktop-bridge-error.ts";
+
+const WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+interface MockTab {
+  tabId: string;
+  url: string;
+  title: string;
+  boundPrimary?: boolean;
+  active?: boolean;
+}
+
+interface RecordedRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly authorization?: string;
+  readonly threadId?: string;
+  readonly turnId?: string;
+  readonly body?: unknown;
+}
+
+interface RecordedCdpCommand {
+  readonly tabId: string;
+  readonly threadId?: string;
+  readonly turnId?: string;
+  readonly method: string;
+  readonly params?: Record<string, unknown>;
+}
+
+function encodeServerWsFrame(opcode: number, payload: Buffer): Buffer {
+  const len = payload.length;
+  let header: Buffer;
+  if (len < 126) {
+    header = Buffer.alloc(2);
+    header[0] = 0x80 | opcode;
+    header[1] = len;
+  } else if (len < 65_536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+function encodeServerTextFrame(text: string): Buffer {
+  return encodeServerWsFrame(0x1, Buffer.from(text, "utf8"));
+}
+
+function encodeServerCloseFrame(code: number, reason: string): Buffer {
+  const reasonBuf = Buffer.from(reason, "utf8");
+  const payload = Buffer.alloc(2 + reasonBuf.length);
+  payload.writeUInt16BE(code, 0);
+  reasonBuf.copy(payload, 2);
+  return encodeServerWsFrame(0x8, payload);
+}
+
+function attachMockWsFrameReader(
+  socket: Socket,
+  onTextMessage: (text: string) => void,
+  onCloseFrame?: (payload: Buffer) => void,
+): void {
+  let buffer = Buffer.alloc(0);
+  socket.on("data", (chunk: Buffer) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 2) {
+      const byte0 = buffer[0] ?? 0;
+      const byte1 = buffer[1] ?? 0;
+      const opcode = byte0 & 0x0f;
+      const masked = (byte1 & 0x80) !== 0;
+      let length = byte1 & 0x7f;
+      let offset = 2;
+      if (length === 126) {
+        if (buffer.length < 4) return;
+        length = buffer.readUInt16BE(2);
+        offset = 4;
+      } else if (length === 127) {
+        if (buffer.length < 10) return;
+        length = Number(buffer.readBigUInt64BE(2));
+        offset = 10;
+      }
+      const maskLen = masked ? 4 : 0;
+      if (buffer.length < offset + maskLen + length) return;
+      const mask = masked ? buffer.subarray(offset, offset + 4) : undefined;
+      offset += maskLen;
+      const rawPayload = buffer.subarray(offset, offset + length);
+      buffer = buffer.subarray(offset + length);
+      const payload = Buffer.alloc(rawPayload.length);
+      for (let i = 0; i < rawPayload.length; i += 1) {
+        payload[i] = mask ? (rawPayload[i] ?? 0) ^ (mask[i % 4] ?? 0) : (rawPayload[i] ?? 0);
+      }
+      if (opcode === 0x8) {
+        onCloseFrame?.(payload);
+        socket.end();
+        return;
+      }
+      if (opcode === 0x9) {
+        socket.write(encodeServerWsFrame(0xa, payload));
+        continue;
+      }
+      if (opcode === 0x1) {
+        onTextMessage(payload.toString("utf8"));
+      }
+    }
+  });
+}
+
+class MockDesktopBridgeServer {
+  readonly requests: RecordedRequest[] = [];
+  readonly cdpCommands: RecordedCdpCommand[] = [];
+  readonly receivedCloseFrames: Buffer[] = [];
+  readonly sockets = new Set<Socket>();
+  readonly tabsByThread = new Map<string, MockTab[]>();
+  readonly revokedTabsByThread = new Map<string, Set<string>>();
+  readonly tabsResponseExtrasByThread = new Map<string, Record<string, unknown>>();
+  authToken: string;
+  onCdpCommand?:
+    | ((
+        command: RecordedCdpCommand & { readonly id: number },
+        socket: Socket,
+      ) => Record<string, unknown> | "handled")
+    | undefined;
+  onWsUpgrade?: ((req: IncomingMessage, tabId: string, socket: Socket) => boolean) | undefined;
+
+  private server: Server | undefined;
+  private baseUrl = "";
+
+  constructor(authToken = "bridge-secret-token") {
+    this.authToken = authToken;
+  }
+
+  get url(): string {
+    return this.baseUrl;
+  }
+
+  async start(host: "127.0.0.1" | "::1" = "127.0.0.1"): Promise<void> {
+    const server = createServer((req, res) => {
+      this.handleHttp(req, res).catch(() => {});
+    });
+    server.on("upgrade", (req, socket) => {
+      this.handleUpgrade(req, socket as Socket);
+    });
+    this.server = server;
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error): void => {
+        server.off("listening", onListening);
+        reject(error);
+      };
+      const onListening = (): void => {
+        server.off("error", onError);
+        resolve();
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(0, host);
+    });
+    const port = (server.address() as AddressInfo).port;
+    this.baseUrl =
+      host === "::1" ? `http://[::1]:${String(port)}` : `http://127.0.0.1:${String(port)}`;
+  }
+
+  async stop(): Promise<void> {
+    for (const socket of this.sockets) {
+      socket.destroy();
+    }
+    this.sockets.clear();
+    const server = this.server;
+    this.server = undefined;
+    if (server?.listening) {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  private async readJsonBody(req: IncomingMessage): Promise<unknown> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer));
+    }
+    const text = Buffer.concat(chunks).toString("utf8").trim();
+    if (text.length === 0) return undefined;
+    return JSON.parse(text) as unknown;
+  }
+
+  private async handleHttp(
+    req: IncomingMessage,
+    res: import("node:http").ServerResponse,
+  ): Promise<void> {
+    const method = req.method ?? "GET";
+    const path = req.url ?? "/";
+    const authorization =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
+    const threadId =
+      typeof req.headers["x-roll-thread-id"] === "string"
+        ? req.headers["x-roll-thread-id"]
+        : undefined;
+    const turnId =
+      typeof req.headers["x-roll-turn-id"] === "string" ? req.headers["x-roll-turn-id"] : undefined;
+    const body = method === "POST" ? await this.readJsonBody(req) : undefined;
+
+    this.requests.push({
+      method,
+      path,
+      ...(authorization !== undefined ? { authorization } : {}),
+      ...(threadId !== undefined ? { threadId } : {}),
+      ...(turnId !== undefined ? { turnId } : {}),
+      ...(body !== undefined ? { body } : {}),
+    });
+
+    if (authorization !== `Bearer ${this.authToken}`) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ code: "UNAUTHORIZED", message: "Invalid bearer token" }));
+      return;
+    }
+    if (!threadId) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ code: "FORBIDDEN", message: "Missing thread id" }));
+      return;
+    }
+
+    const tabs = this.tabsByThread.get(threadId) ?? [];
+    const revoked = this.revokedTabsByThread.get(threadId) ?? new Set<string>();
+
+    if (method === "GET" && path === "/v1/tabs") {
+      const extras = this.tabsResponseExtrasByThread.get(threadId) ?? {};
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          tabs,
+          ...(revoked.size > 0 ? { revokedTabIds: [...revoked] } : {}),
+          ...extras,
+        }),
+      );
+      return;
+    }
+
+    if (method === "POST" && path === "/v1/tabs") {
+      const payload = (body ?? {}) as Record<string, unknown>;
+      const url = typeof payload["url"] === "string" ? payload["url"] : "about:blank";
+      const created: MockTab = {
+        tabId: `tab-created-${String(tabs.length + 1)}`,
+        url,
+        title: `Title for ${url}`,
+        boundPrimary: tabs.length === 0,
+      };
+      tabs.push(created);
+      this.tabsByThread.set(threadId, tabs);
+      res.writeHead(201, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ tab: created }));
+      return;
+    }
+
+    const activateMatch = /^\/v1\/tabs\/([^/]+)\/activate$/.exec(path);
+    if (method === "POST" && activateMatch?.[1]) {
+      const tabId = decodeURIComponent(activateMatch[1]);
+      if (revoked.has(tabId)) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ code: "TAB_REVOKED", message: "Tab revoked by user", tabId }));
+        return;
+      }
+      const tab = tabs.find((item) => item.tabId === tabId);
+      if (!tab) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ code: "TAB_NOT_FOUND", message: "Tab not found", tabId }));
+        return;
+      }
+      for (const item of tabs) {
+        item.active = item.tabId === tabId;
+      }
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    const navigateMatch = /^\/v1\/tabs\/([^/]+)\/navigate$/.exec(path);
+    if (method === "POST" && navigateMatch?.[1]) {
+      const tabId = decodeURIComponent(navigateMatch[1]);
+      if (revoked.has(tabId)) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ code: "TAB_REVOKED", message: "Tab revoked by user", tabId }));
+        return;
+      }
+      const tab = tabs.find((item) => item.tabId === tabId);
+      if (!tab) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ code: "TAB_NOT_FOUND", message: "Tab not found", tabId }));
+        return;
+      }
+      const payload = (body ?? {}) as Record<string, unknown>;
+      if (typeof payload["url"] === "string") {
+        tab.url = payload["url"];
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ tab }));
+      return;
+    }
+
+    const deleteMatch = /^\/v1\/tabs\/([^/]+)$/.exec(path);
+    if (method === "DELETE" && deleteMatch?.[1]) {
+      const tabId = decodeURIComponent(deleteMatch[1]);
+      const index = tabs.findIndex((item) => item.tabId === tabId);
+      if (index === -1) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ code: "TAB_NOT_FOUND", message: "Tab not found", tabId }));
+        return;
+      }
+      tabs.splice(index, 1);
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ code: "NOT_FOUND", message: `Unknown path ${path}` }));
+  }
+
+  private handleUpgrade(req: IncomingMessage, socket: Socket): void {
+    this.sockets.add(socket);
+    socket.on("close", () => this.sockets.delete(socket));
+
+    const path = req.url ?? "";
+    const match = /^\/v1\/tabs\/([^/]+)\/cdp$/.exec(path);
+    const authorization =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
+    const threadId =
+      typeof req.headers["x-roll-thread-id"] === "string"
+        ? req.headers["x-roll-thread-id"]
+        : undefined;
+    const turnId =
+      typeof req.headers["x-roll-turn-id"] === "string" ? req.headers["x-roll-turn-id"] : undefined;
+
+    if (!match?.[1]) {
+      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+
+    const tabId = decodeURIComponent(match[1]);
+    if (authorization !== `Bearer ${this.authToken}` || !threadId) {
+      const body = JSON.stringify({ code: "UNAUTHORIZED", message: "Invalid WS credentials" });
+      socket.write(
+        `HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\nConnection: close\r\n\r\n${body}`,
+      );
+      socket.destroy();
+      return;
+    }
+
+    if (this.onWsUpgrade?.(req, tabId, socket) === true) {
+      return;
+    }
+
+    const revoked = this.revokedTabsByThread.get(threadId);
+    if (revoked?.has(tabId)) {
+      const body = JSON.stringify({
+        code: "TAB_REVOKED",
+        message: "User took over tab",
+        tabId,
+      });
+      socket.write(
+        `HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\nConnection: close\r\n\r\n${body}`,
+      );
+      socket.destroy();
+      return;
+    }
+
+    const wsKey = req.headers["sec-websocket-key"];
+    if (typeof wsKey !== "string") {
+      socket.destroy();
+      return;
+    }
+    const accept = createHash("sha1").update(`${wsKey}${WS_MAGIC_GUID}`).digest("base64");
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\n" +
+        "Upgrade: websocket\r\n" +
+        "Connection: Upgrade\r\n" +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+
+    attachMockWsFrameReader(
+      socket,
+      (text) => {
+        const message = JSON.parse(text) as {
+          id: number;
+          method: string;
+          params?: Record<string, unknown>;
+        };
+        const record: RecordedCdpCommand = {
+          tabId,
+          ...(threadId !== undefined ? { threadId } : {}),
+          ...(turnId !== undefined ? { turnId } : {}),
+          method: message.method,
+          ...(message.params !== undefined ? { params: message.params } : {}),
+        };
+        this.cdpCommands.push(record);
+
+        const custom = this.onCdpCommand?.({ ...record, id: message.id }, socket);
+        if (custom === "handled") {
+          return;
+        }
+        if (custom !== undefined) {
+          socket.write(encodeServerTextFrame(JSON.stringify({ id: message.id, result: custom })));
+          return;
+        }
+
+        if (message.method === "Runtime.evaluate") {
+          const tabs = this.tabsByThread.get(threadId) ?? [];
+          const tab = tabs.find((item) => item.tabId === tabId);
+          const expr = String(message.params?.["expression"] ?? "");
+          const value = expr.includes("location.href")
+            ? (tab?.url ?? "about:blank")
+            : expr.includes("document.title")
+              ? (tab?.title ?? "")
+              : { ok: true, tabId };
+          socket.write(
+            encodeServerTextFrame(
+              JSON.stringify({
+                id: message.id,
+                result: { result: { type: typeof value, value } },
+              }),
+            ),
+          );
+          return;
+        }
+
+        socket.write(encodeServerTextFrame(JSON.stringify({ id: message.id, result: {} })));
+      },
+      (closePayload) => {
+        this.receivedCloseFrames.push(closePayload);
+      },
+    );
+  }
+}
+
+describe("DesktopBridgeAdapter", () => {
+  let bridge: MockDesktopBridgeServer | undefined;
+
+  afterEach(async () => {
+    if (bridge) {
+      await bridge.stop();
+      bridge = undefined;
+    }
+  });
+
+  it("exercises all 6 Desktop Bridge endpoints with required headers, omits partition, and blocks Playwright", async () => {
+    bridge = new MockDesktopBridgeServer("secret-123");
+    bridge.tabsByThread.set("thread-1", [
+      {
+        tabId: "tab-a",
+        url: "https://example.com/a",
+        title: "Tab A",
+        boundPrimary: true,
+        active: false,
+      },
+    ]);
+    await bridge.start();
+
+    const adapter = new DesktopBridgeAdapter({
+      bridgeUrl: bridge.url,
+      authToken: "secret-123",
+      threadId: "thread-1",
+      turnId: "turn-42",
+      threadState: createDesktopBridgeThreadState(),
+    });
+
+    // 1) GET /v1/tabs
+    const pages = await adapter.listNativePages();
+    assert.equal(pages.length, 1);
+    assert.equal(pages[0]?.targetId, "tab-a");
+    assert.equal(pages[0]?.boundPrimary, true);
+    assert.equal(adapter.isRunning(), true);
+    assert.equal(adapter.isPlaywrightConnected(), false);
+
+    // 2) POST /v1/tabs — 严禁传 partition
+    const created = await adapter.openNativePage("https://example.com/new");
+    assert.equal(created.url, "https://example.com/new");
+    const postTabsReq = bridge.requests.find((r) => r.method === "POST" && r.path === "/v1/tabs");
+    assert.deepEqual(postTabsReq?.body, { url: "https://example.com/new" });
+    assert.equal(
+      Object.hasOwn((postTabsReq?.body ?? {}) as Record<string, unknown>, "partition"),
+      false,
+    );
+
+    // 3) POST /v1/tabs/:tabId/activate
+    await adapter.activateNativePage("tab-a");
+
+    // 4) POST /v1/tabs/:tabId/navigate
+    const navigated = await adapter.navigateNativePage("tab-a", "https://example.com/updated");
+    assert.equal(navigated.url, "https://example.com/updated");
+
+    // 5) WS /v1/tabs/:tabId/cdp
+    const controller = await adapter.connectNativePage("tab-a");
+    try {
+      const currentUrl = await controller.evaluateJson<string>("location.href");
+      assert.equal(currentUrl, "https://example.com/updated");
+    } finally {
+      controller.close();
+    }
+    assert.equal(bridge.cdpCommands[0]?.tabId, "tab-a");
+    assert.equal(bridge.cdpCommands[0]?.threadId, "thread-1");
+    assert.equal(bridge.cdpCommands[0]?.turnId, "turn-42");
+
+    // 6) DELETE /v1/tabs/:tabId
+    await adapter.closeNativePage(created.targetId);
+
+    // 校验所有 HTTP 请求均携带 Authorization / X-Roll-Thread-Id / X-Roll-Turn-Id，且零 /json/version
+    assert.equal(
+      bridge.requests.every(
+        (r) =>
+          r.authorization === "Bearer secret-123" &&
+          r.threadId === "thread-1" &&
+          r.turnId === "turn-42",
+      ),
+      true,
+    );
+    assert.equal(
+      bridge.requests.some(
+        (r) => r.path.includes("/json/version") || r.path.includes("/json/list"),
+      ),
+      false,
+    );
+
+    // getNativePageWindowState 不探测 /json/version，直接返回 unknown
+    assert.equal(await adapter.getNativePageWindowState("tab-a"), "unknown");
+
+    // getBrowser 严禁暴露 Playwright connectOverCDP
+    await assert.rejects(
+      () => adapter.getBrowser(),
+      (error: unknown) => {
+        assert.ok(error instanceof DesktopBridgeError);
+        assert.equal(error.code, DESKTOP_BRIDGE_ERROR_CODES.playwrightUnsupported);
+        return true;
+      },
+    );
+  });
+
+  it("propagates structured TAB_REVOKED and DEBUGGER_DETACHED_BY_USER errors from HTTP, WS handshake, and CDP stream", async () => {
+    bridge = new MockDesktopBridgeServer("secret-err");
+    bridge.tabsByThread.set("thread-err", [
+      { tabId: "tab-1", url: "https://example.com/1", title: "Tab 1", boundPrimary: true },
+    ]);
+    await bridge.start();
+
+    const threadState = createDesktopBridgeThreadState();
+    const adapter = new DesktopBridgeAdapter({
+      bridgeUrl: bridge.url,
+      authToken: "secret-err",
+      threadId: "thread-err",
+      threadState,
+    });
+
+    // (1) WS 流中收到 Inspector.detached (canceled_by_user) -> DEBUGGER_DETACHED_BY_USER
+    bridge.onCdpCommand = (_cmd, socket) => {
+      socket.write(
+        encodeServerTextFrame(
+          JSON.stringify({
+            method: "Inspector.detached",
+            params: { reason: "canceled_by_user" },
+          }),
+        ),
+      );
+      return "handled";
+    };
+    const controller1 = await adapter.connectNativePage({
+      targetId: "tab-1",
+      type: "page",
+      url: "https://example.com/1",
+      title: "Tab 1",
+    });
+    await assert.rejects(
+      () => controller1.evaluateJson("location.href"),
+      (error: unknown) => {
+        assert.ok(error instanceof DesktopBridgeError);
+        assert.equal(error.code, DESKTOP_BRIDGE_ERROR_CODES.debuggerDetachedByUser);
+        return true;
+      },
+    );
+    controller1.close();
+
+    // (2) WS 服务端以 TAB_REVOKED close reason 关闭连接 -> 记录 revokedTabIds 并透传 TAB_REVOKED
+    bridge.onCdpCommand = (_cmd, socket) => {
+      socket.write(encodeServerCloseFrame(4003, "TAB_REVOKED: user took over"));
+      return "handled";
+    };
+    const controller2 = await adapter.connectNativePage({
+      targetId: "tab-1",
+      type: "page",
+      url: "https://example.com/1",
+      title: "Tab 1",
+    });
+    await assert.rejects(
+      () => controller2.evaluateJson("location.href"),
+      (error: unknown) => {
+        assert.ok(error instanceof DesktopBridgeError);
+        assert.equal(error.code, DESKTOP_BRIDGE_ERROR_CODES.tabRevoked);
+        return true;
+      },
+    );
+    controller2.close();
+    assert.equal(threadState.revokedTabIds.has("tab-1"), true);
+
+    // (3) WS 握手 403 返回 TAB_REVOKED JSON
+    bridge.revokedTabsByThread.set("thread-err", new Set(["tab-1"]));
+    bridge.onCdpCommand = undefined;
+    await assert.rejects(
+      () =>
+        adapter.connectNativePage({
+          targetId: "tab-1",
+          type: "page",
+          url: "https://example.com/1",
+          title: "Tab 1",
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof DesktopBridgeError);
+        assert.equal(error.code, DESKTOP_BRIDGE_ERROR_CODES.tabRevoked);
+        return true;
+      },
+    );
+  });
+
+  it("ignores ordinary CDP events whose params contain TAB_REVOKED or DEBUGGER_DETACHED_BY_USER text, while honoring explicit bridge interrupt events", async () => {
+    // 1) 单元测试 parseDesktopBridgeErrorPayload 对普通 CDP 事件严格返回 undefined
+    assert.equal(
+      parseDesktopBridgeErrorPayload({
+        method: "Page.javascriptDialogOpening",
+        params: { message: "TAB_REVOKED", url: "https://example.com" },
+      }),
+      undefined,
+    );
+    assert.equal(
+      parseDesktopBridgeErrorPayload({
+        method: "Log.entryAdded",
+        params: {
+          code: "TAB_REVOKED",
+          message: "DEBUGGER_DETACHED_BY_USER",
+        },
+      }),
+      undefined,
+    );
+    assert.equal(
+      parseDesktopBridgeErrorPayload({
+        method: "DesktopBridge.interrupted",
+        params: { code: "TAB_REVOKED", message: "revoked by host" },
+      })?.code,
+      DESKTOP_BRIDGE_ERROR_CODES.tabRevoked,
+    );
+    assert.equal(
+      parseDesktopBridgeErrorPayload({
+        method: "DesktopBridge.error",
+        params: { code: "DEBUGGER_DETACHED_BY_USER" },
+      })?.code,
+      DESKTOP_BRIDGE_ERROR_CODES.debuggerDetachedByUser,
+    );
+
+    // 2) 真实 WS 流中先发普通 CDP 事件（含 TAB_REVOKED 文本），再响应正常结果：连接不断且不污染 revokedTabIds
+    bridge = new MockDesktopBridgeServer("secret-events");
+    bridge.tabsByThread.set("thread-events", [
+      { tabId: "tab-safe", url: "https://example.com/safe", title: "Safe", boundPrimary: true },
+    ]);
+    await bridge.start();
+
+    const threadState = createDesktopBridgeThreadState();
+    const adapter = new DesktopBridgeAdapter({
+      bridgeUrl: bridge.url,
+      authToken: "secret-events",
+      threadId: "thread-events",
+      threadState,
+    });
+
+    bridge.onCdpCommand = (cmd, socket) => {
+      socket.write(
+        encodeServerTextFrame(
+          JSON.stringify({
+            method: "Page.javascriptDialogOpening",
+            params: { message: "Warning: TAB_REVOKED in webpage alert!", type: "alert" },
+          }),
+        ),
+      );
+      socket.write(
+        encodeServerTextFrame(
+          JSON.stringify({
+            method: "Log.entryAdded",
+            params: {
+              message: "DEBUGGER_DETACHED_BY_USER logged by page",
+              code: "TAB_REVOKED",
+            },
+          }),
+        ),
+      );
+      socket.write(
+        encodeServerTextFrame(
+          JSON.stringify({
+            id: cmd.id,
+            result: { result: { type: "string", value: "https://example.com/safe" } },
+          }),
+        ),
+      );
+      return "handled";
+    };
+
+    const controller = await adapter.connectNativePage("tab-safe");
+    try {
+      const href = await controller.evaluateJson<string>("location.href");
+      assert.equal(href, "https://example.com/safe");
+      assert.equal(threadState.revokedTabIds.size, 0);
+
+      // 发送明确约定的 DesktopBridge.interrupted 事件仍会立即中断并标记 revokedTabIds
+      bridge.onCdpCommand = (_cmd, socket) => {
+        socket.write(
+          encodeServerTextFrame(
+            JSON.stringify({
+              method: "DesktopBridge.interrupted",
+              params: { code: "TAB_REVOKED", message: "Host revoked tab" },
+            }),
+          ),
+        );
+        return "handled";
+      };
+      await assert.rejects(
+        () => controller.evaluateJson("document.title"),
+        (error: unknown) => {
+          assert.ok(error instanceof DesktopBridgeError);
+          assert.equal(error.code, DESKTOP_BRIDGE_ERROR_CODES.tabRevoked);
+          return true;
+        },
+      );
+      assert.equal(threadState.revokedTabIds.has("tab-safe"), true);
+    } finally {
+      controller.close();
+    }
+  });
+
+  it("clears cached boundPrimaryTabId when GET /v1/tabs returns boundPrimaryTabId: null (without boundPrimaryClosed: true)", async () => {
+    bridge = new MockDesktopBridgeServer("secret-unbind");
+    bridge.tabsByThread.set("thread-unbind", [
+      { tabId: "tab-a", url: "https://example.com/a", title: "A", boundPrimary: true },
+      { tabId: "tab-b", url: "https://example.com/b", title: "B", boundPrimary: false },
+    ]);
+    await bridge.start();
+
+    const threadState = createDesktopBridgeThreadState();
+    const adapter = new DesktopBridgeAdapter({
+      bridgeUrl: bridge.url,
+      authToken: "secret-unbind",
+      threadId: "thread-unbind",
+      threadState,
+    });
+
+    await adapter.listNativePages();
+    assert.equal(adapter.getBoundPrimaryTabState().boundPrimaryTabId, "tab-a");
+    assert.equal(adapter.getBoundPrimaryTabState().missingPrimaryTab, false);
+
+    // 宿主显式解除主目标绑定（boundPrimaryTabId: null 且 boundPrimaryClosed !== true）
+    bridge.tabsByThread.set("thread-unbind", [
+      { tabId: "tab-b", url: "https://example.com/b", title: "B", boundPrimary: false },
+    ]);
+    bridge.tabsResponseExtrasByThread.set("thread-unbind", { boundPrimaryTabId: null });
+
+    await adapter.listNativePages();
+    assert.equal(adapter.getBoundPrimaryTabState().boundPrimaryTabId, undefined);
+    assert.equal(adapter.getBoundPrimaryTabState().missingPrimaryTab, false);
+
+    // 若宿主同时声明 boundPrimaryClosed: true，仍应保留 missingPrimaryTab=true
+    bridge.tabsResponseExtrasByThread.set("thread-unbind", {
+      boundPrimaryTabId: null,
+      boundPrimaryClosed: true,
+    });
+    await adapter.listNativePages();
+    assert.equal(adapter.getBoundPrimaryTabState().missingPrimaryTab, true);
+  });
+
+  it("supports IPv6 [::1] WS handshake, truncates UTF-8 close reasons to <=123 bytes, and caps non-101 response bodies at 64KB", async () => {
+    bridge = new MockDesktopBridgeServer("secret-v6");
+    bridge.tabsByThread.set("thread-v6", [
+      { tabId: "tab-v6", url: "https://example.com/ipv6", title: "IPv6 Tab", boundPrimary: true },
+    ]);
+    await bridge.start("::1");
+
+    const adapter = new DesktopBridgeAdapter({
+      bridgeUrl: bridge.url,
+      authToken: "secret-v6",
+      threadId: "thread-v6",
+      turnId: "turn-v6",
+    });
+
+    // 1) 真实 ws://[::1]:port 握手与 CDP 往返
+    const pages = await adapter.listNativePages();
+    assert.equal(pages.length, 1);
+    const controller = await adapter.connectNativePage("tab-v6");
+    try {
+      const url = await controller.evaluateJson<string>("location.href");
+      assert.equal(url, "https://example.com/ipv6");
+    } finally {
+      controller.close();
+    }
+
+    // 2) close() 超长中文 UTF-8 reason 必须安全截断在 <=123 字节且无损坏 UTF-8 字符
+    const wsUrl = bridge.url.replace(/^http:/, "ws:") + "/v1/tabs/tab-v6/cdp";
+    const ws = new AuthenticatedWebSocket(wsUrl, {
+      headers: {
+        Authorization: "Bearer secret-v6",
+        "X-Roll-Thread-Id": "thread-v6",
+      },
+      tabId: "tab-v6",
+    });
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve());
+      ws.addEventListener("error", (event) => reject(event.error ?? new Error("ws error")));
+    });
+    const prevCloseCount = bridge.receivedCloseFrames.length;
+    ws.close(1000, "中文测试原因".repeat(20)); // 360 字节 > 123 字节
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const closePayload = bridge.receivedCloseFrames[prevCloseCount];
+    assert.ok(closePayload !== undefined);
+    assert.ok(
+      closePayload.length <= 125,
+      `close frame payload should be <=125 bytes, got ${closePayload.length}`,
+    );
+    const reasonBuf = closePayload.subarray(2);
+    assert.ok(reasonBuf.length <= 123);
+    assert.equal(reasonBuf.toString("utf8").includes("\ufffd"), false);
+
+    // 3) 非 101 握手响应体超过 64KB 时立即截断保护，避免无界缓冲
+    const oversizedBody = "x".repeat(256 * 1024);
+    bridge.onWsUpgrade = (_req, _tabId, socket) => {
+      socket.write(
+        `HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: ${String(oversizedBody.length)}\r\nConnection: close\r\n\r\n`,
+      );
+      socket.write(oversizedBody);
+      socket.end();
+      return true;
+    };
+    const errorWs = new AuthenticatedWebSocket(wsUrl, {
+      headers: {
+        Authorization: "Bearer secret-v6",
+        "X-Roll-Thread-Id": "thread-v6",
+      },
+      tabId: "tab-v6",
+    });
+    const receivedError = await new Promise<Error>((resolve) => {
+      errorWs.addEventListener("error", (event) => {
+        resolve(event.error ?? new Error("missing error"));
+      });
+    });
+    assert.ok(receivedError instanceof DesktopBridgeError);
+    assert.equal(receivedError.code, DESKTOP_BRIDGE_ERROR_CODES.bridgeUnavailable);
+    assert.ok(
+      Buffer.byteLength(receivedError.message, "utf8") <= 64 * 1024 + 512,
+      "non-101 error message should stay bounded near 64KB",
+    );
+  });
+});

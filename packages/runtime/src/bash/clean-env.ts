@@ -1,3 +1,5 @@
+import { stripDesktopBrowserBridgeEnv } from "../desktop-browser-bridge.ts";
+
 export const CLEAN_EXEC_ENV = {
   NO_COLOR: "1",
   TERM: "dumb",
@@ -26,7 +28,7 @@ const SHELL_STARTUP_ENV_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 export function withCleanEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return { ...base, ...CLEAN_EXEC_ENV };
+  return { ...stripDesktopBrowserBridgeEnv(base), ...CLEAN_EXEC_ENV };
 }
 
 /** Environment used only after a command has earned known-safe auto approval. */

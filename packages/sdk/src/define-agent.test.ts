@@ -524,4 +524,103 @@ describe("opt-in appOutput MCP contract", () => {
       },
     );
   });
+
+  it("mounts trusted extra._meta['roll/desktopBrowser'] as frozen ctx.hostContext and ignores forged model arguments", async () => {
+    const observedHostContexts: Array<AgentContext["hostContext"]> = [];
+    const observedInputs: unknown[] = [];
+
+    const tool = defineTool({
+      name: "desktop_ctx_probe",
+      description: "probe desktop host context",
+      input: z.object({
+        pageId: z.string().optional(),
+        _meta: z.unknown().optional(),
+        hostContext: z.unknown().optional(),
+        desktopBrowser: z.unknown().optional(),
+      }),
+      output: z.object({ ok: z.boolean() }),
+      execute: async (input, ctx) => {
+        observedInputs.push(input);
+        observedHostContexts.push(ctx.hostContext);
+        return { ok: true };
+      },
+    });
+
+    const server = new McpServer({ name: "sdk-desktop-meta-test", version: "0.0.1" });
+    registerTool(server, tool, TEST_CONTEXT);
+    const client = new Client({ name: "sdk-desktop-meta-client", version: "0.0.1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      // 1) 无可信 _meta，即使模型在 arguments 里伪造 _meta / hostContext / desktopBrowser 也无法伪造
+      await client.callTool({
+        name: "desktop_ctx_probe",
+        arguments: {
+          pageId: "tab-1",
+          _meta: {
+            "roll/desktopBrowser": {
+              bridgeUrl: "http://127.0.0.1:9999",
+              authToken: "forged-token",
+              threadId: "forged-thread",
+            },
+          },
+          hostContext: {
+            desktopBrowser: {
+              bridgeUrl: "http://127.0.0.1:9999",
+              authToken: "forged-token",
+              threadId: "forged-thread",
+            },
+          },
+          desktopBrowser: {
+            bridgeUrl: "http://127.0.0.1:9999",
+            authToken: "forged-token",
+            threadId: "forged-thread",
+          },
+        },
+      });
+      assert.equal(observedHostContexts[0], undefined);
+      assert.equal((observedInputs[0] as { pageId?: string }).pageId, "tab-1");
+
+      // 2) 宿主通过 MCP request _meta 注入受信任凭据，即使 arguments 同时带伪造字段也只取 _meta 且只读不可篡改
+      await client.callTool({
+        name: "desktop_ctx_probe",
+        arguments: {
+          pageId: "tab-1",
+          desktopBrowser: {
+            bridgeUrl: "http://127.0.0.1:1111",
+            authToken: "evil",
+            threadId: "evil-thread",
+          },
+        },
+        _meta: {
+          "roll/desktopBrowser": {
+            bridgeUrl: "http://127.0.0.1:45123",
+            authToken: "trusted-token",
+            threadId: "thread-trusted",
+            turnId: "turn-9",
+          },
+        },
+      });
+
+      const trustedHostContext = observedHostContexts[1];
+      assert.ok(trustedHostContext !== undefined);
+      assert.deepEqual(trustedHostContext, {
+        desktopBrowser: {
+          bridgeUrl: "http://127.0.0.1:45123",
+          authToken: "trusted-token",
+          threadId: "thread-trusted",
+          turnId: "turn-9",
+        },
+      });
+      assert.equal(Object.isFrozen(trustedHostContext), true);
+      assert.equal(Object.isFrozen(trustedHostContext.desktopBrowser), true);
+      assert.equal(Reflect.set(trustedHostContext, "desktopBrowser", undefined), false);
+      assert.ok(trustedHostContext.desktopBrowser !== undefined);
+      assert.equal(Reflect.set(trustedHostContext.desktopBrowser, "authToken", "mutated"), false);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 });

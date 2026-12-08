@@ -4,7 +4,7 @@ import type {
   BrowserContextManager,
   BrowserInspectablePage,
   BrowserPageInfo,
-  BrowserRuntime,
+  NativeBrowserRuntimePort,
   NativeCdpController,
   Page,
 } from "@roll-agent/browser";
@@ -12,6 +12,7 @@ import { BrowserPageInfoSchema } from "@roll-agent/browser";
 import { z } from "zod";
 import { getContextManager, getRuntime } from "../runtime-holder.ts";
 import { matchesPlatformHost } from "../platforms.ts";
+import { inspectBoundPrimaryPage } from "../pages/bound-primary-page.ts";
 import { openZhipinNativePagePort } from "../pages/zhipin/native-page.ts";
 import { toAttachedPageInfo, toNativePageInfo } from "../page-info.ts";
 
@@ -514,6 +515,7 @@ function resolveNativeZhipinTarget(
   nativePages: ReadonlyArray<BrowserInspectablePage>,
   targetPageId: string | undefined,
   warnings: string[],
+  runtime?: Pick<NativeBrowserRuntimePort, "getBoundPrimaryTabState">,
 ): BrowserInspectablePage | undefined {
   if (targetPageId !== undefined) {
     const target = nativePages.find((page) => page.targetId === targetPageId);
@@ -526,6 +528,27 @@ function resolveNativeZhipinTarget(
       return undefined;
     }
     return target;
+  }
+
+  const boundPrimary = inspectBoundPrimaryPage(runtime, nativePages);
+  if (boundPrimary.kind === "revoked") {
+    warnings.push(
+      `Bound primary tab "${boundPrimary.boundPrimaryTabId}" was revoked (TAB_REVOKED); user took over control.`,
+    );
+    return undefined;
+  }
+  if (boundPrimary.kind === "closed") {
+    warnings.push(
+      `Bound primary tab${boundPrimary.boundPrimaryTabId ? ` "${boundPrimary.boundPrimaryTabId}"` : ""} is closed; re-select target tab.`,
+    );
+    return undefined;
+  }
+  if (boundPrimary.kind === "present") {
+    if (!matchesPlatformHost(boundPrimary.page.url, "zhipin")) {
+      warnings.push(`Bound primary tab "${boundPrimary.page.targetId}" is not a zhipin page.`);
+      return undefined;
+    }
+    return boundPrimary.page;
   }
 
   const zhipinPages = nativePages.filter((page) => matchesPlatformHost(page.url, "zhipin"));
@@ -832,7 +855,7 @@ async function executeNativeCdpNoRuntimePhase(
 async function runNativeCdpProbe(params: {
   readonly requestedPhase: NativeCdpDiagnosticPhase;
   readonly target: BrowserInspectablePage;
-  readonly runtime: BrowserRuntime;
+  readonly runtime: NativeBrowserRuntimePort;
   readonly ctxManager: BrowserContextManager;
   readonly targetPageId: string | undefined;
   readonly watchMs: number;
@@ -1350,7 +1373,12 @@ export const zhipinDiagnoseBrowserState = defineTool({
     phases.push(nativePhase.phaseResult);
     const nativeInspectablePages = nativePhase.result ?? [];
     const nativePages = nativeInspectablePages.map((page) => toNativePageInfo(ctxManager, page));
-    const target = resolveNativeZhipinTarget(nativeInspectablePages, input.targetPageId, warnings);
+    const target = resolveNativeZhipinTarget(
+      nativeInspectablePages,
+      input.targetPageId,
+      warnings,
+      runtime,
+    );
     if (target) {
       targetPage = toNativePageInfo(ctxManager, target);
       targetPageId = target.targetId;

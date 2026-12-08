@@ -1,10 +1,16 @@
 import type {
   BrowserContextManager,
   BrowserInspectablePage,
-  BrowserRuntime,
+  NativeBrowserRuntimePort,
   NativeCdpController,
   NativeCdpFrameTree,
 } from "@roll-agent/browser";
+import { StructuredToolError } from "@roll-agent/sdk";
+import { toStructuredDesktopBridgeError } from "../../desktop-browser-session.ts";
+import {
+  createBoundPrimaryUnavailableError,
+  inspectBoundPrimaryPage,
+} from "../bound-primary-page.ts";
 import {
   NativeMouseMotionController,
   type NativeMouseMotionObserver,
@@ -1097,13 +1103,44 @@ function resolveSelectedNativePage(
   ctxManager: BrowserContextManager,
   pages: ReadonlyArray<BrowserInspectablePage>,
   options: NativePageResolutionOptions,
+  runtime?: Pick<NativeBrowserRuntimePort, "getBoundPrimaryTabState">,
 ): BrowserInspectablePage {
+  const boundPrimary = inspectBoundPrimaryPage(runtime, pages);
+  if (boundPrimary.kind === "revoked" || boundPrimary.kind === "closed") {
+    throw createBoundPrimaryUnavailableError(boundPrimary);
+  }
+  if (boundPrimary.kind === "present") {
+    const primaryPage = boundPrimary.page;
+    if (!matchesPlatformHost(primaryPage.url, "zhipin")) {
+      throw new StructuredToolError({
+        code: "bound_primary_wrong_site",
+        message:
+          "当前对话绑定的原目标页签未处于 BOSS直聘页面，请先在原页签导航到 BOSS直聘或重新选择目标页签" +
+          "（为避免跨页签误操作，不会自动切换到其他已授权页签）。",
+        details: { tabId: primaryPage.targetId, url: primaryPage.url },
+      });
+    }
+    if (options.requireChatPage && !isChatPageUrl(primaryPage.url)) {
+      throw new StructuredToolError({
+        code: "bound_primary_not_on_chat_page",
+        message:
+          "当前对话绑定的原目标页签不在 BOSS 沟通页；请先在原页签调用 zhipin_open_chat_page 切换到沟通页" +
+          "（为避免跨页签误操作，不会自动切换到其他已授权页签）。",
+        details: { tabId: primaryPage.targetId, url: primaryPage.url },
+      });
+    }
+    return primaryPage;
+  }
+
   const zhipinPages = pages.filter((page) => matchesPlatformHost(page.url, "zhipin"));
   const selected = zhipinPages.find((page) => ctxManager.isNativePageSelected(page.targetId));
 
   if (options.requireChatPage) {
-    if (selected && isChatPageUrl(selected.url)) {
-      return selected;
+    if (selected) {
+      if (isChatPageUrl(selected.url)) {
+        return selected;
+      }
+      throw new Error("Selected BOSS page is not a chat page; switch to chat page first.");
     }
 
     const chatPages = zhipinPages.filter((page) => isChatPageUrl(page.url));
@@ -1114,9 +1151,6 @@ function resolveSelectedNativePage(
       }
     }
 
-    if (selected) {
-      throw new Error("Selected BOSS page is not a chat page; switch to chat page first.");
-    }
     if (chatPages.length > 1) {
       throw new Error("Multiple BOSS chat pages found; select the target tab first.");
     }
@@ -1141,7 +1175,16 @@ function resolveSelectedNativePage(
 function pickRiskGateCandidate(
   ctxManager: BrowserContextManager,
   pages: ReadonlyArray<BrowserInspectablePage>,
+  runtime?: Pick<NativeBrowserRuntimePort, "getBoundPrimaryTabState">,
 ): BrowserInspectablePage | undefined {
+  const boundPrimary = inspectBoundPrimaryPage(runtime, pages);
+  if (boundPrimary.kind === "revoked" || boundPrimary.kind === "closed") {
+    return undefined;
+  }
+  if (boundPrimary.kind === "present") {
+    return matchesPlatformHost(boundPrimary.page.url, "zhipin") ? boundPrimary.page : undefined;
+  }
+
   const zhipinPages = pages.filter((page) => matchesPlatformHost(page.url, "zhipin"));
   const selected = zhipinPages.find((page) => ctxManager.isNativePageSelected(page.targetId));
   if (selected) {
@@ -1157,30 +1200,38 @@ export async function openZhipinNativePagePort(
   options: NativePageResolutionOptions = {},
   deps: {
     readonly ctxManager?: BrowserContextManager;
-    readonly runtime?: BrowserRuntime;
+    readonly runtime?: NativeBrowserRuntimePort;
   } = {},
 ): Promise<ZhipinNativePagePort> {
   const ctxManager = deps.ctxManager ?? getContextManager();
   const runtime = deps.runtime ?? getRuntime();
-  const pages = await ctxManager.listNativePages();
-  if (options.skipRiskGate !== true) {
-    const candidate = pickRiskGateCandidate(ctxManager, pages);
-    if (candidate) {
-      assertZhipinPageNotRestricted(candidate);
+  try {
+    const pages = await ctxManager.listNativePages();
+    if (options.skipRiskGate !== true) {
+      const candidate = pickRiskGateCandidate(ctxManager, pages, runtime);
+      if (candidate) {
+        assertZhipinPageNotRestricted(candidate);
+      }
     }
-  }
-  const target = resolveSelectedNativePage(ctxManager, pages, options);
-  const controller = await runtime.connectNativePage(target);
-  const port = new ZhipinNativePagePort({ target, controller });
-  if (options.skipRiskGate !== true) {
-    try {
-      await port.assertNotRestricted();
-    } catch (error) {
-      port.close();
-      throw error;
+    const target = resolveSelectedNativePage(ctxManager, pages, options, runtime);
+    const controller = await runtime.connectNativePage(target);
+    const port = new ZhipinNativePagePort({ target, controller });
+    if (options.skipRiskGate !== true) {
+      try {
+        await port.assertNotRestricted();
+      } catch (error) {
+        port.close();
+        throw error;
+      }
     }
+    return port;
+  } catch (error) {
+    const desktopError = toStructuredDesktopBridgeError(error);
+    if (desktopError !== undefined) {
+      throw desktopError;
+    }
+    throw error;
   }
-  return port;
 }
 
 export class ZhipinNativePagePort {
@@ -1212,7 +1263,11 @@ export class ZhipinNativePagePort {
     let url: string;
     try {
       url = await this.url();
-    } catch {
+    } catch (error) {
+      const desktopError = toStructuredDesktopBridgeError(error);
+      if (desktopError !== undefined) {
+        throw desktopError;
+      }
       throw new Error("无法读取当前页面地址，已中止后续操作（页面可能已跳转或失效）");
     }
     const title = await this.title().catch(() => "");

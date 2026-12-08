@@ -82,6 +82,27 @@ describe("buildStdioChildEnv", () => {
 
     assert.equal(env["NODE_OPTIONS"], "--disable-warning=ExperimentalWarning");
   });
+
+  it("strips ROLL_DESKTOP_BROWSER_BRIDGE_* from inherited and explicit stdio agent env", () => {
+    process.env["ROLL_DESKTOP_BROWSER_BRIDGE_URL"] = "http://127.0.0.1:41234";
+    process.env["ROLL_DESKTOP_BROWSER_BRIDGE_TOKEN"] = "secret-parent";
+    try {
+      const env = buildStdioChildEnv({
+        ROLL_DESKTOP_BROWSER_BRIDGE_URL: "http://127.0.0.1:49999",
+        ROLL_DESKTOP_BROWSER_BRIDGE_TOKEN: "secret-child",
+        ROLL_DESKTOP_BROWSER_BRIDGE_CUSTOM: "secret-extra",
+        SAFE_AGENT_KEY: "keep-me",
+      });
+
+      assert.equal(env["ROLL_DESKTOP_BROWSER_BRIDGE_URL"], undefined);
+      assert.equal(env["ROLL_DESKTOP_BROWSER_BRIDGE_TOKEN"], undefined);
+      assert.equal(env["ROLL_DESKTOP_BROWSER_BRIDGE_CUSTOM"], undefined);
+      assert.equal(env["SAFE_AGENT_KEY"], "keep-me");
+    } finally {
+      delete process.env["ROLL_DESKTOP_BROWSER_BRIDGE_URL"];
+      delete process.env["ROLL_DESKTOP_BROWSER_BRIDGE_TOKEN"];
+    }
+  });
 });
 
 describe("shouldSuppressStdioChildStderrLine", () => {

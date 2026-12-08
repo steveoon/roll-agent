@@ -11,8 +11,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DEFAULT_CONFIG } from "../config/defaults.ts";
+import { discoverAgent } from "./discovery.ts";
 import { installAgent } from "./install.ts";
 import { AgentStore } from "./store.ts";
 import { AgentUsageBusyError } from "./agent-usage-lease.ts";
@@ -933,5 +934,49 @@ describe("installAgent", () => {
         (event) => event.type === "warn" && event.message.includes("ROLL_TEST_FAKE_REQUIRED_TOKEN"),
       ),
     );
+  });
+
+  it("browser-use-agent 在零招聘环境变量下不被必填门禁阻塞，可自动启动", async () => {
+    const dataDir = makeDataDir();
+    const browserUseDir = resolve(import.meta.dirname, "../../../../agents/browser-use");
+    const discovered = discoverAgent(browserUseDir);
+    assert.deepEqual(discovered.skill.env?.required ?? [], []);
+
+    const recruitmentKeys = [
+      "REPLY_AUTHORITY_URL",
+      "REPLY_AUTHORITY_BEARER_TOKEN",
+      "REPLY_AUTHORITY_KEYS_URL",
+      "RECRUITMENT_EVENTS_DEFAULT_AGENT_ID",
+      "RECRUITMENT_EVENTS_API_TOKEN",
+    ] as const;
+    const saved = new Map<string, string | undefined>();
+    for (const key of recruitmentKeys) {
+      saved.set(key, process.env[key]);
+      delete process.env[key];
+    }
+
+    try {
+      const { deps, store, calls } = makeDeps({
+        dataDir,
+        discovered,
+      });
+
+      const result = await installAgent(
+        { packageSpec: "@roll-agent/browser-use-agent", skipBrowserSetup: true },
+        deps,
+      );
+      assert.equal(result.ok, true);
+      if (result.ok) {
+        assert.equal(result.envReport?.missingRequired.length ?? 0, 0);
+        assert.equal(result.started, true);
+      }
+      assert.ok(calls.includes("start"));
+      assert.equal(store.findByName("browser-use-agent")?.status, "online");
+    } finally {
+      for (const [key, value] of saved.entries()) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 });

@@ -27,6 +27,40 @@ export interface AgentLLM {
   readonly generateText: (prompt: string, options?: AgentGenerateTextOptions) => Promise<string>;
 }
 
+/** 受信任宿主通过 MCP 请求级 `_meta` 透传的 Desktop Browser Bridge 键名。 */
+export const ROLL_DESKTOP_BROWSER_META_KEY = "roll/desktopBrowser" as const;
+
+/** 受信任宿主透传的 Desktop Browser Bridge 上下文契约。 */
+export const DesktopBrowserHostContextSchema = z
+  .object({
+    bridgeUrl: z.string().url(),
+    authToken: z.string().min(1),
+    threadId: z.string().min(1),
+    turnId: z.string().min(1).optional(),
+  })
+  .strict()
+  .refine(
+    (value) => {
+      try {
+        const parsed = new URL(value.bridgeUrl);
+        return parsed.protocol === "http:" || parsed.protocol === "https:";
+      } catch {
+        return false;
+      }
+    },
+    { message: "bridgeUrl must use http: or https: protocol" },
+  );
+
+export type DesktopBrowserHostContext = Readonly<z.infer<typeof DesktopBrowserHostContextSchema>>;
+
+/**
+ * 由受信任宿主经 MCP 请求级 `_meta` 注入的只读上下文。
+ * 该对象与模型传入的 tool `arguments` 隔离，模型无法伪造或覆盖。
+ */
+export interface AgentHostContext {
+  readonly desktopBrowser?: DesktopBrowserHostContext;
+}
+
 /** Agent 运行时上下文 */
 export interface AgentContext {
   readonly llm: AgentLLM;
@@ -38,6 +72,10 @@ export interface AgentContext {
    * 应在开始不可逆操作前检查该信号，避免执行已被客户端放弃的"幽灵操作"。
    */
   readonly signal?: AbortSignal;
+  /**
+   * 由受信任宿主经 MCP 请求级 `_meta` 注入的只读上下文（per-request）。
+   */
+  readonly hostContext?: AgentHostContext;
 }
 
 /** 日志级别优先级 */

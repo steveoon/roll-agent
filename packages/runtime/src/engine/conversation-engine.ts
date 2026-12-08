@@ -58,6 +58,11 @@ import {
 } from "../bash/profile.ts";
 import { inspectGitVcsContext } from "./vcs-context.ts";
 import { createToolLedgerGapRecoveryMessage } from "./cancelled-turn-recovery.ts";
+import {
+  getDesktopBrowserBridgeConfig,
+  stripDesktopBrowserBridgeEnv,
+  type DesktopBrowserBridgeCredentials,
+} from "../desktop-browser-bridge.ts";
 
 const ENGINE_CLOSING_MESSAGE = "ConversationEngine is closing";
 const strictToolSchemaPolicy: ToolSchemaPolicy = (issues) => issues.length === 0;
@@ -111,6 +116,8 @@ export interface ConversationEngineOptions {
   readonly shellEnv?: NodeJS.ProcessEnv;
   readonly onShellCommandSpawn?: (child: ChildProcess) => void;
   readonly fileToolsEnabled?: boolean;
+  /** 可选覆盖进程级 Desktop Browser Bridge 凭据；传 null 显式禁用。 */
+  readonly desktopBrowserBridge?: DesktopBrowserBridgeCredentials | null;
 }
 
 export function buildSessionExecSettings(input: {
@@ -249,6 +256,7 @@ export class ConversationEngine {
   private readonly inspectVcsContext: NonNullable<ConversationEngineOptions["inspectVcsContext"]>;
   private readonly shellEnv: NodeJS.ProcessEnv;
   private readonly onShellCommandSpawn: ((child: ChildProcess) => void) | undefined;
+  private readonly desktopBrowserBridge: DesktopBrowserBridgeCredentials | null | undefined;
   private ready: Promise<EngineContext> | undefined;
   private refreshChain: Promise<void> = Promise.resolve();
   private resolvedCatalog: readonly CapabilityAgentOnboardingCatalogEntry[] = [];
@@ -306,8 +314,9 @@ export class ConversationEngine {
     this.workspaceInstructions = resolveWorkspaceInstructionsSource(options);
     this.onAgentBootstrapIssue = options.onAgentBootstrapIssue;
     this.inspectVcsContext = options.inspectVcsContext ?? inspectGitVcsContext;
-    this.shellEnv = { ...(options.shellEnv ?? process.env) };
+    this.shellEnv = { ...stripDesktopBrowserBridgeEnv(options.shellEnv ?? process.env) };
     this.onShellCommandSpawn = options.onShellCommandSpawn;
+    this.desktopBrowserBridge = options.desktopBrowserBridge;
   }
 
   async createSession(input: CreateSessionInput = {}): Promise<AgentSession> {
@@ -594,6 +603,10 @@ export class ConversationEngine {
           }
         : {}),
       ...(this.policy ? { policy: this.policy } : {}),
+      resolveDesktopBrowserBridge: () =>
+        this.desktopBrowserBridge === null
+          ? undefined
+          : (this.desktopBrowserBridge ?? getDesktopBrowserBridgeConfig()),
       initialMessages,
       ...(origin !== undefined ? { origin } : {}),
       ...(derivedFrom !== undefined ? { derivedFrom } : {}),

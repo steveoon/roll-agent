@@ -17,9 +17,11 @@ import type {
   BrowserExecuteInput,
   BrowserExecuteResult,
   BrowserProgramDriver,
-  BrowserRuntime,
+  NativeBrowserRuntimePort,
 } from "@roll-agent/browser";
-import { getRuntime, getBrowserInstancePoolOrUndefined } from "./runtime-holder.ts";
+import { getCurrentBrowserInstanceId, getRuntime } from "./runtime-holder.ts";
+import { assertExplicitTabAccessible } from "./pages/bound-primary-page.ts";
+import { toStructuredDesktopBridgeError } from "./desktop-browser-session.ts";
 import { observeBrowserPage } from "./browser-observation.ts";
 import { browserElementRefStore } from "./element-ref-store.ts";
 import { canonicalJson } from "./workflows/parameters.ts";
@@ -27,7 +29,10 @@ import { assertScriptDomains, authorizeBrowserScript } from "./browser-script-ap
 import { ExecutionVisualFeedback } from "./execution-visual-feedback.ts";
 
 export type BrowserExecutionDependencies = {
-  runtime: Pick<BrowserRuntime, "getConfig" | "listNativePages" | "connectNativePage">;
+  runtime: Pick<
+    NativeBrowserRuntimePort,
+    "getConfig" | "listNativePages" | "connectNativePage" | "getBoundPrimaryTabState"
+  >;
   browserInstance: string;
   compile: typeof compileBrowserScript;
   execute: typeof executeBrowserProgram;
@@ -61,7 +66,7 @@ export async function executeBrowserTool(
   }
   const deps = override ?? {
     runtime: getRuntime(),
-    browserInstance: getBrowserInstancePoolOrUndefined()?.getBundle().id ?? "default",
+    browserInstance: getCurrentBrowserInstanceId(),
     compile: compileBrowserScript,
     execute: executeBrowserProgram,
   };
@@ -88,6 +93,7 @@ export async function executeBrowserTool(
   const pages = await deps.runtime.listNativePages();
   const page = pages.find((candidate) => candidate.targetId === input.pageId);
   if (!page) {
+    assertExplicitTabAccessible(deps.runtime, input.pageId);
     throw new StructuredToolError({
       code: "not_found",
       message: "The specified browser page no longer exists",
@@ -237,6 +243,10 @@ export async function executeBrowserTool(
         ctx.signal?.aborted ? "执行已取消 · 已发出动作未回滚" : "执行中断 · 检查页面结果",
         "error",
       );
+      const desktopError = toStructuredDesktopBridgeError(error);
+      if (desktopError !== undefined) {
+        throw desktopError;
+      }
       throw error;
     }
   } finally {

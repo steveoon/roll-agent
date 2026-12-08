@@ -1,4 +1,5 @@
 import spawn from "cross-spawn";
+import { stripDesktopBrowserBridgeEnv } from "@roll-agent/runtime/desktop-browser";
 import { getExecutionEnvironment } from "../execution-environment/index.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -552,7 +553,7 @@ function startAgentUnlocked(
   const invocation = getExecutionEnvironment().resolveCommand(
     spawnSpec.command,
     spawnSpec.args ?? [],
-    omitScheduleInvocationEnv({ ...process.env, ...(env ?? {}) }),
+    stripDesktopBrowserBridgeEnv(omitScheduleInvocationEnv({ ...process.env, ...(env ?? {}) })),
   );
   const logPath = getAgentLogPath(dataDir, agent.skill.name);
   const logDir = dirname(logPath);

@@ -6,11 +6,7 @@ import {
 } from "@roll-agent/browser";
 import { z } from "zod";
 import { browserElementRefStore } from "../element-ref-store.ts";
-import {
-  getContextManager,
-  getRuntime,
-  getBrowserInstancePoolOrUndefined,
-} from "../runtime-holder.ts";
+import { getContextManager, getCurrentBrowserInstanceId, getRuntime } from "../runtime-holder.ts";
 import {
   assertBrowserActionAllowed,
   createBrowserActionPolicyOptions,
@@ -81,7 +77,7 @@ export const typeRef = defineTool({
     try {
       if (input.snapshotId !== undefined) {
         elementRef = browserElementRefStore.getScopedRef({
-          browserInstance: getBrowserInstancePoolOrUndefined()?.getBundle().id ?? "default",
+          browserInstance: getCurrentBrowserInstanceId(),
           pageId: page.targetId,
           snapshotId: input.snapshotId,
           documentId: await readBrowserDocumentIdentity(controller),

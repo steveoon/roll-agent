@@ -680,3 +680,82 @@ test("getNativePageWindowState returns unknown when browser window inspection fa
 
   assert.equal(await runtime.getNativePageWindowState("target-boss"), "unknown");
 });
+
+test("Issue #339: existing-session start and native tools do not eagerly call connectOverCDP", async () => {
+  let connectOverCdpCalls = 0;
+  let browserCloseCalls = 0;
+  const fakeBrowser = {
+    isConnected: () => true,
+    close: async () => {
+      browserCloseCalls += 1;
+    },
+  } as unknown as Browser;
+
+  const runtime = new BrowserRuntime(
+    BrowserRuntimeConfigSchema.parse({
+      mode: "existing-session",
+      cdpUrl: "http://127.0.0.1:9555",
+    }),
+    {
+      async fetch(input) {
+        const url = String(input);
+        if (url === "http://127.0.0.1:9555/json/version") {
+          return createResponse(
+            JSON.stringify({
+              webSocketDebuggerUrl: "ws://127.0.0.1:9555/devtools/browser/root",
+            }),
+          );
+        }
+        if (url === "http://127.0.0.1:9555/json/list") {
+          return createResponse(
+            JSON.stringify([
+              {
+                id: "page-1",
+                type: "page",
+                title: "BOSS直聘",
+                url: "https://www.zhipin.com/web/chat/index",
+                webSocketDebuggerUrl: "ws://127.0.0.1:9555/devtools/page/page-1",
+              },
+              {
+                id: "page-2",
+                type: "page",
+                title: "Docs",
+                url: "https://example.com/docs",
+                webSocketDebuggerUrl: "ws://127.0.0.1:9555/devtools/page/page-2",
+              },
+            ]),
+          );
+        }
+        return createResponse("{}", { status: 404 });
+      },
+      async connectOverCDP() {
+        connectOverCdpCalls += 1;
+        return fakeBrowser;
+      },
+    },
+  );
+
+  // 冷启动 start() 只校验 CDP 端点可达，零 Playwright 连接
+  await runtime.start();
+  assert.equal(connectOverCdpCalls, 0);
+  assert.equal(runtime.isRunning(), true);
+  assert.equal(runtime.isPlaywrightConnected(), false);
+
+  // 原生工具（如 list_pages）同样保持零 Playwright 连接
+  const pages = await runtime.listNativePages();
+  assert.equal(pages.length, 2);
+  assert.equal(connectOverCdpCalls, 0);
+  assert.equal(runtime.isRunning(), true);
+  assert.equal(runtime.isPlaywrightConnected(), false);
+
+  // 只有真正需要 Playwright 的工具调用 getBrowser() 时才按需懒连
+  const attached = await runtime.getBrowser();
+  assert.equal(attached, fakeBrowser);
+  assert.equal(connectOverCdpCalls, 1);
+  assert.equal(runtime.isPlaywrightConnected(), true);
+
+  await runtime.disconnect();
+  assert.equal(browserCloseCalls, 1);
+  assert.equal(runtime.isPlaywrightConnected(), false);
+  assert.equal(runtime.isRunning(), false);
+});

@@ -41,13 +41,16 @@ export const BrowserUsePolicyWarningDiagnosticSchema = z.object({
 export const BrowserInstanceStatusDiagnosticSchema = z.object({
   id: z.string(),
   platform: z.enum(["zhipin", "yupao"]).optional(),
-  mode: z.enum(["managed-cdp", "remote-cdp", "existing-session"]),
+  mode: z.enum(["managed-cdp", "remote-cdp", "existing-session", "desktop-bridge"]),
   cdp: z.object({
     endpoint: z.string(),
     port: z.number().int().min(1).max(65_535).optional(),
     versionReachable: z.boolean(),
     listReachable: z.boolean(),
   }),
+  endpointReachable: z.boolean().optional(),
+  availableTabsCount: z.number().int().nonnegative().optional(),
+  playwrightAttached: z.boolean().optional(),
   profile: z.object({
     userDataDir: z.string().optional(),
     exists: z.boolean(),

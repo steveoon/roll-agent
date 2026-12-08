@@ -44,14 +44,9 @@ import { zhipinCloseResume } from "./tools/zhipin-close-resume.ts";
 // Yupao
 import { yupaoReadMessages } from "./tools/yupao-read-messages.ts";
 import { yupaoSendReply } from "./tools/yupao-send-reply.ts";
-import { preloadReplyAuthorityKeys } from "./reply-authority/key-store.ts";
-import {
-  initializeReplyFeedbackOutbox,
-  shutdownReplyFeedbackOutbox,
-} from "./reply-authority/reply-feedback-outbox.ts";
-import { initRuntime, setReplyAuthorityKeysLoaded, shutdownRuntime } from "./runtime-holder.ts";
-import { loadBrowserInstancesConfigFromEnv, loadRuntimeConfigFromEnv } from "./runtime-config.ts";
-import { loadBrowserUsePolicyFromEnv, setBrowserUsePolicy } from "./browser-use-policy.ts";
+import { shutdownReplyFeedbackOutbox } from "./reply-authority/reply-feedback-outbox.ts";
+import { shutdownRuntime } from "./runtime-holder.ts";
+import { bootstrapBrowserUseAgent } from "./startup.ts";
 import { withBrowserInstanceInput } from "./tools/browser-instance-input.ts";
 import type { AnyToolDefinition } from "@roll-agent/sdk";
 
@@ -166,21 +161,7 @@ const agent = defineAgent(
 );
 
 async function main(): Promise<void> {
-  setBrowserUsePolicy(loadBrowserUsePolicyFromEnv());
-  initializeReplyFeedbackOutbox({ logger });
-  await initRuntime(loadRuntimeConfigFromEnv(), loadBrowserInstancesConfigFromEnv());
-
-  try {
-    await preloadReplyAuthorityKeys();
-    setReplyAuthorityKeysLoaded(true);
-  } catch (error) {
-    setReplyAuthorityKeysLoaded(false);
-    logger.error(
-      `Failed to preload Reply Authority keys during startup; ` +
-        `browser_status.replyAuthorityKeysLoaded=false. ` +
-        `${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
-    );
-  }
+  await bootstrapBrowserUseAgent({ logger });
 
   // 以 HTTP 模式启动 MCP Server
   await agent.listen({
