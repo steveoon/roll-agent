@@ -1,5 +1,12 @@
 # notify-agent
 
+## 0.1.18
+
+### Patch Changes
+
+- Updated dependencies [[`e9cf664`](https://github.com/steveoon/roll-agent/commit/e9cf664bf6ff23ef3c5ff41bb15b0eb9246bab1f)]:
+  - @roll-agent/sdk@1.1.0
+
 ## 0.1.17
 
 ### Patch Changes
