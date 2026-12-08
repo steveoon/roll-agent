@@ -54,11 +54,11 @@ node scripts/distribution/render-nginx.mjs /path/outside/checkout/distribution.c
 
 `release.yml` 在 npm OIDC 发布成功后查询当前 Core 版本的六平台 manifest：404 才请求构建，完整有效则跳过。判断不依赖本次提交是否改变版本号，因此 release 首次失败后，后续同版本的测试修复或文档提交也能补齐缺失发行包。已发布版本不会因普通 main 提交或工作流重试而重复构建；非 404 HTTP 错误、超时和不完整 manifest 都使门禁失败，不覆盖未知或损坏的发行状态。
 
-自动分发等待 GitHub Release job 完成，确保 `@roll-agent/core@<version>` 标签已经创建。`distribution.yml` 的 `resolve_source` job 将该标签解析为固定 commit SHA，验证它属于当前 workflow commit 的祖先，且标签内 Core 的包名与版本正确。正式发布的六平台构建、assemble 和最终激活脚本都使用这个 SHA，避免将较新 main 上未发布的代码装进旧版本。标签缺失或不匹配时发布失败，不回退到当前 main。普通分支验证和 `publish=false` 的手动运行继续构建 workflow 的 HEAD。
+自动分发等待 GitHub Release job 完成，确保 `@roll-agent/core@<version>` 标签已经创建。`distribution.yml` 的 `resolve_source` job 将该标签解析为固定 commit SHA，验证它属于当前 workflow commit 的祖先，且标签内 Core 的包名与版本正确。正式发布的六平台构建和 assemble 使用这个 SHA，避免将较新 main 上未发布的代码装进旧版本。deploy 使用 workflow 自身固定提交的部署脚本，使同版本补发也能使用更新后的校验和传输逻辑。标签缺失或不匹配时发布失败，不回退到当前 main。普通分支验证和 `publish=false` 的手动运行继续构建 workflow 的 HEAD。
 
 同版本补发可在 `main` 上手动运行 `distribution.yml` 并选择 `publish=true`；它同样使用 Core 发布标签的源码，无需再次提升版本或发布 npm。仓库发布开关仍需为 `ROLL_DISTRIBUTION_ENABLED=true`。构建 job 没有 SSH credentials；assemble job 校验六个平台后上传完整 publication artifact；只有最后的 deploy step 读取 SSH secrets，且不安装依赖或执行构建。
 
-发行服务器下载至本次部署专用的 `staging/<run-id>-<attempt>`。`finalize.sh` 在服务器取得互斥目录锁，拒绝链接、未知文件数量和非法路径，核对所有 SHA-256 及平台 TSV，再把完整目录移入 `releases/<version>`。最后原子替换 `releases/stable` 符号链接，脚本、manifest 和平台索引同时切换。过期 CI 运行不能降级 stable。
+发行服务器下载至本次部署专用的 `staging/<run-id>-<attempt>`。`finalize.sh` 在服务器取得互斥目录锁，拒绝链接、未知文件数量和非法路径，核对所有 SHA-256 及平台 TSV，启用 OSS 镜像时先同步 OSS，再把完整目录移入 `releases/<version>`。最后原子替换 `releases/stable` 符号链接，脚本、manifest 和平台索引同时切换。过期 CI 运行不能降级 stable。
 
 发布后的路径为：
 
@@ -74,11 +74,30 @@ node scripts/distribution/render-nginx.mjs /path/outside/checkout/distribution.c
 
 六平台构建失败不会移动 stable。相同版本再次上传必须逐文件相同，校验一致后删除本次重复 staging；失败 staging 保留供排查。不同 commit 或工具链产生不同资产应提升 Core 版本。失败 staging 目录保留供排查，不能把不完整 staging 指向 stable。只有确认没有发布进程后，运维才可以移除遗留 `.publish-lock`；CI 不自动打破未知锁，也不清理旧发行版本。
 
+### ECS 同步到 OSS 和 CDN
+
+在 ECS 上由管理员将校验过发行包 SHA-256 的 ossutil 2.4.1 安装到 `/usr/local/bin/ossutil`，并绑定供发布使用的实例 RAM 角色。在发行根目录创建 `.oss-mirror.json`，由管理员维护并让专用发布用户可读。配置只存目标信息，临时凭证由 ossutil 从 ECS 实例角色获取，OSS 上传走所配置地域的内网 Endpoint。
+
+```json
+{
+  "bucket": "<私有发行 Bucket>",
+  "region": "<地域 ID>",
+  "role": "<ECS 实例 RAM 角色名>",
+  "origin": "https://<CDN 下载域名>"
+}
+```
+
+角色需要发行 Bucket 的 `ListObjects` 和 `ListMultipartUploads`，以及发行对象的 `GetObject`、`PutObject`、`ListParts`、`AbortMultipartUpload`。为 CDN 配置私有 OSS 回源，允许读取安装脚本和发行路径。版本化对象可长期缓存，根目录安装脚本、`/releases/stable/` 和 404 应配置为不缓存。
+
+首次同步用专用发布用户在服务器执行 `python3 publish-oss.py backfill <发行根目录>`。同步脚本与 CI 使用同一把发布锁，从已完成的版本目录核对 SHA-256、manifest 和平台索引，然后上传全部版本化文件。随后生成指向 CDN 域名的根目录安装脚本，并更新 stable 的六个平台索引，最后更新 stable manifest。版本化安装脚本保留原始字节和校验值。OSS 的多个 stable 对象逐个更新，每个索引发布时其包已完整上传。失败重跑会核对并跳过匹配的对象，补齐发布。若已有对象的版本更高，脚本拒绝降级。
+
+同步后从 CDN 下载根目录安装脚本、stable manifest、平台索引和正式安装包。核对索引与 manifest 中的版本、大小及 SHA-256，验证归档的完整下载和 Range 请求，并用隔离目录执行当前平台的安装脚本。未配置镜像的服务器仍通过现有本地发布入口分发。
+
 ### CI 下载与发布恢复
 
 六个平台通过原生验收后，assemble 上传 `standalone-publication`，将不可变 artifact ID 交给 deploy。部署工具来自本次 workflow 的固定提交。Runner 通过只读 Actions API 获取该 artifact 的大小、SHA-256 和短期 HTTPS 下载地址，使用已校验主机密钥的 SSH 连接将下载地址通过标准输入交给专用发行用户。GitHub token 只在 runner 上使用。
 
-发行服务器在本次 run/attempt 的 staging 目录直接下载。日志显示已收字节、总量和平均速率。连接中断、30 秒无数据、临时 HTTP 错误或截断会重新申请下载地址，从头重试，最多三次。完整 ZIP 的大小和 SHA-256 校验通过后才解包；最终由 Core 发布标签上的 `finalize.sh` 检查各文件及六个平台索引，再原子切换 stable。摘要错误立即中止。部署 step 限时 15 分钟，job 限时 20 分钟。
+发行服务器在本次 run/attempt 的 staging 目录直接下载。日志显示已收字节、总量和平均速率。连接中断、30 秒无数据、临时 HTTP 错误或截断会重新申请下载地址，从头重试，最多三次。完整 ZIP 的大小和 SHA-256 校验通过后才解包；最终由 workflow 提交中的 `finalize.sh` 检查各文件及六个平台索引，再执行镜像和本地发布。摘要错误立即中止。部署 step 限时 15 分钟，job 限时 20 分钟。
 
 同一工作流可只重跑失败的 deploy，复用已通过验收的 artifact。在更新部署工具后，使用新 main 上的 `distribution.yml` 并指定 `publish=true`。流程优先复用该 Core 发布提交对应的 main push Release run 中仍有效的 publication artifact；过期或缺失时重新按发布标签构建。保留期为 3 天。发布失败后保留对应 staging 供诊断，仅在确认旧进程退出后定向清理。
 

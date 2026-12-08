@@ -233,13 +233,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: scripts/distribution
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
-        with:
-          ref: ${{ needs.resolve_source.outputs.source_sha }}
-          path: release-source
-          persist-credentials: false
-          sparse-checkout: scripts/distribution
-      - name: Pull verified release artifacts and atomically publish stable
+      - name: Pull, verify and publish release artifacts from ECS
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
@@ -251,4 +245,4 @@ jobs:
           ROLL_DIST_SSH_KNOWN_HOSTS: ${{ secrets.ROLL_DIST_SSH_KNOWN_HOSTS }}
           ROLL_DIST_SSH_PORT: ${{ secrets.ROLL_DIST_SSH_PORT }}
           ROLL_DIST_ROOT: ${{ secrets.ROLL_DIST_ROOT }}
-        run: bash scripts/distribution/upload.sh "$RELEASE_VERSION" "$ARTIFACT_ID" release-source/scripts/distribution/finalize.sh
+        run: bash scripts/distribution/upload.sh "$RELEASE_VERSION" "$ARTIFACT_ID" scripts/distribution/finalize.sh

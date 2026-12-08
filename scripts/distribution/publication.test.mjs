@@ -70,8 +70,8 @@ test(
       await writeFile(join(directory, "CHECKSUMS.sha256"), rows.join(""));
       return directory;
     }
-    function finalize(version, id) {
-      return spawnSync("sh", [scriptPath, version, id, root], { encoding: "utf8" });
+    function finalize(version, id, publisher = "") {
+      return spawnSync("sh", [scriptPath, version, id, root, publisher], { encoding: "utf8" });
     }
     await stage("1.2.3", "first");
     const first = finalize("1.2.3", "first");
@@ -88,5 +88,26 @@ test(
     await stage("1.2.2", "old");
     assert.notEqual(finalize("1.2.2", "old").status, 0);
     assert.equal(await readlink(join(root, "releases/stable")), "1.2.3");
+    await assert.rejects(readdir(join(root, "releases/1.2.2")), { code: "ENOENT" });
+
+    await writeFile(join(root, ".oss-mirror.json"), "{}");
+    const pending = await stage("1.2.4", "pending");
+    const failed = finalize("1.2.4", "pending", 'raise SystemExit("simulated OSS failure")');
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stderr, /simulated OSS failure/);
+    assert.ok((await readdir(pending)).length > 0);
+    await assert.rejects(readdir(join(root, "releases/1.2.4")), { code: "ENOENT" });
+    assert.equal(await readlink(join(root, "releases/stable")), "1.2.3");
+
+    const retry = finalize(
+      "1.2.4",
+      "pending",
+      "import pathlib, sys; root = pathlib.Path(sys.argv[2]); " +
+        'assert sys.argv[1] == "publish" and sys.argv[3] == "1.2.4"; ' +
+        'assert pathlib.Path(sys.argv[4]).is_dir() and (root / ".publish-lock").is_dir(); ' +
+        'assert not (root / "releases/1.2.4").exists()',
+    );
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.equal(await readlink(join(root, "releases/stable")), "1.2.4");
   },
 );

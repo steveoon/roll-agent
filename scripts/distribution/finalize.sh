@@ -19,7 +19,10 @@ RELEASE="$ROOT/releases/$VERSION"
 test -d "$STAGE"
 test ! -L "$STAGE"
 mkdir "$ROOT/.publish-lock" || { echo 'Another publication owns the lock' >&2; exit 1; }
-trap 'rmdir "$ROOT/.publish-lock"' EXIT HUP INT TERM
+trap 'rmdir "$ROOT/.publish-lock"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 cd "$STAGE"
 # Never follow transferred links or accept arbitrary pathnames in checksum input.
 test -z "$(find . -type l -print)"
@@ -39,21 +42,27 @@ done
 test -f install.sh
 test -f install.ps1
 test -f manifest.json
-mkdir -p "$ROOT/releases"
-if test -e "$RELEASE"; then
-  test ! -L "$RELEASE"
-  diff -qr "$STAGE" "$RELEASE"
-  # A verified duplicate has no diagnostic value; only discard this exact staging directory.
-  cd "$ROOT"
-  rm -rf -- "$STAGE"
-else
-  mv "$STAGE" "$RELEASE"
-fi
-# Do not let a delayed older CI run downgrade stable.
+# Reject delayed releases before either destination is modified.
+test ! -e "$ROOT/releases/stable" || test -L "$ROOT/releases/stable"
 if test -L "$ROOT/releases/stable"; then
   old=$(readlink "$ROOT/releases/stable")
   latest=$(printf '%s\n%s\n' "$old" "$VERSION" | sort -V | tail -n 1)
   test "$latest" = "$VERSION" || { echo 'Refusing to downgrade stable' >&2; exit 1; }
+fi
+if test -e "$RELEASE" || test -L "$RELEASE"; then
+  test ! -L "$RELEASE"
+  diff -qr "$STAGE" "$RELEASE"
+fi
+if test -e "$ROOT/.oss-mirror.json" || test -L "$ROOT/.oss-mirror.json"; then
+  test -f "$ROOT/.oss-mirror.json" && test ! -L "$ROOT/.oss-mirror.json"
+  python3 -c "${4:?OSS publisher required}" publish "$ROOT" "$VERSION" "$STAGE"
+fi
+if test -e "$RELEASE"; then
+  # Discard this exact duplicate only after both destinations have passed.
+  cd "$ROOT"
+  rm -rf -- "$STAGE"
+else
+  mv "$STAGE" "$RELEASE"
 fi
 NEXT="$ROOT/releases/.stable-$STAGE_ID"
 ln -s "$VERSION" "$NEXT"
