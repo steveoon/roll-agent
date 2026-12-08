@@ -10,6 +10,9 @@ import {
   readlink,
   realpath,
   rm,
+  stat,
+  symlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:https";
@@ -24,7 +27,7 @@ const upload = join(import.meta.dirname, "upload.sh");
 const publisherSource = join(import.meta.dirname, "publish-oss.py");
 
 test(
-  "download uses fresh tickets on disconnect, verifies the ZIP and gates atomic publication",
+  "ECS resumes ranged downloads across deploy attempts and expiring tickets before publication",
   {
     skip: process.platform === "win32",
   },
@@ -39,7 +42,11 @@ test(
       await mkdir(path, { recursive: true });
     }
     for (const platform of PLATFORMS) {
-      await writeFile(join(assets, assetFilename("1.2.3", platform)), platform);
+      const content =
+        platform === "linux-x64"
+          ? Buffer.concat([0, 1, 2].map((n) => Buffer.alloc(4 * 1024 * 1024, n)))
+          : platform;
+      await writeFile(join(assets, assetFilename("1.2.3", platform)), content);
     }
     await writeManifest(assets, "1.2.3");
     for (const file of ["install.sh", "install.ps1"]) {
@@ -86,24 +93,57 @@ test(
       "-out",
       cert,
     ]);
-    let mode = "complete";
-    let requests = 0;
+    const partSize = 4 * 1024 * 1024;
+    let mode = "range";
+    let requests = [];
+    let slowTicket;
     const server = createServer(
       { key: await readFile(key), cert: await readFile(cert) },
       (req, res) => {
-        requests++;
         assert.equal(req.headers.authorization, undefined);
         assert.ok(req.url.startsWith("/artifact?signature="));
+        const range = req.headers.range;
+        requests.push(range);
         if (mode === "expired") {
           res.writeHead(403).end();
           return;
         }
-        if (mode === "stall") {
-          res.writeHead(200).write(bytes.subarray(0, 100));
+        if (mode === "ignore") {
+          res.writeHead(200).end(bytes);
           return;
         }
-        const truncated = mode === "interrupt" && requests === 1;
-        res.writeHead(200).end(truncated ? bytes.subarray(0, 100) : bytes);
+        const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+        assert.ok(match);
+        const first = Number(match[1]);
+        const last = Number(match[2]);
+        const headers = {
+          "Content-Range": `bytes ${first}-${last}/${bytes.length}`,
+        };
+        if (mode === "bad-range") {
+          res.writeHead(206, { "Content-Range": "bytes 0-0/1" }).end("X");
+        } else if (mode === "stall" && first > 0) {
+          res.writeHead(206, headers).write(bytes.subarray(first, first + 100));
+        } else if (mode === "resume" && first === partSize + 100) {
+          slowTicket = req.url;
+          res.writeHead(206, headers);
+          let pos = first;
+          const trickle = setInterval(() => {
+            res.write(bytes.subarray(pos, pos + 1));
+            pos++;
+          }, 250);
+          res.on("close", () => clearInterval(trickle));
+        } else if (
+          mode === "resume" &&
+          first > partSize + 100 &&
+          first < 2 * partSize &&
+          req.url === slowTicket
+        ) {
+          res.writeHead(403).end();
+        } else if (mode === "resume" && first === 2 * partSize + 100) {
+          res.writeHead(206, headers).end(bytes.subarray(first, first + 64));
+        } else {
+          res.writeHead(206, headers).end(bytes.subarray(first, last + 1));
+        }
       },
     );
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -178,7 +218,7 @@ test(
     const run = (overrides = {}) =>
       exec("bash", [upload, "1.2.3", "456", finalize], {
         env: { ...env, ...overrides },
-        timeout: 20_000,
+        timeout: 55_000,
       });
     await assert.rejects(run(), "root marker is required");
     for (const port of ["0", "65536", "abc"]) {
@@ -187,30 +227,75 @@ test(
     for (const path of ["/", "/tmp", "/tmp//root", "/tmp/../etc", "/tmp/root'quoted"]) {
       await assert.rejects(run({ ROLL_DIST_ROOT: path }), /Invalid ROLL_DIST_ROOT/);
     }
-    assert.equal(requests, 0);
+    assert.equal(requests.length, 0);
     await writeFile(join(root, ".roll-distribution-root"), "roll-distribution-v1\n");
+    const cacheRoot = join(root, "staging", ".pull-cache");
+    await symlink(assets, cacheRoot);
+    await assert.rejects(run({ GITHUB_RUN_ATTEMPT: "10" }), /private download cache directory/);
+    await rm(cacheRoot);
+    assert.equal(requests.length, 0);
+    // A server that ignores Range gets one fresh full GET, still subject to the digest gate.
+    mode = "ignore";
     await assert.rejects(run({ TEST_DIGEST: "0".repeat(64) }), /SHA-256 mismatch/);
+    assert.equal(requests.filter((range) => range === undefined).length, 1);
     assert.deepEqual(await readdir(join(root, "releases")), []);
     assert.deepEqual(await readdir(join(root, "staging", "123-1")), []);
+    assert.deepEqual(await readdir(cacheRoot), []);
+    mode = "bad-range";
+    await assert.rejects(run({ GITHUB_RUN_ATTEMPT: "2" }), /Invalid artifact range response/);
+    assert.deepEqual(await readdir(cacheRoot), []);
     mode = "expired";
-    requests = 0;
-    await assert.rejects(run({ GITHUB_RUN_ATTEMPT: "2" }), (err) => err.code === 75);
-    assert.equal(requests, 3);
+    const ticketCount = async () => (await readFile(tickets, "utf8")).trim().split("\n").length;
+    const beforeExpiry = await ticketCount();
+    await assert.rejects(run({ GITHUB_RUN_ATTEMPT: "3" }), (err) => err.code === 75);
+    assert.equal((await ticketCount()) - beforeExpiry, 3);
     assert.deepEqual(await readdir(join(root, "releases")), []);
     mode = "stall";
     const started = once(server, "request", { signal: AbortSignal.timeout(5_000) });
-    const cancelled = run({ GITHUB_RUN_ATTEMPT: "3" });
+    const cancelled = run({ GITHUB_RUN_ATTEMPT: "4" });
     const stopped = assert.rejects(cancelled, (error) => error.code === 143);
     await started;
-    cancelled.child.kill("SIGTERM");
-    await stopped;
+    const cache = join(cacheRoot, digest);
+    const cacheSizes = async () =>
+      Promise.all(
+        [0, 1, 2, 3].map(async (i) => (await stat(join(cache, String(i * partSize)))).size),
+      );
+    try {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        const sizes = await cacheSizes().catch(() => []);
+        if (sizes.join(",") === [partSize, 100, 100, 100].join(",")) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.deepEqual(await cacheSizes(), [partSize, 100, 100, 100]);
+    } finally {
+      cancelled.child.kill("SIGTERM");
+      await stopped;
+    }
     assert.deepEqual(await readdir(join(root, "releases")), []);
     assert.deepEqual(await readdir(keys), []);
-    mode = "interrupt";
-    requests = 0;
-    const { stdout, stderr } = await run({ GITHUB_RUN_ATTEMPT: "4" });
-    assert.equal(requests, 2);
-    assert.equal((await readFile(tickets, "utf8")).trim().split("\n").length, 7);
+    // An unrelated digest must neither reuse nor evict this interrupted transfer.
+    mode = "range";
+    await assert.rejects(
+      run({ GITHUB_RUN_ATTEMPT: "11", TEST_DIGEST: "1".repeat(64) }),
+      /SHA-256 mismatch/,
+    );
+    assert.deepEqual(await cacheSizes(), [partSize, 100, 100, 100]);
+    const stale = join(cacheRoot, "2".repeat(64));
+    await mkdir(stale, { mode: 0o700 });
+    await writeFile(join(stale, "0"), "old partial");
+    await utimes(stale, new Date(0), new Date(0));
+    mode = "resume";
+    requests = [];
+    const beforeResume = await ticketCount();
+    const { stdout, stderr } = await run({ GITHUB_RUN_ATTEMPT: "5" });
+    assert.equal((await ticketCount()) - beforeResume, 2);
+    assert.match(stdout, /Low download rate/);
+    assert.match(stdout, /Short artifact download/);
+    assert.match(stderr, /Storage HTTP 403/);
+    assert.ok(requests.every((r) => Number(/^bytes=(\d+)-/.exec(r)[1]) >= partSize + 100));
+    assert.ok(requests.includes(`bytes=${2 * partSize + 164}-${3 * partSize - 1}`));
+    assert.deepEqual(await readdir(cacheRoot), []);
     assert.equal(await readlink(join(root, "releases/stable")), "1.2.3");
     assert.deepEqual(
       await readFile(join(root, "releases/stable/manifest.json")),
@@ -219,6 +304,10 @@ test(
     assert.equal(
       await readFile(receivedPublisher, "utf8"),
       await readFile(publisherSource, "utf8"),
+    );
+    assert.equal(
+      await sha256(join(root, "releases/stable", assetFilename("1.2.3", "linux-x64"))),
+      await sha256(join(assets, assetFilename("1.2.3", "linux-x64"))),
     );
     assert.match(stdout, /Received \d+\/\d+ bytes/);
     assert.doesNotMatch(stdout + stderr, /private-test-token|fixture-private-key|signature=/);

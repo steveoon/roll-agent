@@ -223,7 +223,7 @@ jobs:
       github.ref == 'refs/heads/main' && vars.ROLL_DISTRIBUTION_ENABLED == 'true' &&
       (github.event_name != 'workflow_dispatch' || inputs.publish == true)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
       actions: read
@@ -234,7 +234,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/distribution
       - name: Pull, verify and publish release artifacts from ECS
-        timeout-minutes: 15
+        timeout-minutes: 30
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.resolve_source.outputs.version }}
