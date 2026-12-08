@@ -1,6 +1,6 @@
 import type { BrowserContext, Cookie, Page } from "playwright-core";
 import type { Platform } from "../types/index.ts";
-import type { BrowserRuntime } from "./browser-runtime.ts";
+import type { NativeBrowserRuntimePort } from "./desktop-bridge-adapter.ts";
 import type { BrowserInspectablePage } from "./native-cdp-page-client.ts";
 import type { SessionStore } from "../session/session-store.ts";
 import { installLocalStorageSnapshot } from "../session/session-state.ts";
@@ -128,10 +128,10 @@ export class BrowserContextManager {
   private readonly platformStates = new Map<Platform, PlatformRuntimeState>();
   private readonly generatedPageIds = new WeakMap<Page, string>();
   private nextGeneratedPageId = 1;
-  private readonly runtime: BrowserRuntime;
+  private readonly runtime: NativeBrowserRuntimePort;
   private readonly sessionStore: SessionStore;
 
-  constructor(runtime: BrowserRuntime, sessionStore: SessionStore) {
+  constructor(runtime: NativeBrowserRuntimePort, sessionStore: SessionStore) {
     this.runtime = runtime;
     this.sessionStore = sessionStore;
   }
@@ -217,7 +217,9 @@ export class BrowserContextManager {
 
     const sharedPage = findManagedPage(this.platformStates, page);
     const pageId =
-      sharedPage?.pageId ?? state.nativeSelection?.targetId ?? this.getOrAssignGeneratedPageId(page);
+      sharedPage?.pageId ??
+      state.nativeSelection?.targetId ??
+      this.getOrAssignGeneratedPageId(page);
 
     this.clearSelectionsForPage(page, platform);
     state.page = {
@@ -249,7 +251,9 @@ export class BrowserContextManager {
       return exactUrlActive;
     }
 
-    const sameOriginMatches = openPages.filter((page) => sharesPageOrigin(page.url(), selection.url));
+    const sameOriginMatches = openPages.filter((page) =>
+      sharesPageOrigin(page.url(), selection.url),
+    );
     if (sameOriginMatches.length === 1) {
       return sameOriginMatches[0];
     }
@@ -351,9 +355,7 @@ export class BrowserContextManager {
       return this.bindPage(platform, preferredPage, false);
     }
 
-    const reusablePage = context
-      .pages()
-      .find((page) => !isPageAssigned(this.platformStates, page));
+    const reusablePage = context.pages().find((page) => !isPageAssigned(this.platformStates, page));
     if (reusablePage) {
       return this.bindPage(platform, reusablePage, false);
     }
@@ -381,7 +383,9 @@ export class BrowserContextManager {
   }
 
   getPageId(page: Page): string {
-    return findManagedPage(this.platformStates, page)?.pageId ?? this.getOrAssignGeneratedPageId(page);
+    return (
+      findManagedPage(this.platformStates, page)?.pageId ?? this.getOrAssignGeneratedPageId(page)
+    );
   }
 
   clearBindingForPage(page: Page): void {
@@ -416,7 +420,9 @@ export class BrowserContextManager {
   }
 
   getBoundPlatformForNativePage(targetId: string): Platform | undefined {
-    return [...this.platformStates.entries()].find(([, state]) => state.nativeSelection?.targetId === targetId)?.[0];
+    return [...this.platformStates.entries()].find(
+      ([, state]) => state.nativeSelection?.targetId === targetId,
+    )?.[0];
   }
 
   isNativePageSelected(targetId: string): boolean {
@@ -434,7 +440,9 @@ export class BrowserContextManager {
   }
 
   async selectNativePage(platform: Platform, targetId: string): Promise<BrowserInspectablePage> {
-    const page = (await this.runtime.listNativePages()).find((candidate) => candidate.targetId === targetId);
+    const page = (await this.runtime.listNativePages()).find(
+      (candidate) => candidate.targetId === targetId,
+    );
     if (!page) {
       throw new Error(`Page "${targetId}" not found.`);
     }
@@ -445,7 +453,9 @@ export class BrowserContextManager {
   }
 
   async selectAttachedPage(platform: Platform, pageId: string): Promise<Page> {
-    const page = (await this.listAttachedPages()).find((candidate) => this.getPageId(candidate) === pageId);
+    const page = (await this.listAttachedPages()).find(
+      (candidate) => this.getPageId(candidate) === pageId,
+    );
     if (!page) {
       throw new Error(`Page "${pageId}" not found.`);
     }

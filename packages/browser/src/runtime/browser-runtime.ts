@@ -20,6 +20,10 @@ import type {
 } from "./native-cdp-controller.ts";
 import { NativeCdpPageClient } from "./native-cdp-page-client.ts";
 import type { BrowserInspectablePage } from "./native-cdp-page-client.ts";
+import type {
+  NativeBrowserRuntimeConnectOptions,
+  NativeBrowserRuntimePort,
+} from "./desktop-bridge-adapter.ts";
 import { decorateManagedProfile, ensureProfileCleanExit } from "./profile-decoration.ts";
 import { assertBrowserActionPreflight } from "./security.ts";
 import type { BrowserActionPolicyOptions } from "./security.ts";
@@ -96,7 +100,9 @@ type FetchCdpEndpoint = (
   init?: Parameters<typeof globalThis.fetch>[1],
 ) => ReturnType<typeof globalThis.fetch>;
 
-type ConnectNativeCdpPage = (options: NativeCdpControllerOptions) => Promise<NativeCdpController>;
+type ConnectNativeCdpPage = (
+  options: NativeCdpControllerOptions & { readonly webSocketDebuggerUrl: string },
+) => Promise<NativeCdpController>;
 
 type BrowserRuntimeDependencies = {
   readonly spawn: SpawnBrowserProcess;
@@ -196,16 +202,24 @@ function resolveInspectableCdpBaseUrl(config: BrowserRuntimeConfig): string {
   }
 }
 
-async function isHttpCdpReady(cdpUrl: string, deps: BrowserRuntimeDependencies): Promise<boolean> {
+async function isHttpCdpPathReady(
+  cdpUrl: string,
+  path: "/json/version" | "/json/list",
+  deps: BrowserRuntimeDependencies,
+): Promise<boolean> {
   try {
-    const versionUrl = new URL("/json/version", cdpUrl);
-    const response = await deps.fetch(versionUrl, {
+    const endpointUrl = new URL(path, cdpUrl);
+    const response = await deps.fetch(endpointUrl, {
       signal: AbortSignal.timeout(1_000),
     });
     return response.ok;
   } catch {
     return false;
   }
+}
+
+async function isHttpCdpReady(cdpUrl: string, deps: BrowserRuntimeDependencies): Promise<boolean> {
+  return await isHttpCdpPathReady(cdpUrl, "/json/version", deps);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -282,12 +296,13 @@ async function terminateProcess(proc: ChildProcess): Promise<void> {
  * - attach: expose Playwright Browser on demand
  * - native pages: delegate pre-attach tab management to NativeCdpPageClient
  */
-export class BrowserRuntime {
+export class BrowserRuntime implements NativeBrowserRuntimePort {
   private browser: Browser | undefined;
   private nativePages: NativeCdpPageClient | undefined;
   private readonly config: BrowserRuntimeConfig;
   private readonly deps: BrowserRuntimeDependencies;
   private ownership: BrowserRuntimeOwnership = { ownsBrowserProcess: false };
+  private existingSessionReady = false;
 
   constructor(config: BrowserRuntimeConfig, deps: Partial<BrowserRuntimeDependencies> = {}) {
     this.config = config;
@@ -300,16 +315,31 @@ export class BrowserRuntime {
   async start(): Promise<void> {
     if (this.hasConnectedBrowser()) return;
     if (this.mode === "managed-cdp" && this.hasManagedProcess()) return;
+    if (this.mode === "existing-session" && this.existingSessionReady) return;
 
     switch (this.config.mode) {
       case "managed-cdp":
         await this.startManagedCdp();
         break;
-      case "remote-cdp":
       case "existing-session":
+        await this.startExistingSession();
+        break;
+      case "remote-cdp":
         await this.connectViaCdp(this.requireCdpUrl());
         break;
     }
+  }
+
+  private async startExistingSession(): Promise<void> {
+    this.requireCdpUrl();
+    const baseUrl = this.getInspectableCdpBaseUrl();
+    const reachable =
+      (await isHttpCdpReady(baseUrl, this.deps)) ||
+      (await isHttpCdpPathReady(baseUrl, "/json/list", this.deps));
+    if (!reachable) {
+      throw new Error(`Existing browser session CDP endpoint (${baseUrl}) is not reachable.`);
+    }
+    this.existingSessionReady = true;
   }
 
   private requireCdpUrl(): string {
@@ -477,6 +507,7 @@ export class BrowserRuntime {
 
     this.browser = undefined;
     this.ownership = { ownsBrowserProcess: false };
+    this.existingSessionReady = false;
 
     if (browser) {
       await browser.close();
@@ -490,14 +521,21 @@ export class BrowserRuntime {
   async disconnect(): Promise<void> {
     const browser = this.browser;
     this.browser = undefined;
+    if (this.mode === "existing-session") {
+      this.existingSessionReady = false;
+    }
 
     if (browser) {
       await browser.close();
     }
   }
 
+  isPlaywrightConnected(): boolean {
+    return this.hasConnectedBrowser();
+  }
+
   isRunning(): boolean {
-    return this.hasConnectedBrowser() || this.hasManagedProcess();
+    return this.hasConnectedBrowser() || this.hasManagedProcess() || this.existingSessionReady;
   }
 
   async getBrowser(): Promise<Browser> {
@@ -520,11 +558,18 @@ export class BrowserRuntime {
   }
 
   async listNativePages(): Promise<ReadonlyArray<BrowserInspectablePage>> {
-    return await this.getNativePageClient().listPages();
+    const pages = await this.getNativePageClient().listPages();
+    if (this.mode === "existing-session") {
+      this.existingSessionReady = true;
+    }
+    return pages;
   }
 
   async activateNativePage(targetId: string): Promise<void> {
     await this.getNativePageClient().activatePage(targetId);
+    if (this.mode === "existing-session") {
+      this.existingSessionReady = true;
+    }
   }
 
   async openNativePage(
@@ -540,16 +585,16 @@ export class BrowserRuntime {
       ...(options.approveAction !== undefined ? { approveAction: options.approveAction } : {}),
       ...(options.onActionLog !== undefined ? { onActionLog: options.onActionLog } : {}),
     });
-    return await this.getNativePageClient().openPage(url);
+    const page = await this.getNativePageClient().openPage(url);
+    if (this.mode === "existing-session") {
+      this.existingSessionReady = true;
+    }
+    return page;
   }
 
   async connectNativePage(
     pageOrTargetId: string | BrowserInspectablePage,
-    options: {
-      readonly commandTimeoutMs?: number;
-      readonly connectTimeoutMs?: number;
-      readonly allowUnsafeRuntimeEnableForDiagnostics?: boolean;
-    } & BrowserActionPolicyOptions = {},
+    options: NativeBrowserRuntimeConnectOptions = {},
   ): Promise<NativeCdpController> {
     const page =
       typeof pageOrTargetId === "string"

@@ -7,6 +7,7 @@ export {
   PlatformSchema,
   BROWSER_CHANNELS,
   BROWSER_RUNTIME_MODES,
+  BROWSER_STATUS_MODES,
   BROWSER_ACTION_POLICIES,
   BROWSER_FOREGROUND_POLICIES,
   BrowserActionPolicySchema,
@@ -18,6 +19,7 @@ export {
   BrowserPageInfoSchema,
   BrowserLoginStateSourceSchema,
   BrowserRuntimeModeSchema,
+  BrowserStatusModeSchema,
   BrowserRuntimeConfigSchema,
   BrowserSecurityConfigSchema,
   BrowserSessionInfoSchema,
@@ -43,6 +45,7 @@ export type {
   BrowserPageInfo,
   BrowserLoginStateSource,
   BrowserRuntimeMode,
+  BrowserStatusMode,
   BrowserRuntimeConfig,
   BrowserSecurityConfig,
   BrowserSessionInfo,
@@ -60,6 +63,45 @@ export type {
 
 // Runtime
 export { BrowserRuntime } from "./runtime/browser-runtime.ts";
+export {
+  DesktopBridgeAdapter,
+  createDesktopBridgeThreadState,
+} from "./runtime/desktop-bridge-adapter.ts";
+export type {
+  BrowserBoundPrimaryTabState,
+  CreateDesktopBridgeWebSocket,
+  DesktopBridgeAdapterOptions,
+  DesktopBridgeHealthProbe,
+  DesktopBridgeThreadState,
+  FetchDesktopBridge,
+  NativeBrowserRuntimeConnectOptions,
+  NativeBrowserRuntimePort,
+} from "./runtime/desktop-bridge-adapter.ts";
+export {
+  DESKTOP_BRIDGE_ERROR_CODES,
+  DESKTOP_BRIDGE_INTERRUPT_EVENT_METHODS,
+  DESKTOP_BRIDGE_TERMINAL_INTERRUPT_CODES,
+  DesktopBridgeError,
+  createDesktopBridgeHttpError,
+  isDesktopBridgeError,
+  isDesktopBridgeErrorCode,
+  parseDesktopBridgeErrorPayload,
+} from "./runtime/desktop-bridge-error.ts";
+export type {
+  DesktopBridgeErrorCode,
+  DesktopBridgeErrorOptions,
+} from "./runtime/desktop-bridge-error.ts";
+export {
+  AuthenticatedWebSocket,
+  createAuthenticatedWebSocket,
+} from "./runtime/authenticated-websocket.ts";
+export type {
+  AuthenticatedWebSocketOptions,
+  NativeCdpCloseEvent,
+  NativeCdpErrorEvent,
+  NativeCdpTransport,
+  NativeCdpTransportMessageEvent,
+} from "./runtime/authenticated-websocket.ts";
 export {
   probeBrowserRuntimeCdpHealth,
   resolveBrowserRuntimeCdpEndpoint,
@@ -98,7 +140,10 @@ export type {
   NativeCdpLocatorWaitOptions,
   NativeCdpRect,
 } from "./runtime/native-cdp-locator.ts";
-export type { BrowserInspectablePage } from "./runtime/native-cdp-page-client.ts";
+export type {
+  BrowserInspectablePage,
+  NativeCdpPageClientPort,
+} from "./runtime/native-cdp-page-client.ts";
 export { BrowserContextManager } from "./runtime/context-manager.ts";
 export {
   BrowserActionPolicyError,

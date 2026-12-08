@@ -185,11 +185,22 @@ export class BrowserInstancePool {
           probeBrowserRuntimeCdpHealth(bundle.config),
           inspectProfile(bundle.config.userDataDir),
         ]);
+        const endpointReachable = cdp.versionReachable || cdp.listReachable;
         return {
           id: bundle.id,
           ...(bundle.platform !== undefined ? { platform: bundle.platform } : {}),
           mode: bundle.config.mode,
-          cdp,
+          cdp: {
+            endpoint: cdp.endpoint,
+            ...(cdp.port !== undefined ? { port: cdp.port } : {}),
+            versionReachable: cdp.versionReachable,
+            listReachable: cdp.listReachable,
+          },
+          endpointReachable,
+          ...(cdp.availableTabsCount !== undefined
+            ? { availableTabsCount: cdp.availableTabsCount }
+            : {}),
+          playwrightAttached: bundle.runtime.isPlaywrightConnected(),
           profile,
           tracking: getTrackingStatus(bundle.trackingAgentId),
         };

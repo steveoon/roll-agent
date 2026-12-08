@@ -1,4 +1,4 @@
-import { BrowserRuntimeModeSchema } from "@roll-agent/browser";
+import { BrowserRuntimeModeSchema, DESKTOP_BRIDGE_ERROR_CODES } from "@roll-agent/browser";
 import { StructuredToolError, defineTool } from "@roll-agent/sdk";
 import { z } from "zod";
 import {
@@ -49,6 +49,14 @@ export const browserStop = defineTool<BrowserStopInput, BrowserStopOutput>({
   input: BrowserStopInputSchema,
   output: BrowserStopOutputSchema,
   execute: async (input, ctx) => {
+    if (ctx.hostContext?.desktopBrowser !== undefined) {
+      throw new StructuredToolError({
+        code: DESKTOP_BRIDGE_ERROR_CODES.forbidden,
+        message:
+          "Desktop 内置浏览器生命周期由桌面宿主管理，不支持在 Desktop 模式下调用 browser_stop。",
+      });
+    }
+
     const instancePool = getBrowserInstancePool();
     const availableInstances = instancePool.listBundles().map((bundle) => bundle.id);
     const targets = resolveBrowserStopTargets(input, availableInstances);

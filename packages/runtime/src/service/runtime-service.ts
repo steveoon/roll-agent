@@ -2463,7 +2463,7 @@ export class RuntimeService {
       attachments !== undefined && attachments.length > 0 ? { text: input, attachments } : input;
     let terminalEvent: NonNullable<TurnProjectionState["terminalEvent"]>;
     try {
-      for await (const event of state.session.send(sendInput)) {
+      for await (const event of state.session.send(sendInput, { turnId: state.turnId })) {
         this.projectSessionEvent(state, projection, event);
       }
       terminalEvent = projection.terminalEvent ?? { type: "turn.completed" };

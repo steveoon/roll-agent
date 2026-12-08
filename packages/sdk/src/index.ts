@@ -1,12 +1,18 @@
 export { defineAgent } from "./define-agent.ts";
 export type { DefineAgentOptions, ToolResultImage } from "./define-agent.ts";
 export { defineTool } from "./define-tool.ts";
-export { createAgentLogger } from "./context.ts";
+export {
+  DesktopBrowserHostContextSchema,
+  ROLL_DESKTOP_BROWSER_META_KEY,
+  createAgentLogger,
+} from "./context.ts";
 export type {
   AgentContext,
+  AgentHostContext,
   AgentGenerateTextOptions,
   AgentLogger,
   AgentLLM,
+  DesktopBrowserHostContext,
   LogLevel,
 } from "./context.ts";
 export { StructuredToolError, isStructuredToolError } from "./tool-error.ts";

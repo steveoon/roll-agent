@@ -13,6 +13,7 @@ import {
   type BashTerminationCause,
 } from "./format-result.ts";
 import type { ShellProfile } from "./profile.ts";
+import { stripDesktopBrowserBridgeEnv } from "../desktop-browser-bridge.ts";
 import { isTimeoutAbortReason } from "../types/cancellation.ts";
 
 const IO_DRAIN_TIMEOUT_MS = 2_000;
@@ -112,7 +113,11 @@ export function runBashCommand(
     let child: ChildProcess;
     let segmentFile: string | undefined;
     try {
-      const spec = profile.buildSpawn(command, workdir, env ?? process.env);
+      const spec = profile.buildSpawn(
+        command,
+        workdir,
+        stripDesktopBrowserBridgeEnv(env ?? process.env),
+      );
       segmentFile = spec.rollSegmentFile;
       child = deps.spawn(spec.file, spec.args, spec.options);
     } catch (error) {

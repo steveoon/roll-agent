@@ -22,6 +22,10 @@ export const BROWSER_RUNTIME_MODES = ["managed-cdp", "remote-cdp", "existing-ses
 export const BrowserRuntimeModeSchema = z.enum(BROWSER_RUNTIME_MODES);
 export type BrowserRuntimeMode = z.infer<typeof BrowserRuntimeModeSchema>;
 
+export const BROWSER_STATUS_MODES = [...BROWSER_RUNTIME_MODES, "desktop-bridge"] as const;
+export const BrowserStatusModeSchema = z.enum(BROWSER_STATUS_MODES);
+export type BrowserStatusMode = z.infer<typeof BrowserStatusModeSchema>;
+
 export const BROWSER_ACTION_POLICIES = ["log", "deny", "confirm"] as const;
 export const BrowserActionPolicySchema = z.enum(BROWSER_ACTION_POLICIES);
 export type BrowserActionPolicy = z.infer<typeof BrowserActionPolicySchema>;
@@ -167,13 +171,16 @@ export type BrowserInstanceTrackingSource = z.infer<typeof BrowserInstanceTracki
 export const BrowserInstanceStatusSchema = z.object({
   id: z.string(),
   platform: PlatformSchema.optional(),
-  mode: BrowserRuntimeModeSchema,
+  mode: BrowserStatusModeSchema,
   cdp: z.object({
     endpoint: z.string(),
     port: z.number().int().min(1).max(65_535).optional(),
     versionReachable: z.boolean(),
     listReachable: z.boolean(),
   }),
+  endpointReachable: z.boolean().optional(),
+  availableTabsCount: z.number().int().nonnegative().optional(),
+  playwrightAttached: z.boolean().optional(),
   profile: z.object({
     userDataDir: z.string().optional(),
     exists: z.boolean(),
@@ -192,8 +199,11 @@ export type BrowserInstanceStatus = z.infer<typeof BrowserInstanceStatusSchema>;
 
 export const BrowserStatusSchema = z.object({
   running: z.boolean(),
+  endpointReachable: z.boolean().optional(),
+  availableTabsCount: z.number().int().nonnegative().optional(),
+  playwrightAttached: z.boolean().optional(),
   headless: z.boolean(),
-  mode: BrowserRuntimeModeSchema,
+  mode: BrowserStatusModeSchema,
   activeSessions: z.array(BrowserSessionInfoSchema),
   defaultInstanceId: z.string().optional(),
   primaryInstanceId: z.string().optional(),
@@ -209,6 +219,7 @@ export const BrowserPageInfoSchema = z.object({
   boundPlatform: PlatformSchema.nullable(),
   detectedPlatform: PlatformSchema.nullable(),
   isSelectedForPlatform: z.boolean(),
+  boundPrimary: z.boolean().optional(),
 });
 
 export type BrowserPageInfo = z.infer<typeof BrowserPageInfoSchema>;

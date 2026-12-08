@@ -1,4 +1,5 @@
 import { StructuredToolError, isStructuredToolError } from "@roll-agent/sdk";
+import { toStructuredDesktopBridgeError } from "../../desktop-browser-session.ts";
 
 export const ZHIPIN_ACCESS_RESTRICTED_CODE = "zhipin_access_restricted" as const;
 
@@ -123,6 +124,10 @@ export function createZhipinAccessRestrictedError(hit: ZhipinRiskPageHit): Struc
 export function rethrowStructuredToolError(error: unknown): void {
   if (isStructuredToolError(error)) {
     throw error;
+  }
+  const bridgeError = toStructuredDesktopBridgeError(error);
+  if (bridgeError !== undefined) {
+    throw bridgeError;
   }
 }
 

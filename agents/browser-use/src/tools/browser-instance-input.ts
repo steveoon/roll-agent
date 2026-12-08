@@ -1,9 +1,20 @@
 import { z } from "zod";
-import type { AgentContext, AnyToolDefinition } from "@roll-agent/sdk";
-import type { Platform } from "@roll-agent/browser";
+import { StructuredToolError, type AgentContext, type AnyToolDefinition } from "@roll-agent/sdk";
+import { DESKTOP_BRIDGE_ERROR_CODES, type Platform } from "@roll-agent/browser";
 import { runWithBrowserInstance } from "../browser-instance-pool.ts";
 import { withBrowserInstanceLock } from "../browser-instance-lock.ts";
-import { ensureCurrentBundleStarted, getBrowserInstancePool } from "../runtime-holder.ts";
+import {
+  formatDesktopBrowserInstanceId,
+  getActiveDesktopBrowserRequest,
+  runWithDesktopBrowserContext,
+  toStructuredDesktopBridgeError,
+} from "../desktop-browser-session.ts";
+import {
+  ensureCurrentBundleStarted,
+  getBrowserInstancePool,
+  getDefaultBrowserSecurityConfig,
+} from "../runtime-holder.ts";
+import { createBoundPrimaryTabClosedError } from "../pages/bound-primary-page.ts";
 import {
   assertBrowserInstancePlatform,
   readPlatformFromToolInput,
@@ -62,6 +73,56 @@ export function withBrowserInstanceInput(
     ...tool,
     input: inputSchema,
     execute: async (input: never, ctx: AgentContext): Promise<unknown> => {
+      const desktopBrowser = ctx.hostContext?.desktopBrowser;
+      if (desktopBrowser !== undefined) {
+        const instanceId = formatDesktopBrowserInstanceId(desktopBrowser.threadId);
+        let waitedForLock = false;
+        const security = getDefaultBrowserSecurityConfig();
+        const runDesktopTool = async (): Promise<unknown> => {
+          return await runWithDesktopBrowserContext(
+            {
+              desktopBrowser,
+              ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+              ...(security !== undefined ? { security } : {}),
+            },
+            async () => {
+              try {
+                if (shouldSerializePageOps) {
+                  await verifyDesktopContextAfterLock({
+                    input,
+                    instanceId,
+                    waitedForLock,
+                    ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+                  });
+                }
+                return await tool.execute(input, ctx);
+              } catch (error) {
+                const structured = toStructuredDesktopBridgeError(error);
+                if (structured !== undefined) {
+                  throw structured;
+                }
+                throw error;
+              }
+            },
+          );
+        };
+
+        if (!shouldSerializePageOps) {
+          return await runDesktopTool();
+        }
+
+        return await withBrowserInstanceLock(instanceId, runDesktopTool, {
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+          onWait: (waitedMs) => {
+            waitedForLock = true;
+            ctx.logger.info(
+              `${tool.name} waited ${Math.round(waitedMs)}ms for an in-flight operation on ` +
+                `desktop browser thread "${desktopBrowser.threadId}" (same-thread page operations are serialized)`,
+            );
+          },
+        });
+      }
+
       const browserInput = input as BrowserInstanceInput;
       return await runWithBrowserInstance(browserInput.browserInstance, async () => {
         if (browserInput.browserInstance !== undefined) {
@@ -93,6 +154,96 @@ export function withBrowserInstanceInput(
       });
     },
   };
+}
+
+function readPageIdFromToolInput(input: unknown): string | undefined {
+  if (typeof input !== "object" || input === null) {
+    return undefined;
+  }
+  const record = input as Record<string, unknown>;
+  const raw = record["pageId"] ?? record["targetPageId"];
+  return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : undefined;
+}
+
+/**
+ * 拿到 per-thread 互斥锁之后，在真正执行点击/输入/站内动作之前二次校验受控上下文仍然有效：
+ * - 若排队期间请求已取消，直接中止；
+ * - 若前序操作或宿主刚刚触发用户接管（TAB_REVOKED）或绑定原页关闭，先向本机桥接核验最新授权页签，
+ *   仍无效时立刻抛出结构化中断错误，绝不向下发任何点击或输入 CDP 命令。
+ */
+async function verifyDesktopContextAfterLock(params: {
+  readonly input: unknown;
+  readonly instanceId: string;
+  readonly waitedForLock: boolean;
+  readonly signal?: AbortSignal;
+}): Promise<void> {
+  if (params.signal?.aborted === true) {
+    throw new StructuredToolError({
+      code: "cancelled_while_queued",
+      message:
+        `Request was cancelled after acquiring lock on desktop browser "${params.instanceId}". ` +
+        "The tool did not execute.",
+      details: {
+        browserInstance: params.instanceId,
+      },
+    });
+  }
+
+  const active = getActiveDesktopBrowserRequest();
+  if (active === undefined) {
+    return;
+  }
+
+  const explicitPageId = readPageIdFromToolInput(params.input);
+  const { adapter, threadState } = active;
+  const shouldVerifyTabs =
+    params.waitedForLock ||
+    threadState.revokedTabIds.size > 0 ||
+    threadState.missingPrimaryTab ||
+    explicitPageId !== undefined;
+  if (!shouldVerifyTabs) {
+    return;
+  }
+
+  const pages = await adapter.listNativePages();
+  const visibleIds = new Set(pages.map((page) => page.targetId));
+
+  if (explicitPageId !== undefined && !visibleIds.has(explicitPageId)) {
+    if (threadState.revokedTabIds.has(explicitPageId)) {
+      throw new StructuredToolError({
+        code: DESKTOP_BRIDGE_ERROR_CODES.tabRevoked,
+        message: `用户已接管或撤销页签授权 (${explicitPageId})，排队中的后续操作已中断。`,
+        details: { tabId: explicitPageId },
+      });
+    }
+    if (threadState.missingPrimaryTab && threadState.boundPrimaryTabId === explicitPageId) {
+      throw createBoundPrimaryTabClosedError(explicitPageId);
+    }
+    return;
+  }
+
+  if (explicitPageId === undefined && threadState.revokedTabIds.size > 0) {
+    const primaryTabId = threadState.boundPrimaryTabId;
+    if (
+      primaryTabId !== undefined &&
+      !visibleIds.has(primaryTabId) &&
+      threadState.revokedTabIds.has(primaryTabId)
+    ) {
+      throw new StructuredToolError({
+        code: DESKTOP_BRIDGE_ERROR_CODES.tabRevoked,
+        message: `用户已接管或撤销主目标页签授权 (${primaryTabId})，排队中的后续操作已中断。`,
+        details: { tabId: primaryTabId },
+      });
+    }
+    if (pages.length === 0) {
+      const revokedTabId = threadState.revokedTabIds.values().next().value;
+      throw new StructuredToolError({
+        code: DESKTOP_BRIDGE_ERROR_CODES.tabRevoked,
+        message: `用户已接管或撤销页签授权${revokedTabId ? ` (${revokedTabId})` : ""}，排队中的后续操作已中断。`,
+        ...(revokedTabId !== undefined ? { details: { tabId: revokedTabId } } : {}),
+      });
+    }
+  }
 }
 
 function resolvePlatformConstraint(

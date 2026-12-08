@@ -2,6 +2,7 @@ import type {
   BrowserContextManager,
   BrowserInspectablePage,
   BrowserPageInfo,
+  NativeBrowserRuntimePort,
 } from "@roll-agent/browser";
 import { BrowserActionApprovalSchema, BrowserPageInfoSchema } from "@roll-agent/browser";
 import { defineTool } from "@roll-agent/sdk";
@@ -14,6 +15,10 @@ import {
 } from "../browser-security.ts";
 import { maybeBringToFront } from "../browser-foreground.ts";
 import { reloadNativePageAndWaitForSwap } from "../native-reload.ts";
+import {
+  createBoundPrimaryUnavailableError,
+  inspectBoundPrimaryPage,
+} from "../pages/bound-primary-page.ts";
 
 const ReloadActiveTabInputSchema = z.object({
   ignoreCache: z
@@ -59,7 +64,16 @@ export function setReloadActiveTabDepsForTests(
 function resolveActiveNativePage(
   ctxManager: BrowserContextManager,
   pages: readonly BrowserInspectablePage[],
+  runtime?: Pick<NativeBrowserRuntimePort, "getBoundPrimaryTabState">,
 ): BrowserInspectablePage {
+  const boundPrimary = inspectBoundPrimaryPage(runtime, pages);
+  if (boundPrimary.kind === "revoked" || boundPrimary.kind === "closed") {
+    throw createBoundPrimaryUnavailableError(boundPrimary);
+  }
+  if (boundPrimary.kind === "present") {
+    return boundPrimary.page;
+  }
+
   const selected = pages.filter((page) => ctxManager.isNativePageSelected(page.targetId));
   if (selected.length === 1) {
     const page = selected[0];
@@ -95,7 +109,7 @@ export const browserReloadActiveTab = defineTool({
     const ctxManager = deps.getContextManager();
     const runtime = deps.getRuntime();
 
-    const target = resolveActiveNativePage(ctxManager, await runtime.listNativePages());
+    const target = resolveActiveNativePage(ctxManager, await runtime.listNativePages(), runtime);
     const guard = assertBrowserActionAllowed(ctx, runtime, {
       action: "navigate",
       target: target.url,

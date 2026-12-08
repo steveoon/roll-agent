@@ -49,7 +49,10 @@ describe("findCatalogEntry", () => {
 
   it("非 catalog 包名不命中", () => {
     assert.equal(findCatalogEntry(OFFICIAL_AGENT_CATALOG, "some-other-package"), undefined);
-    assert.equal(findCatalogEntry(OFFICIAL_AGENT_CATALOG, "@other-scope/browser-use-agent"), undefined);
+    assert.equal(
+      findCatalogEntry(OFFICIAL_AGENT_CATALOG, "@other-scope/browser-use-agent"),
+      undefined,
+    );
   });
 
   it("空输入与空版本号安全处理", () => {
@@ -87,10 +90,12 @@ describe("OFFICIAL_AGENT_CATALOG 自检", () => {
     }
   });
 
-  it("requiredEnv 非空且不重复", () => {
+  it("requiredEnv 不重复且专用 Agent 非空", () => {
     for (const entry of OFFICIAL_AGENT_CATALOG) {
-      assert.ok(entry.requiredEnv.length > 0);
       assert.equal(new Set(entry.requiredEnv).size, entry.requiredEnv.length);
+      if (entry.shortName !== "browser-use") {
+        assert.ok(entry.requiredEnv.length > 0);
+      }
     }
   });
 

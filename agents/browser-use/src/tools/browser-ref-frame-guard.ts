@@ -5,7 +5,7 @@ import {
   normalizeBrowserOrigin,
 } from "@roll-agent/browser";
 import type {
-  BrowserRuntime,
+  NativeBrowserRuntimePort,
   NativeCdpController,
   NativeCdpMouseEventInput,
   NativeCdpKeyEventInput,
@@ -17,7 +17,7 @@ export function createBrowserRefFrameGuard(
   controller: NativeCdpController,
   input: {
     frameId?: string;
-    runtime: Pick<BrowserRuntime, "getConfig">;
+    runtime: Pick<NativeBrowserRuntimePort, "getConfig">;
     approvedByConfirmation: boolean;
     signal?: AbortSignal;
   },

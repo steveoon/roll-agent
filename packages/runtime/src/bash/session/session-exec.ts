@@ -3,6 +3,7 @@ import { readFileSync, unlinkSync } from "node:fs";
 import { constants } from "node:os";
 import { performance } from "node:perf_hooks";
 import type { Readable } from "node:stream";
+import { stripDesktopBrowserBridgeEnv } from "../../desktop-browser-bridge.ts";
 import type { BashStreamName } from "../exec.ts";
 import { normalizeExitCode } from "../format-result.ts";
 import {
@@ -49,7 +50,11 @@ class Gate {
 }
 
 export function spawnSession(input: SpawnSessionInput): ManagedSession {
-  const spec = input.profile.buildSpawn(input.command, input.workdir, input.env);
+  const spec = input.profile.buildSpawn(
+    input.command,
+    input.workdir,
+    stripDesktopBrowserBridgeEnv(input.env),
+  );
   const child: ChildProcess = spawn(spec.file, spec.args, spec.options);
   const segmentFile = spec.rollSegmentFile;
   const dumpWriter: OutputDumpWriter = createOutputDumpWriter(

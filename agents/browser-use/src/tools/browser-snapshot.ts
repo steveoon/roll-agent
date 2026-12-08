@@ -2,11 +2,7 @@ import { defineTool } from "@roll-agent/sdk";
 import { BrowserAxSnapshotSchema, BrowserPageInfoSchema } from "@roll-agent/browser";
 import { z } from "zod";
 import { observeBrowserPage } from "../browser-observation.ts";
-import {
-  getContextManager,
-  getRuntime,
-  getBrowserInstancePoolOrUndefined,
-} from "../runtime-holder.ts";
+import { getContextManager, getCurrentBrowserInstanceId, getRuntime } from "../runtime-holder.ts";
 import { toNativePageInfo } from "../page-info.ts";
 import { resolveNativePageForBrowserTool } from "./browser-native-page.ts";
 import { createBrowserRefVisualSession } from "./browser-ref-visual.ts";
@@ -67,7 +63,7 @@ export const browserSnapshot = defineTool({
       const snapshot = await observeBrowserPage({
         controller,
         page,
-        browserInstance: getBrowserInstancePoolOrUndefined()?.getBundle().id ?? "default",
+        browserInstance: getCurrentBrowserInstanceId(),
         maxNodes: effectiveMaxNodes,
         interactiveOnly: input.interactiveOnly ?? true,
         ...(input.maxDepth !== undefined ? { maxDepth: input.maxDepth } : {}),

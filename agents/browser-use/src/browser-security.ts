@@ -5,9 +5,10 @@ import {
   preflightBrowserAction,
   type BrowserActionApproval,
   type BrowserActionPolicyOptions,
-  type BrowserRuntime,
   type BrowserSecurityConfig,
+  type NativeBrowserRuntimePort,
 } from "@roll-agent/browser";
+import { toStructuredDesktopBridgeError } from "./desktop-browser-session.ts";
 import {
   approveBrowserAction,
   createBrowserActionApprovalRequest,
@@ -24,7 +25,7 @@ type BrowserActionPolicyOptionsInput = {
 };
 
 function resolveSecurityForBrowserActionPolicyOptions(
-  runtime: BrowserRuntime,
+  runtime: Pick<NativeBrowserRuntimePort, "getConfig">,
   input: BrowserActionPolicyOptionsInput,
 ): BrowserSecurityConfig {
   const security = runtime.getConfig().security;
@@ -39,7 +40,7 @@ function resolveSecurityForBrowserActionPolicyOptions(
 
 export function createBrowserActionPolicyOptions(
   ctx: AgentContext,
-  runtime: BrowserRuntime,
+  runtime: Pick<NativeBrowserRuntimePort, "getConfig">,
   input: BrowserActionPolicyOptionsInput = {},
 ): BrowserActionPolicyOptions {
   const security = resolveSecurityForBrowserActionPolicyOptions(runtime, input);
@@ -59,7 +60,7 @@ export function createBrowserActionPolicyOptions(
 
 export function assertBrowserActionAllowed(
   ctx: AgentContext,
-  runtime: BrowserRuntime,
+  runtime: Pick<NativeBrowserRuntimePort, "getConfig">,
   input: {
     readonly action: string;
     readonly target: string;
@@ -106,6 +107,10 @@ export function assertBrowserActionAllowed(
 }
 
 export function toStructuredBrowserActionError(error: unknown): StructuredToolError | undefined {
+  const bridgeError = toStructuredDesktopBridgeError(error);
+  if (bridgeError !== undefined) {
+    return bridgeError;
+  }
   if (!isBrowserActionPolicyError(error)) {
     return undefined;
   }

@@ -3,6 +3,30 @@ import type { NativeCdpLocatorOptions } from "./native-cdp-locator.ts";
 import { assertBrowserActionPreflight } from "./security.ts";
 import type { BrowserActionLogHandler } from "./security.ts";
 import type { BrowserSecurityConfig } from "../types/index.ts";
+import {
+  DESKTOP_BRIDGE_INTERRUPT_EVENT_METHODS,
+  DESKTOP_BRIDGE_TERMINAL_INTERRUPT_CODES,
+  isDesktopBridgeError,
+  parseDesktopBridgeErrorPayload,
+} from "./desktop-bridge-error.ts";
+import type {
+  NativeCdpCloseEvent,
+  NativeCdpErrorEvent,
+  NativeCdpTransport,
+  NativeCdpTransportMessageEvent,
+} from "./authenticated-websocket.ts";
+
+const ALLOWED_INTERRUPT_EVENT_METHODS: ReadonlySet<string> = new Set(
+  DESKTOP_BRIDGE_INTERRUPT_EVENT_METHODS,
+);
+
+function isInterruptCdpEventEnvelope(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const method = (value as Record<string, unknown>)["method"];
+  return typeof method === "string" && ALLOWED_INTERRUPT_EVENT_METHODS.has(method);
+}
 
 const DEFAULT_NATIVE_CDP_COMMAND_TIMEOUT_MS = 5_000;
 
@@ -43,32 +67,14 @@ type NativeCdpPendingCommand = {
   readonly reject: (error: Error) => void;
 };
 
-type NativeCdpWebSocketMessageEvent = Event & {
-  readonly data?: unknown;
-};
-
-export type NativeCdpWebSocketLike = {
-  readonly readyState: number;
-  send(data: string): void;
-  close(): void;
-  addEventListener(type: "open", listener: () => void): void;
-  addEventListener(
-    type: "message",
-    listener: (event: NativeCdpWebSocketMessageEvent) => void,
-  ): void;
-  addEventListener(type: "error", listener: (event: Event) => void): void;
-  addEventListener(type: "close", listener: () => void): void;
-  removeEventListener(type: "open", listener: () => void): void;
-  removeEventListener(
-    type: "message",
-    listener: (event: NativeCdpWebSocketMessageEvent) => void,
-  ): void;
-  removeEventListener(type: "error", listener: (event: Event) => void): void;
-  removeEventListener(type: "close", listener: () => void): void;
-};
+export type NativeCdpWebSocketLike = NativeCdpTransport;
 
 export type NativeCdpControllerOptions = {
-  readonly webSocketDebuggerUrl: string;
+  readonly webSocketDebuggerUrl?: string;
+  readonly transport?: NativeCdpTransport;
+  readonly tabId?: string;
+  readonly signal?: AbortSignal;
+  readonly onTerminalError?: (error: Error) => void;
   readonly commandTimeoutMs?: number;
   readonly connectTimeoutMs?: number;
   readonly createWebSocket?: (url: string) => NativeCdpWebSocketLike;
@@ -236,8 +242,9 @@ type NativeCdpSuccessResponse = {
 type NativeCdpErrorResponse = {
   readonly id: number;
   readonly error: {
-    readonly code?: number;
+    readonly code?: number | string;
     readonly message?: string;
+    readonly data?: unknown;
   };
 };
 
@@ -293,12 +300,21 @@ function readWebSocketTextData(data: unknown): string | undefined {
   return undefined;
 }
 
-function createCdpResponseError(error: NativeCdpErrorResponse["error"]): Error {
+function createCdpResponseError(error: NativeCdpErrorResponse["error"], tabId?: string): Error {
+  const bridgeError = parseDesktopBridgeErrorPayload(error, {
+    ...(tabId !== undefined ? { tabId } : {}),
+  });
+  if (bridgeError !== undefined) {
+    return bridgeError;
+  }
   const message =
     typeof error.message === "string" && error.message.length > 0
       ? error.message
       : "Native CDP command failed.";
-  const code = typeof error.code === "number" ? ` (${error.code})` : "";
+  const code =
+    typeof error.code === "number" || typeof error.code === "string"
+      ? ` (${String(error.code)})`
+      : "";
   return new Error(`${message}${code}`);
 }
 
@@ -552,8 +568,12 @@ function readExecutionContextId(value: unknown): number {
 export class NativeCdpController {
   private nextId = 1;
   private closed = false;
+  private terminalError: Error | undefined;
   private readonly pending = new Map<number, NativeCdpPendingCommand>();
   private readonly webSocket: NativeCdpWebSocketLike;
+  private readonly tabId: string | undefined;
+  private readonly signal: AbortSignal | undefined;
+  private readonly onTerminalError: ((error: Error) => void) | undefined;
   private readonly commandTimeoutMs: number;
   private readonly allowUnsafeRuntimeEnableForDiagnostics: boolean;
   private readonly security: BrowserSecurityConfig | undefined;
@@ -561,6 +581,9 @@ export class NativeCdpController {
 
   private constructor(webSocket: NativeCdpWebSocketLike, options: NativeCdpControllerOptions) {
     this.webSocket = webSocket;
+    this.tabId = options.tabId;
+    this.signal = options.signal;
+    this.onTerminalError = options.onTerminalError;
     this.commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_NATIVE_CDP_COMMAND_TIMEOUT_MS;
     this.allowUnsafeRuntimeEnableForDiagnostics =
       options.allowUnsafeRuntimeEnableForDiagnostics ?? false;
@@ -570,12 +593,21 @@ export class NativeCdpController {
     this.webSocket.addEventListener("message", this.handleMessage);
     this.webSocket.addEventListener("error", this.handleError);
     this.webSocket.addEventListener("close", this.handleClose);
+    this.signal?.addEventListener("abort", this.handleAbort, { once: true });
   }
 
   static async connect(options: NativeCdpControllerOptions): Promise<NativeCdpController> {
-    const webSocket = (options.createWebSocket ?? createDefaultWebSocket)(
-      options.webSocketDebuggerUrl,
-    );
+    if (options.signal?.aborted) {
+      throw new Error("Native CDP connection aborted.");
+    }
+    const webSocket =
+      options.transport ??
+      (() => {
+        if (options.webSocketDebuggerUrl === undefined) {
+          throw new Error("Native CDP connect requires either transport or webSocketDebuggerUrl.");
+        }
+        return (options.createWebSocket ?? createDefaultWebSocket)(options.webSocketDebuggerUrl);
+      })();
     const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_NATIVE_CDP_COMMAND_TIMEOUT_MS;
 
     if (webSocket.readyState === WebSocket.OPEN) {
@@ -583,29 +615,57 @@ export class NativeCdpController {
     }
 
     await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => {
+      let settled = false;
+      const failOnce = (error: Error): void => {
+        if (settled) return;
+        settled = true;
         cleanup();
+        options.onTerminalError?.(error);
+        reject(error);
+      };
+
+      const timeout = setTimeout(() => {
         try {
           webSocket.close();
         } catch {
           // Ignore close failures while surfacing the original timeout.
         }
-        reject(new Error(`Native CDP WebSocket did not open within ${connectTimeoutMs}ms.`));
+        failOnce(new Error(`Native CDP WebSocket did not open within ${connectTimeoutMs}ms.`));
       }, connectTimeoutMs);
 
       const onOpen = () => {
+        if (settled) return;
+        settled = true;
         cleanup();
         resolve();
       };
 
-      const onError = () => {
-        cleanup();
-        reject(new Error("Native CDP WebSocket failed to open."));
+      const onError = (event: NativeCdpErrorEvent) => {
+        const innerError = event?.error;
+        failOnce(
+          innerError instanceof Error
+            ? innerError
+            : new Error("Native CDP WebSocket failed to open."),
+        );
       };
 
-      const onClose = () => {
-        cleanup();
-        reject(new Error("Native CDP WebSocket closed before opening."));
+      const onClose = (event?: NativeCdpCloseEvent) => {
+        const bridgeError =
+          event?.reason !== undefined
+            ? parseDesktopBridgeErrorPayload(event.reason, {
+                ...(options.tabId !== undefined ? { tabId: options.tabId } : {}),
+              })
+            : undefined;
+        failOnce(bridgeError ?? new Error("Native CDP WebSocket closed before opening."));
+      };
+
+      const onAbort = () => {
+        try {
+          webSocket.close();
+        } catch {
+          // Ignore close errors during abort.
+        }
+        failOnce(new Error("Native CDP WebSocket connection aborted."));
       };
 
       const cleanup = () => {
@@ -613,11 +673,13 @@ export class NativeCdpController {
         webSocket.removeEventListener("open", onOpen);
         webSocket.removeEventListener("error", onError);
         webSocket.removeEventListener("close", onClose);
+        options.signal?.removeEventListener("abort", onAbort);
       };
 
       webSocket.addEventListener("open", onOpen);
       webSocket.addEventListener("error", onError);
       webSocket.addEventListener("close", onClose);
+      options.signal?.addEventListener("abort", onAbort, { once: true });
     });
 
     return new NativeCdpController(webSocket, options);
@@ -989,7 +1051,8 @@ export class NativeCdpController {
     this.webSocket.removeEventListener("message", this.handleMessage);
     this.webSocket.removeEventListener("error", this.handleError);
     this.webSocket.removeEventListener("close", this.handleClose);
-    this.rejectAllPending(new Error("Native CDP controller closed."));
+    this.signal?.removeEventListener("abort", this.handleAbort);
+    this.rejectAllPending(this.terminalError ?? new Error("Native CDP controller closed."));
     this.webSocket.close();
   }
 
@@ -1017,7 +1080,10 @@ export class NativeCdpController {
     timeoutMs = this.commandTimeoutMs,
   ): Promise<unknown> {
     if (this.closed) {
-      throw new Error("Native CDP controller is closed.");
+      throw this.terminalError ?? new Error("Native CDP controller is closed.");
+    }
+    if (this.signal?.aborted) {
+      throw new Error("Native CDP command aborted.");
     }
 
     const id = this.nextId;
@@ -1051,25 +1117,50 @@ export class NativeCdpController {
     });
   }
 
-  private readonly handleMessage = (event: NativeCdpWebSocketMessageEvent): void => {
+  private readonly handleMessage = (event: NativeCdpTransportMessageEvent): void => {
     const text = readWebSocketTextData(event.data);
     if (text === undefined) {
       return;
     }
 
-    const parsed: unknown = JSON.parse(text);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return;
+    }
+
     if (isNativeCdpErrorResponse(parsed)) {
+      const error = createCdpResponseError(parsed.error, this.tabId);
       const pending = this.pending.get(parsed.id);
-      if (!pending) {
-        return;
+      if (pending) {
+        clearTimeout(pending.timeout);
+        this.pending.delete(parsed.id);
+        pending.reject(error);
       }
-      clearTimeout(pending.timeout);
-      this.pending.delete(parsed.id);
-      pending.reject(createCdpResponseError(parsed.error));
+      if (isDesktopBridgeError(error) && DESKTOP_BRIDGE_TERMINAL_INTERRUPT_CODES.has(error.code)) {
+        this.terminateWithError(error);
+      }
       return;
     }
 
     if (!isNativeCdpSuccessResponse(parsed)) {
+      // 仅对白名单中断事件（Inspector.detached / DesktopBridge.interrupted / DesktopBridge.error）
+      // 或非事件的结构化桥接错误帧（无 method）解析中断；忽略一切其他普通 CDP 事件。
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        typeof (parsed as Record<string, unknown>)["method"] === "string" &&
+        !isInterruptCdpEventEnvelope(parsed)
+      ) {
+        return;
+      }
+      const interruptError = parseDesktopBridgeErrorPayload(parsed, {
+        ...(this.tabId !== undefined ? { tabId: this.tabId } : {}),
+      });
+      if (interruptError !== undefined) {
+        this.terminateWithError(interruptError);
+      }
       return;
     }
 
@@ -1082,15 +1173,48 @@ export class NativeCdpController {
     pending.resolve(parsed.result ?? {});
   };
 
-  private readonly handleError = (): void => {
-    this.closed = true;
-    this.rejectAllPending(new Error("Native CDP WebSocket error."));
+  private readonly handleError = (event: NativeCdpErrorEvent): void => {
+    const error =
+      event?.error instanceof Error ? event.error : new Error("Native CDP WebSocket error.");
+    this.terminateWithError(error);
   };
 
-  private readonly handleClose = (): void => {
-    this.closed = true;
-    this.rejectAllPending(new Error("Native CDP WebSocket closed."));
+  private readonly handleClose = (event?: NativeCdpCloseEvent): void => {
+    const bridgeError =
+      event?.reason !== undefined
+        ? parseDesktopBridgeErrorPayload(event.reason, {
+            ...(this.tabId !== undefined ? { tabId: this.tabId } : {}),
+          })
+        : undefined;
+    this.terminateWithError(bridgeError ?? new Error("Native CDP WebSocket closed."));
   };
+
+  private readonly handleAbort = (): void => {
+    this.terminateWithError(new Error("Native CDP controller aborted."));
+  };
+
+  private terminateWithError(error: Error): void {
+    if (this.terminalError === undefined) {
+      this.terminalError = error;
+    }
+    const effectiveError = this.terminalError;
+    this.onTerminalError?.(effectiveError);
+    if (!this.closed) {
+      this.closed = true;
+      this.webSocket.removeEventListener("message", this.handleMessage);
+      this.webSocket.removeEventListener("error", this.handleError);
+      this.webSocket.removeEventListener("close", this.handleClose);
+      this.signal?.removeEventListener("abort", this.handleAbort);
+      this.rejectAllPending(effectiveError);
+      try {
+        this.webSocket.close();
+      } catch {
+        // Ignore transport close errors after termination.
+      }
+    } else {
+      this.rejectAllPending(effectiveError);
+    }
+  }
 
   private rejectAllPending(error: Error): void {
     for (const [id, pending] of this.pending) {

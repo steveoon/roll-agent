@@ -4,7 +4,19 @@ export type BrowserInspectablePage = {
   readonly url: string;
   readonly title: string;
   readonly webSocketDebuggerUrl?: string;
+  /** 由受信任宿主（如 Desktop Browser Bridge）显式声明的主目标原页标记。 */
+  readonly boundPrimary?: boolean;
+  /** 页签当前是否处于宿主前台活跃态。 */
+  readonly active?: boolean;
 };
+
+export interface NativeCdpPageClientPort {
+  listPages(): Promise<ReadonlyArray<BrowserInspectablePage>>;
+  activatePage(targetId: string): Promise<void>;
+  openPage(url: string): Promise<BrowserInspectablePage>;
+  navigatePage?(targetId: string, url: string): Promise<BrowserInspectablePage | void>;
+  closePage?(targetId: string): Promise<void>;
+}
 
 type FetchCdpEndpoint = (
   input: Parameters<typeof globalThis.fetch>[0],
@@ -47,7 +59,7 @@ function toInspectablePage(value: unknown): BrowserInspectablePage | undefined {
   };
 }
 
-export class NativeCdpPageClient {
+export class NativeCdpPageClient implements NativeCdpPageClientPort {
   private readonly deps: NativeCdpPageClientDependencies;
 
   constructor(deps: NativeCdpPageClientDependencies) {
@@ -84,7 +96,9 @@ export class NativeCdpPageClient {
 
     return payload
       .map((entry) => toInspectablePage(entry))
-      .filter((entry): entry is BrowserInspectablePage => entry !== undefined && entry.type === "page");
+      .filter(
+        (entry): entry is BrowserInspectablePage => entry !== undefined && entry.type === "page",
+      );
   }
 
   async activatePage(targetId: string): Promise<void> {

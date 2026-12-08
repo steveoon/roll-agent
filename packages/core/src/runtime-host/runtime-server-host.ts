@@ -1,4 +1,8 @@
 import { join } from "node:path";
+import {
+  captureDesktopBrowserBridgeConfigFromEnv,
+  stripDesktopBrowserBridgeEnv,
+} from "@roll-agent/runtime/desktop-browser";
 import { emitPerfTrace, startPerfSpan } from "@roll-agent/runtime/perf-trace";
 import type { RuntimeConfigContext } from "../config/runtime-context.ts";
 import type { RollConfig } from "../config/schema.ts";
@@ -33,7 +37,7 @@ export function shutdownSignalExitCode(signal: ChatEngineShutdownSignal): number
 }
 
 export function createChatCliScope(): ChatCliScope {
-  const env = { ...process.env };
+  const env = { ...stripDesktopBrowserBridgeEnv(process.env) };
   try {
     const shim = installCurrentCliShim({ env });
     return { env, dispose: () => shim.dispose() };
@@ -50,6 +54,7 @@ export async function runServer(
   configContext?: RuntimeConfigContext,
   readBoundConfig?: () => RollConfig,
 ): Promise<void> {
+  captureDesktopBrowserBridgeConfigFromEnv();
   captureSessionLibraryBinding();
   const llmSpan = startPerfSpan("runtime.serve.llmResolve");
   const llmStatus = resolveChatLlmReadiness(config);

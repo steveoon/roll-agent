@@ -39,6 +39,10 @@
     "./preflight": {
       "types": "./src/store/thread-library-preflight.ts",
       "default": "./src/store/thread-library-preflight.ts"
+    },
+    "./desktop-browser": {
+      "types": "./src/desktop-browser-bridge.ts",
+      "default": "./src/desktop-browser-bridge.ts"
     }
   },
   "publishConfig": {
@@ -71,6 +75,10 @@
       "./preflight": {
         "types": "./dist/store/thread-library-preflight.d.ts",
         "default": "./dist/store/thread-library-preflight.js"
+      },
+      "./desktop-browser": {
+        "types": "./dist/desktop-browser-bridge.d.ts",
+        "default": "./dist/desktop-browser-bridge.js"
       }
     }
   },

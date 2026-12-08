@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, describe, it } from "node:test";
+import { BrowserRuntimeConfigSchema } from "@roll-agent/browser";
+import type { AgentContext } from "@roll-agent/sdk";
+import { BrowserInstancePool } from "../browser-instance-pool.ts";
+import { setRuntimeStateForTests } from "../runtime-holder.ts";
 import { browserStatus } from "./browser-status.ts";
 
 describe("browser_status", () => {
@@ -332,5 +338,85 @@ describe("browser_status", () => {
     });
 
     assert.equal(parsed.activeSessions[0]?.browserInstance, "boss-a");
+  });
+
+  afterEach(() => {
+    setRuntimeStateForTests({});
+  });
+
+  it("Issue #339: distinguishes reachable existing-session endpoint/tabs from unattached Playwright", async () => {
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/json/version") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/browser/fake",
+          }),
+        );
+        return;
+      }
+      if (req.url === "/json/list") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify([
+            {
+              id: "tab-1",
+              type: "page",
+              title: "Tab 1",
+              url: "https://example.com/a",
+              webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/page/tab-1",
+            },
+            {
+              id: "tab-2",
+              type: "page",
+              title: "Tab 2",
+              url: "https://example.com/b",
+              webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/page/tab-2",
+            },
+            {
+              id: "sw-1",
+              type: "service_worker",
+              title: "SW",
+              url: "https://example.com/sw.js",
+            },
+          ]),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const pool = new BrowserInstancePool(
+        BrowserRuntimeConfigSchema.parse({
+          mode: "existing-session",
+          cdpUrl: `http://127.0.0.1:${String(port)}`,
+        }),
+        undefined,
+      );
+      setRuntimeStateForTests({ instancePool: pool });
+
+      const ctx: AgentContext = {
+        logger: { debug() {}, info() {}, warn() {}, error() {} },
+        llm: {
+          generateText: async () => "",
+        },
+      };
+
+      const status = await browserStatus.execute({}, ctx);
+      assert.equal(status.mode, "existing-session");
+      assert.equal(status.running, true);
+      assert.equal(status.endpointReachable, true);
+      assert.equal(status.availableTabsCount, 2);
+      assert.equal(status.playwrightAttached, false);
+      assert.equal(status.instances[0]?.endpointReachable, true);
+      assert.equal(status.instances[0]?.availableTabsCount, 2);
+      assert.equal(status.instances[0]?.playwrightAttached, false);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

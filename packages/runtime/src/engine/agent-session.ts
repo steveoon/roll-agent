@@ -225,6 +225,12 @@ import {
 } from "../interaction/user-input-interaction-manager.ts";
 import { buildClientUiToolset, type BuiltClientUiToolset } from "../tool-bridge/client-ui-tool.ts";
 import { buildUserInputTool } from "../tool-bridge/user-input-tool.ts";
+import {
+  getDesktopBrowserBridgeConfig,
+  resolveDesktopBrowserToolMeta,
+  type DesktopBrowserBridgeCredentials,
+  type DesktopBrowserToolMeta,
+} from "../desktop-browser-bridge.ts";
 
 export interface SessionClientUiRequestContext {
   readonly requestId: string;
@@ -349,6 +355,7 @@ export interface AgentSessionOptions {
   readonly bashSession?: AgentSessionBashSession;
   readonly agentInstall?: AgentSessionAgentInstall;
   readonly schedules?: ScheduleToolDeps;
+  readonly resolveDesktopBrowserBridge?: () => DesktopBrowserBridgeCredentials | undefined;
   readonly onClose?: () => void;
 }
 
@@ -408,6 +415,7 @@ interface RememberedCompletedStep {
 
 interface ActiveTurn {
   readonly inputId: string;
+  readonly turnId?: string;
   readonly abortController: AbortController;
   readonly execSessionIds: Set<number>;
   readonly pendingToolCalls: Map<string, PendingToolCall>;
@@ -471,10 +479,11 @@ export type SessionToolExecutionRecordView =
   | SequencedToolExecutionRecord
   | (RedactedToolExecutionRecordSummary & { readonly sequence: number });
 
-function createActiveTurn(): ActiveTurn {
+function createActiveTurn(turnId?: string): ActiveTurn {
   const nowMs = Date.now();
   return {
     inputId: randomUUID(),
+    ...(turnId !== undefined ? { turnId } : {}),
     abortController: new AbortController(),
     execSessionIds: new Set<number>(),
     pendingToolCalls: new Map<string, PendingToolCall>(),
@@ -1276,6 +1285,7 @@ export class AgentSession {
   private readonly onRecordInputSkillCheckpoint: AgentSessionOptions["onRecordInputSkillCheckpoint"];
   private readonly getInputSkillCheckpoint: AgentSessionOptions["getInputSkillCheckpoint"];
   private readonly inputSkillCheckpoints = new Map<number, TurnInputSkillCheckpoint>();
+  private readonly resolveDesktopBrowserBridge: () => DesktopBrowserBridgeCredentials | undefined;
   private readonly toolCoordinator = new ToolExecutionCoordinator();
   private tools: ToolSet;
   private readonly registry: ToolRegistry;
@@ -1378,6 +1388,8 @@ export class AgentSession {
     this.toolSourceAgentNames = new Set(options.sources.map((source) => source.agentName));
     this.toolSchemaPolicy = options.toolSchemaPolicy;
     this.onToolExcluded = options.onToolExcluded;
+    this.resolveDesktopBrowserBridge =
+      options.resolveDesktopBrowserBridge ?? getDesktopBrowserBridgeConfig;
     const registry = new ToolRegistry();
     const toolRoles: Record<string, CapabilityToolRole> = {};
     const userInputTool = buildUserInputTool(
@@ -1510,6 +1522,8 @@ export class AgentSession {
         ...(options.policy ? { policy: options.policy } : {}),
         requestApproval: (request) => this.requestApproval(request),
         coordinator: this.toolCoordinator,
+        resolveDesktopBrowserContext: async (resolveOptions) =>
+          await this.resolveDesktopBrowserToolContext(resolveOptions?.signal),
       },
       registry,
     );
@@ -1944,6 +1958,8 @@ export class AgentSession {
           ...(this.policy ? { policy: this.policy } : {}),
           requestApproval: (request) => this.requestApproval(request),
           coordinator: this.toolCoordinator,
+          resolveDesktopBrowserContext: async (resolveOptions) =>
+            await this.resolveDesktopBrowserToolContext(resolveOptions?.signal),
         },
         this.registry,
       );
@@ -1987,7 +2003,27 @@ export class AgentSession {
     this.refreshCapabilityManifest(refresh.systemPrompt);
   }
 
-  async *send(input: string | SessionSendInput): AsyncIterable<SessionEvent> {
+  private async resolveDesktopBrowserToolContext(
+    signal?: AbortSignal,
+  ): Promise<DesktopBrowserToolMeta | undefined> {
+    const bridge = this.resolveDesktopBrowserBridge();
+    if (bridge === undefined) {
+      return undefined;
+    }
+    const turnId = this.activeTurn?.turnId;
+    return await resolveDesktopBrowserToolMeta({
+      bridgeUrl: bridge.bridgeUrl,
+      authToken: bridge.authToken,
+      threadId: this.id,
+      ...(turnId !== undefined ? { turnId } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    });
+  }
+
+  async *send(
+    input: string | SessionSendInput,
+    options?: { readonly turnId?: string },
+  ): AsyncIterable<SessionEvent> {
     if (this.closed) {
       throw new Error("session is closed");
     }
@@ -2000,7 +2036,7 @@ export class AgentSession {
 
     const queue = new AsyncEventQueue<SessionEvent>();
     this.emit = (event) => queue.push(event);
-    const activeTurn = createActiveTurn();
+    const activeTurn = createActiveTurn(options?.turnId);
     this.activeTurn = activeTurn;
 
     this.trackExecution(
