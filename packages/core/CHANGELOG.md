@@ -1,5 +1,11 @@
 # @roll-agent/core
 
+## 2.4.1
+
+### Patch Changes
+
+- [#341](https://github.com/steveoon/roll-agent/pull/341) [`646d508`](https://github.com/steveoon/roll-agent/commit/646d508420e2d0df186006965eaf11dfef632b85) Thanks [@steveoon](https://github.com/steveoon)! - 将独立发行安装脚本与 `roll update` 的默认下载源切换至 CDN 域名 `https://roll-dist.duliday.com`，保留 `https://roll.duliday.com/install.sh` 与 `/install.ps1` 作为对外兼容入口，并使 OSS 发布同步脚本兼容新旧安装脚本来源声明。
+
 ## 2.4.0
 
 ### Minor Changes
