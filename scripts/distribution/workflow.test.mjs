@@ -58,17 +58,16 @@ test("native builds and assembly consume the selected release commit", () => {
   const sources = jobs.deploy.steps.filter((s) => s.uses?.startsWith("actions/checkout@"));
   assert.deepEqual(
     sources.map((s) => s.with.ref),
-    ["${{ github.sha }}", "${{ needs.resolve_source.outputs.source_sha }}"],
+    ["${{ github.sha }}"],
   );
   assert.ok(sources.every((s) => s.with["persist-credentials"] === false));
-  assert.equal(sources[1].with.path, "release-source");
 });
 
 test("deployment bounds both the job and credential-bearing upload step", () => {
   const { deploy } = workflow("distribution").jobs;
   assert.equal(deploy["timeout-minutes"], 20);
   const upload = deploy.steps.find((step) =>
-    step.run?.includes("release-source/scripts/distribution/finalize.sh"),
+    step.run?.endsWith(" scripts/distribution/finalize.sh"),
   );
   assert.ok(upload);
   assert.equal(upload["timeout-minutes"], 15);

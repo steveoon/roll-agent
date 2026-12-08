@@ -61,7 +61,9 @@ for attempt in 1 2 3; do
   if [[ "$status" != 75 || "$attempt" == 3 ]]; then exit "$status"; fi
   sleep "$attempt"
 done
-# The release-tag finalizer verifies every file before atomically activating stable.
-# shellcheck disable=SC2029 # interpolate validated arguments for the release-tag script
-ssh "${SSH_ARGS[@]}" "$REMOTE" "sh -s -- '$VERSION' '$STAGE_ID' '$ROLL_DIST_ROOT'" < "$FINALIZER"
+# The workflow-pinned finalizer verifies every file, mirrors to OSS when enabled,
+# and atomically activates local stable. The publisher argument contains only code.
+OSS_PUBLISHER=$(python3 -c 'import pathlib, shlex, sys; print(shlex.quote(pathlib.Path(sys.argv[1]).read_text()))' "$TOOLS/publish-oss.py")
+# shellcheck disable=SC2029 # pass validated arguments and statically quoted source
+ssh "${SSH_ARGS[@]}" "$REMOTE" "sh -s -- '$VERSION' '$STAGE_ID' '$ROLL_DIST_ROOT' $OSS_PUBLISHER" < "$FINALIZER"
 printf '[deploy] Published successfully\n' >&2
