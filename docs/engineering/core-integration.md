@@ -19,7 +19,7 @@ roll config set|get|init|migrate             配置管理
 roll setup                                   交互式初始配置
 roll ui                                      React 配置台
 roll update [--check]                        更新 roll 及已注册 Agent
-roll schedule add|list|show|remove|pause|resume|run-now|runs|cancel|status|daemon           定时任务
+roll schedule add|list|show|remove|pause|resume|run-now|runs|cancel|prune|status|daemon     定时任务
 roll schedule service install|uninstall|restart|status                                      用户级调度服务
 roll doctor                                  系统诊断
 ```

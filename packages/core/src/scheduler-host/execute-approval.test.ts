@@ -277,14 +277,21 @@ test("黄金验收场景：先执行 A 再拦截 B → 脱敏通知 → 一键�
         SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded,
       );
       assert.equal(approvedResult.approval.executionExitCode, 0);
-      // 核心断言 3：续跑成功完成并派生了独立线程（原执行线程只读不变）
+      // 核心断言 3：续跑原地写回原定时会话（不派生新的交互会话、不污染对话列表）
       assert.equal(
         approvedResult.approval.continuationStatus,
         SCHEDULE_APPROVAL_CONTINUATION_STATUSES.completed,
       );
-      assert.ok(approvedResult.approval.continuationThreadId);
-      assert.notEqual(approvedResult.approval.continuationThreadId, approvalB.threadId);
+      assert.equal(approvedResult.approval.continuationThreadId, approvalB.threadId);
       assert.match(approvedResult.approval.continuationOutputExcerpt ?? "", /全部收尾完成/u);
+      const threadReader = new runtime.ThreadStore(join(root, "threads"), { readOnly: true });
+      try {
+        assert.equal(threadReader.listThreads().length, 1);
+        assert.equal(threadReader.listThreads({ origin: "interactive" }).length, 0);
+        assert.equal(threadReader.getThread(approvalB.threadId!)?.origin.kind, "scheduled");
+      } finally {
+        threadReader.close();
+      }
       // 续跑 prompt 中明确注入了 B 的真实执行结果
       const promptText = JSON.stringify(continuationLlm.calls[0]?.prompt ?? []);
       assert.match(promptText, /退出码：0/u);
@@ -871,22 +878,29 @@ test("续跑模型刻意重发已完成步骤 A 与刚完成的 B 时由运行�
       const secondContinuationThreadId = resC.approval.continuationThreadId;
       assert.ok(secondContinuationThreadId);
 
-      // 关键断言 3：校验 T1 与 T2 两条持久化线程均保留 scheduled 血统，chat.autoApprove=true 时均关闭自动批准
-      const threadStore = new runtime.ThreadStore(join(root, "threads"), { readOnly: true });
+      // 关键断言 3：连续批准 B→C 全程原地写回原 scheduled 线程（不污染 interactive 列表），
+      // 并且基于该线程人工派生讨论时仍保留 scheduled 血统（chat.autoApprove=true 时关闭自动批准）
+      assert.equal(firstContinuationThreadId, approvalB.threadId);
+      assert.equal(secondContinuationThreadId, approvalB.threadId);
+      const threadStore = new runtime.ThreadStore(join(root, "threads"));
       try {
-        const t1 = threadStore.getThread(firstContinuationThreadId);
-        const t2 = threadStore.getThread(secondContinuationThreadId);
-        assert.equal(t1?.derivedFrom?.origin.kind, "scheduled");
-        assert.equal(t2?.derivedFrom?.origin.kind, "scheduled");
-        assert.equal(t2?.derivedFrom?.threadId, firstContinuationThreadId);
-        assert.equal(
-          resolveSessionAutoApprove(true, { id: firstContinuationThreadId }, threadStore),
-          false,
-        );
+        assert.equal(threadStore.listThreads().length, 1);
+        assert.equal(threadStore.listThreads({ origin: "interactive" }).length, 0);
+        const original = threadStore.getThread(secondContinuationThreadId);
+        assert.equal(original?.origin.kind, "scheduled");
         assert.equal(
           resolveSessionAutoApprove(true, { id: secondContinuationThreadId }, threadStore),
           false,
         );
+        const discussionId = threadStore.forkSnapshot(
+          threadStore.readSnapshot(secondContinuationThreadId),
+          { title: "讨论：定时清理" },
+        );
+        const discussion = threadStore.getThread(discussionId);
+        assert.equal(discussion?.origin.kind, "interactive");
+        assert.equal(discussion?.derivedFrom?.origin.kind, "scheduled");
+        assert.equal(discussion?.derivedFrom?.threadId, secondContinuationThreadId);
+        assert.equal(resolveSessionAutoApprove(true, { id: discussionId }, threadStore), false);
       } finally {
         threadStore.close();
       }
@@ -1415,7 +1429,17 @@ test("审批续跑完成通知：双窗口最后两审批并发收尾每轮仅�
     const { mkdirSync } = await import("node:fs");
     mkdirSync(workdir, { recursive: true });
 
-    const seedThread = async (threadId: string, title: string) => {
+    const seedThread = async (
+      threadId: string,
+      title: string,
+      target: {
+        readonly scheduleId: string;
+        readonly invocationId: string;
+        readonly attempt: number;
+        readonly name: string;
+        readonly scheduledForMs: number;
+      },
+    ) => {
       const threadStore = new runtime.ThreadStore(threadsDir);
       try {
         const engine = new runtime.ConversationEngine({
@@ -1434,7 +1458,20 @@ test("审批续跑完成通知：双窗口最后两审批并发收尾每轮仅�
           hostMode: "background",
           workdir,
         });
-        const session = await engine.createSession({ id: threadId, title });
+        const session = await engine.createSession({
+          id: threadId,
+          title,
+          origin: {
+            kind: "scheduled",
+            scheduleId: target.scheduleId,
+            invocationId: target.invocationId,
+            attempt: target.attempt,
+            name: target.name,
+            cwd: workdir,
+            scheduledFor: new Date(target.scheduledForMs).toISOString(),
+            ledgerDir,
+          },
+        });
         await session.close();
         await engine.dispose();
       } finally {
@@ -1443,7 +1480,6 @@ test("审批续跑完成通知：双窗口最后两审批并发收尾每轮仅�
     };
 
     // 场景 1：双窗口并发收尾同轮最后两个审批 A & B（两个独立 ScheduleStore 连接同时执行 executeScheduledApproval）
-    await seedThread("thr-concurrent", "[定时] 双审批并发");
     const store1 = new ScheduleStore(ledgerDir);
     const store2 = new ScheduleStore(ledgerDir);
     try {
@@ -1460,6 +1496,13 @@ test("审批续跑完成通知：双窗口最后两审批并发收尾每轮仅�
       );
       const [claim] = store1.claimDue({ workerId: "w1", nowMs: 10_000, limit: 1 });
       assert.ok(claim);
+      await seedThread("thr-concurrent", "[定时] 双审批并发", {
+        scheduleId: schedConcurrent.id,
+        invocationId: claim.invocation.id,
+        attempt: claim.invocation.attempt,
+        name: schedConcurrent.name,
+        scheduledForMs: claim.invocation.scheduledForMs,
+      });
       store1.beginInvocation(claim.invocation.id, claim.ownershipToken, 10_010, {
         pid: process.pid,
         startToken: "tok-conc",
@@ -1564,8 +1607,7 @@ test("审批续跑完成通知：双窗口最后两审批并发收尾每轮仅�
       assert.equal((desktops[0]?.body ?? "").includes("SECRET_CONT_BODY_NEVER_LEAK"), false);
 
       // 场景 2：仅开桌面（无 Webhook）+ 多轮连续审批 A → C：A 续跑产生 C 时不发完成通知，C 续跑完成时仅发 1 次桌面完成提醒
-      await seedThread("thr-chain", "[定时] 多轮连续审批");
-      store1.createSchedule(
+      const chainSched = store1.createSchedule(
         {
           name: "多轮连续审批",
           prompt: "A 然后 C",
@@ -1578,6 +1620,13 @@ test("审批续跑完成通知：双窗口最后两审批并发收尾每轮仅�
       );
       const [chainClaim] = store1.claimDue({ workerId: "w1", nowMs: 20_000, limit: 1 });
       assert.ok(chainClaim);
+      await seedThread("thr-chain", "[定时] 多轮连续审批", {
+        scheduleId: chainSched.id,
+        invocationId: chainClaim.invocation.id,
+        attempt: chainClaim.invocation.attempt,
+        name: chainSched.name,
+        scheduledForMs: chainClaim.invocation.scheduledForMs,
+      });
       store1.beginInvocation(chainClaim.invocation.id, chainClaim.ownershipToken, 20_010, {
         pid: process.pid,
         startToken: "tok-chain",
@@ -1679,7 +1728,13 @@ test("审批续跑完成通知：双窗口最后两审批并发收尾每轮仅�
         pid: process.pid,
         startToken: "tok-manual",
       });
-      await seedThread("thr-manual", "[定时] 手动运行");
+      await seedThread("thr-manual", "[定时] 手动运行", {
+        scheduleId: schedConcurrent.id,
+        invocationId: manualInv.id,
+        attempt: manualClaim.invocation.attempt,
+        name: schedConcurrent.name,
+        scheduledForMs: manualClaim.invocation.scheduledForMs,
+      });
       store1.completeInvocation({
         id: manualInv.id,
         ownershipToken: manualClaim.ownershipToken,
@@ -1734,7 +1789,13 @@ test("审批续跑完成通知：双窗口最后两审批并发收尾每轮仅�
         pid: process.pid,
         startToken: "tok-skip",
       });
-      await seedThread("thr-skip", "[定时] 仅执行不续跑任务");
+      await seedThread("thr-skip", "[定时] 仅执行不续跑任务", {
+        scheduleId: schedSkip.id,
+        invocationId: skipClaim.invocation.id,
+        attempt: skipClaim.invocation.attempt,
+        name: schedSkip.name,
+        scheduledForMs: skipClaim.invocation.scheduledForMs,
+      });
       store1.completeInvocation({
         id: skipClaim.invocation.id,
         ownershipToken: skipClaim.ownershipToken,
@@ -1792,7 +1853,13 @@ test("审批续跑完成通知：双窗口最后两审批并发收尾每轮仅�
         pid: process.pid,
         startToken: "tok-off",
       });
-      await seedThread("thr-off", "[定时] 关闭完成通知的任务");
+      await seedThread("thr-off", "[定时] 关闭完成通知的任务", {
+        scheduleId: schedOff.id,
+        invocationId: offClaim.invocation.id,
+        attempt: offClaim.invocation.attempt,
+        name: schedOff.name,
+        scheduledForMs: offClaim.invocation.scheduledForMs,
+      });
       store1.completeInvocation({
         id: offClaim.invocation.id,
         ownershipToken: offClaim.ownershipToken,
@@ -1873,7 +1940,13 @@ test("审批续跑完成通知：双窗口最后两审批并发收尾每轮仅�
           pid: process.pid,
           startToken: `tok-${tag}`,
         });
-        await seedThread(`thr-mixed-${tag}`, `[定时] MIXED-${tag}`);
+        await seedThread(`thr-mixed-${tag}`, `[定时] MIXED-${tag}`, {
+          scheduleId: sched.id,
+          invocationId: cl.invocation.id,
+          attempt: cl.invocation.attempt,
+          name: sched.name,
+          scheduledForMs: cl.invocation.scheduledForMs,
+        });
         store1.completeInvocation({
           id: cl.invocation.id,
           ownershipToken: cl.ownershipToken,
@@ -1962,7 +2035,13 @@ test("审批续跑完成通知：双窗口最后两审批并发收尾每轮仅�
         pid: process.pid,
         startToken: "tok-late-r1",
       });
-      await seedThread("thr-late-r1", "[定时] REPLAY");
+      await seedThread("thr-late-r1", "[定时] REPLAY", {
+        scheduleId: lateSched.id,
+        invocationId: round1Claim.invocation.id,
+        attempt: round1Claim.invocation.attempt,
+        name: lateSched.name,
+        scheduledForMs: round1Claim.invocation.scheduledForMs,
+      });
       store1.completeInvocation({
         id: round1Claim.invocation.id,
         ownershipToken: round1Claim.ownershipToken,
@@ -2048,6 +2127,325 @@ test("审批续跑完成通知：双窗口最后两审批并发收尾每轮仅�
     } else {
       process.env.HOME = previousHome;
     }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("兼容升级过渡期遗留的旧派生续跑线程：原地续跑完成且不再克隆新会话，原线程被占用超时时清晰报错", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "roll-approval-legacy-and-lock-")));
+  const workdir = join(root, "workspace");
+  const ledgerDir = join(root, "scheduler");
+  const threadsDir = join(root, "threads");
+  const previousHome = process.env.HOME;
+  process.env.HOME = root;
+  try {
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(workdir, { recursive: true });
+    const config = makeConfig(root, { "roll.bash": "confirm" });
+    const store = new ScheduleStore(ledgerDir);
+    try {
+      const sched = store.createSchedule(
+        {
+          name: "过渡兼容测试",
+          prompt: "执行两步",
+          cwd: workdir,
+          trigger: createIntervalTrigger("1h"),
+          fireImmediately: true,
+        },
+        10_000,
+      );
+      const [claim] = store.claimDue({ workerId: "w1", nowMs: 10_000, limit: 1 });
+      assert.ok(claim);
+      store.beginInvocation(claim.invocation.id, claim.ownershipToken, 10_010, {
+        pid: process.pid,
+        startToken: "tok-legacy",
+      });
+
+      // 构造原定时线程与升级前旧版 fork 出来的派生续跑线程
+      const ts = new runtime.ThreadStore(threadsDir);
+      let legacyForkId = "";
+      try {
+        const origId = ts.createThread({
+          title: "[定时] 过渡兼容测试",
+          origin: {
+            kind: "scheduled",
+            scheduleId: sched.id,
+            invocationId: claim.invocation.id,
+            attempt: 1,
+            name: sched.name,
+            cwd: workdir,
+            scheduledFor: new Date(10_000).toISOString(),
+            ledgerDir,
+          },
+        });
+        legacyForkId = ts.forkSnapshot(ts.readSnapshot(origId), {
+          title: "续跑：过渡兼容测试",
+        });
+      } finally {
+        ts.close();
+      }
+
+      store.completeInvocation({
+        id: claim.invocation.id,
+        ownershipToken: claim.ownershipToken,
+        status: "needs_confirmation",
+        nowMs: 10_020,
+        threadId: legacyForkId,
+        threadsDir,
+        outputExcerpt: "wait",
+        pendingActions: ["roll.bash"],
+        pendingApprovalActions: runtime.prepareScheduleApprovalActions([
+          {
+            agentName: "roll",
+            toolName: "bash",
+            input: { command: `touch "${join(workdir, "legacy.done")}"`, workdir },
+            reason: "遗留二级审批",
+          },
+          {
+            agentName: "roll",
+            toolName: "bash",
+            input: { command: `touch "${join(workdir, "busy.done")}"`, workdir },
+            reason: "占用超时验证",
+          },
+        ]),
+      });
+
+      const [apLegacy, apBusy] = store.listApprovalsByInvocation(claim.invocation.id, 1, 10_025);
+      assert.ok(apLegacy && apBusy);
+
+      const resLegacy = await executeScheduledApproval({
+        store,
+        runtime,
+        approvalId: apLegacy.id,
+        loadConfigForApproval: () => config,
+        resolveLlm: async () => ({
+          provider: "test",
+          modelName: "scripted-model",
+          model: createScriptedModel(() => textReplyParts("过渡续跑完成")).model,
+          toolSchemaPolicy: () => true,
+        }),
+        now: () => 11_000,
+      });
+      assert.equal(resLegacy.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(resLegacy.approval.continuationThreadId, legacyForkId);
+      assert.equal(existsSync(join(workdir, "legacy.done")), true);
+
+      // 总线程数保持 2（原线程 + 遗留旧 fork），没有新增第 3 条会话
+      const reader = new runtime.ThreadStore(threadsDir, { readOnly: true });
+      try {
+        assert.equal(reader.listThreads().length, 2);
+      } finally {
+        reader.close();
+      }
+
+      // 模拟原线程持续被外部会话占用，验证在 continuationLockWaitMs 内超时并返回 continuation-failed（但已批操作本身成功保留）
+      const blocker = new runtime.ThreadStore(threadsDir, {
+        ownership: {
+          identity: `peer-${String(process.pid)}`,
+          owner: { kind: "chat", label: "peer" },
+          probe: () => "alive",
+        },
+      });
+      const hold = blocker.retainSession(legacyForkId);
+      try {
+        const resBusy = await executeScheduledApproval({
+          store,
+          runtime,
+          approvalId: apBusy.id,
+          loadConfigForApproval: () => config,
+          resolveLlm: async () => ({
+            provider: "test",
+            modelName: "scripted-model",
+            model: createScriptedModel(() => textReplyParts("unreachable")).model,
+            toolSchemaPolicy: () => true,
+          }),
+          continuationLockWaitMs: 60,
+          continuationLockPollMs: 20,
+          now: () => 12_000,
+        });
+        assert.equal(resBusy.outcome, EXECUTE_APPROVAL_OUTCOMES.continuationFailed);
+        assert.equal(
+          resBusy.approval.executionStatus,
+          SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded,
+        );
+        assert.equal(existsSync(join(workdir, "busy.done")), true);
+        assert.match(resBusy.error ?? "", /占用/u);
+        assert.match(resBusy.error ?? "", /roll chat --from-run /u);
+        assert.equal((resBusy.error ?? "").includes("请稍后重试"), false);
+      } finally {
+        hold?.release();
+        blocker.close();
+      }
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("持锁后刷新防重放快照：B 拿锁前另一进程 A 提交新动作并释放后，B 无需冲突重试也能硬拦截 A 已完成的动作", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "roll-approval-toctou-")));
+  const workdir = join(root, "workspace");
+  const ledgerDir = join(root, "scheduler");
+  const threadsDir = join(root, "threads");
+  const previousHome = process.env.HOME;
+  process.env.HOME = root;
+  const sideEffectLog = join(workdir, "peer-step-x.log");
+  try {
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(workdir, { recursive: true });
+    const config = makeConfig(root, { "roll.bash": "confirm" });
+    const store = new ScheduleStore(ledgerDir);
+    try {
+      const sched = store.createSchedule(
+        {
+          name: "持锁快照防重放",
+          prompt: "并发执行两项审批",
+          cwd: workdir,
+          trigger: createIntervalTrigger("1h"),
+          fireImmediately: true,
+        },
+        10_000,
+      );
+      const [claim] = store.claimDue({ workerId: "w1", nowMs: 10_000, limit: 1 });
+      assert.ok(claim);
+      store.beginInvocation(claim.invocation.id, claim.ownershipToken, 10_010, {
+        pid: process.pid,
+        startToken: "tok-toctou",
+      });
+
+      const threadId = "thr-toctou-1";
+      const seedStore = new runtime.ThreadStore(threadsDir);
+      try {
+        seedStore.createThread({
+          id: threadId,
+          title: "[定时] 持锁快照防重放",
+          origin: {
+            kind: "scheduled",
+            scheduleId: sched.id,
+            invocationId: claim.invocation.id,
+            attempt: 1,
+            name: sched.name,
+            cwd: workdir,
+            scheduledFor: new Date(10_000).toISOString(),
+            ledgerDir,
+          },
+        });
+      } finally {
+        seedStore.close();
+      }
+
+      store.completeInvocation({
+        id: claim.invocation.id,
+        ownershipToken: claim.ownershipToken,
+        status: "needs_confirmation",
+        nowMs: 10_020,
+        threadId,
+        threadsDir,
+        outputExcerpt: "wait",
+        pendingActions: ["roll.bash"],
+        pendingApprovalActions: runtime.prepareScheduleApprovalActions([
+          {
+            agentName: "roll",
+            toolName: "bash",
+            input: { command: `touch "${join(workdir, "b-approved.done")}"`, workdir },
+            reason: "待审批 B",
+          },
+        ]),
+      });
+      const [approvalB] = store.listApprovalsByInvocation(claim.invocation.id, 1, 10_025);
+      assert.ok(approvalB);
+
+      const replayCmd = `printf 'X\\n' >> "${sideEffectLog}"`;
+      const contModel = createScriptedModel((_opts, idx) => {
+        if (idx === 0) {
+          // 续跑模型试图重放同轮另一并发续跑 A 刚刚提交进线程的动作
+          return toolCallParts("replay-peer-x", "roll__bash", {
+            command: replayCmd,
+            workdir,
+          });
+        }
+        return textReplyParts("已跳过重复动作并完成收尾");
+      });
+
+      const res = await executeScheduledApproval({
+        store,
+        runtime,
+        approvalId: approvalB.id,
+        loadConfigForApproval: () => config,
+        resolveLlm: async () => {
+          // 精确交错窗口：B 已打开 ThreadStore、尚未获取线程锁；此时另一进程 A 抢先通过真实引擎
+          // 原地续写该线程并成功执行 step-x，随后释放锁，让 B 接下来无冲突直接拿锁。
+          const peerConfig = makeConfig(root, { "roll.bash": "auto" });
+          const peerStore = new runtime.ThreadStore(threadsDir);
+          const peerEngine = new runtime.ConversationEngine({
+            settings: {
+              maxSteps: 4,
+              turnTimeoutMs: 30_000,
+              compaction: DEFAULT_CONFIG.runtime.compaction,
+              shell: peerConfig.runtime.shell,
+              instructions: "off",
+            },
+            provider: "test",
+            modelName: "scripted-model",
+            model: createScriptedModel((_opts, peerIdx) =>
+              peerIdx === 0
+                ? toolCallParts("peer-call-x", "roll__bash", { command: replayCmd, workdir })
+                : textReplyParts("A 已完成 step-x"),
+            ).model,
+            sources: [],
+            store: peerStore,
+            policy: new runtime.ConfigurableToolPolicy({
+              defaultMode: "auto",
+              overrides: { "roll.bash": "auto" },
+            }),
+            hostMode: "background",
+            workdir,
+          });
+          try {
+            const peerSession = await peerEngine.resumeScheduledContinuationSession(threadId, {
+              scheduleId: sched.id,
+              invocationId: claim.invocation.id,
+              attempt: 1,
+            });
+            try {
+              const peerEvents: unknown[] = [];
+              for await (const event of peerSession.send("执行 step-x")) {
+                peerEvents.push(event);
+              }
+              assert.ok(peerEvents.length > 0);
+            } finally {
+              await peerSession.close();
+            }
+          } finally {
+            await peerEngine.dispose();
+            peerStore.close();
+          }
+          assert.equal(readFileSync(sideEffectLog, "utf8").trim().split("\n").length, 1);
+          return {
+            provider: "test",
+            modelName: "scripted-model",
+            model: contModel.model,
+            toolSchemaPolicy: () => true,
+          };
+        },
+        now: () => 11_000,
+      });
+
+      assert.equal(res.outcome, EXECUTE_APPROVAL_OUTCOMES.completed);
+      assert.equal(res.followUpApprovals, undefined);
+      assert.equal(existsSync(join(workdir, "b-approved.done")), true);
+      // 关键断言：A 刚刚落盘的 step-x 被持锁后刷新的防重放指纹硬拦截，日志严格保持 1 行
+      assert.equal(readFileSync(sideEffectLog, "utf8").trim().split("\n").length, 1);
+    } finally {
+      store.close();
+    }
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
     rmSync(root, { recursive: true, force: true });
   }
 });

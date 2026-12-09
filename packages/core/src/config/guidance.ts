@@ -328,6 +328,30 @@ export const CONFIG_GUIDANCE_ENTRIES = [
     example: "scheduler:\n  notifications:\n    webhook-format: feishu",
   },
   {
+    path: "scheduler.retention",
+    title: "定时任务历史与会话保留策略",
+    purpose:
+      "控制定时任务终态运行记录与对应定时会话（`origin=scheduled`）的保留天数及单任务条数上限，防止长期运行导致会话库磁盘体积无限增长；普通交互对话与人工派生讨论不受影响。",
+    defaultBehavior: `默认保留 \`${DEFAULT_CONFIG.scheduler.retention.maxAgeDays}\` 天、每任务最多保留最近 \`${DEFAULT_CONFIG.scheduler.retention.maxThreadsPerSchedule}\` 条；daemon 每小时自动清理，也可通过 \`roll schedule prune\` 随时手动清理并压缩磁盘空间。`,
+    example: `scheduler:\n  retention:\n    max-age-days: ${DEFAULT_CONFIG.scheduler.retention.maxAgeDays}\n    max-threads-per-schedule: ${DEFAULT_CONFIG.scheduler.retention.maxThreadsPerSchedule}`,
+  },
+  {
+    path: "scheduler.retention.max-age-days",
+    title: "定时会话最长保留天数",
+    purpose:
+      "设定终态定时任务运行记录与对应定时会话的最长保留天数（1–3650 天），超期且无活跃运行或未决审批的记录将被自动清理。",
+    defaultBehavior: `默认值为 \`${DEFAULT_CONFIG.scheduler.retention.maxAgeDays}\` 天；存在未决审批、运行中或被占用的会话会自动跳过保护。`,
+    example: `scheduler:\n  retention:\n    max-age-days: ${DEFAULT_CONFIG.scheduler.retention.maxAgeDays}`,
+  },
+  {
+    path: "scheduler.retention.max-threads-per-schedule",
+    title: "单任务最多保留定时会话条数",
+    purpose:
+      "限制单个定时任务保留的最近定时会话与终态运行记录条数（1–10000 条），防止高频任务在保留天数内积攒大量会话撑爆磁盘。",
+    defaultBehavior: `默认值为 \`${DEFAULT_CONFIG.scheduler.retention.maxThreadsPerSchedule}\` 条；超出上限的旧记录按最近活跃时间从老到新安全清理。`,
+    example: `scheduler:\n  retention:\n    max-threads-per-schedule: ${DEFAULT_CONFIG.scheduler.retention.maxThreadsPerSchedule}`,
+  },
+  {
     path: "runtime.context-window",
     title: "上下文窗口",
     purpose: "手动声明当前 Chat 模型的上下文 token 容量，用于计算自动压缩触发点。",

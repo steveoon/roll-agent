@@ -185,13 +185,18 @@ export function collectCompletedActionFingerprints(
  */
 export class ContinuationReplayGuardPolicy implements ToolPolicy {
   private readonly inner: ToolPolicy;
-  private readonly completedFingerprints: ReadonlySet<string>;
+  private completedFingerprints: ReadonlySet<string>;
   private readonly baseCwd: string;
 
   constructor(inner: ToolPolicy, completedFingerprints: ReadonlySet<string>, baseCwd: string) {
     this.inner = inner;
     this.completedFingerprints = completedFingerprints;
     this.baseCwd = baseCwd;
+  }
+
+  /** 在取得原会话独占锁后刷新防重放指纹，避免锁前读快照与并发续跑之间的 TOCTOU 竞态。 */
+  replaceCompletedFingerprints(next: ReadonlySet<string>): void {
+    this.completedFingerprints = next;
   }
 
   check(context: ToolPolicyContext): PolicyDecision {

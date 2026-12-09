@@ -171,6 +171,41 @@ export interface ForkSessionInput {
   readonly title?: string;
 }
 
+export interface ScheduledContinuationTarget {
+  readonly scheduleId: string;
+  readonly invocationId: string;
+  readonly attempt: number;
+}
+
+function matchesScheduledContinuationOrigin(
+  origin: ThreadOrigin | undefined,
+  expected: ScheduledContinuationTarget,
+): boolean {
+  return (
+    origin?.kind === "scheduled" &&
+    origin.scheduleId === expected.scheduleId &&
+    origin.invocationId === expected.invocationId &&
+    origin.attempt === expected.attempt
+  );
+}
+
+function assertScheduledContinuationTarget(
+  threadId: string,
+  record: ReturnType<ThreadStore["getThread"]>,
+  expected: ScheduledContinuationTarget,
+): void {
+  if (record === undefined) {
+    throw new Error(`Thread "${threadId}" 不存在`);
+  }
+  const matchesDirect = matchesScheduledContinuationOrigin(record.origin, expected);
+  const matchesLegacyFork =
+    record.origin.kind === "interactive" &&
+    matchesScheduledContinuationOrigin(record.derivedFrom?.origin, expected);
+  if (!matchesDirect && !matchesLegacyFork) {
+    throw new Error("目标会话不属于该次定时任务运行，拒绝原地续写");
+  }
+}
+
 export interface AgentBootstrapIssue {
   readonly agentName: string;
   readonly message: string;
@@ -354,6 +389,41 @@ export class ConversationEngine {
         if (this.store.getThread(threadId)?.origin.kind === "scheduled") {
           throw new Error("定时执行会话是只读记录；请基于该次运行创建新对话");
         }
+        const context = await this.ensureReady();
+        this.assertAcceptingSessions();
+        claim?.assert();
+        this.recoverUncoveredToolExecutionContext(threadId);
+        const state = this.store.loadSessionState(threadId);
+        return this.buildSession(context, threadId, state.messages, state.checkpoint, claim);
+      } catch (error) {
+        claim?.release();
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * 受控的定时任务审批续跑入口：仅允许 scheduler 宿主原地续写同一轮运行的原 `scheduled` 线程
+   * （同时兼容升级前遗留的旧版派生续跑线程 `derivedFrom.origin.kind === "scheduled"`），
+   * 不放松对外 `resumeSession` 对定时线程的只读保护。
+   */
+  async resumeScheduledContinuationSession(
+    threadId: string,
+    expected: ScheduledContinuationTarget,
+  ): Promise<AgentSession> {
+    this.assertAcceptingSessions();
+    if (!this.store) {
+      throw new Error("resumeScheduledContinuationSession requires a ThreadStore");
+    }
+    // 在进入 openSession 复用分支前先校验目标归属，防止同 Engine 已打开其他会话时短路绕过校验。
+    assertScheduledContinuationTarget(threadId, this.store.getThread(threadId), expected);
+    return this.openSession(threadId, async () => {
+      if (!this.store) {
+        throw new Error("resumeScheduledContinuationSession requires a ThreadStore");
+      }
+      const claim = this.store.retainSession(threadId);
+      try {
+        assertScheduledContinuationTarget(threadId, this.store.getThread(threadId), expected);
         const context = await this.ensureReady();
         this.assertAcceptingSessions();
         claim?.assert();

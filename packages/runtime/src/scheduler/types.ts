@@ -477,6 +477,17 @@ export interface RecordInvocationTreeInput {
   readonly error?: string;
 }
 
+export interface ScheduleThreadReferenceKey {
+  readonly invocationId: string;
+  readonly attempt: number;
+}
+
+export interface ListPrunableThreadReferencesOptions {
+  readonly nowMs?: number;
+  readonly maxAgeMs?: number;
+  readonly maxPerSchedule?: number;
+}
+
 export const SCHEDULE_STORE_ERROR_CODES = {
   limitReached: "schedule_limit_reached",
   notFound: "schedule_not_found",

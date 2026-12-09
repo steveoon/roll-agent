@@ -26,13 +26,19 @@
   覆盖时的 `runtime.approval.default=deny`）并原子 CAS 写 `approved + running`，再直接通过工具桥
   确定性执行被批动作（长跑 `exec_command` 轮询至真正退出才落终态；文件写操作在非 `deny` 复核后严
   格比对审批基线与路径准入，等待期间文件发生任何变更或缺少基线的旧覆写单均 fail-closed 拒绝写入以
-  保留用户内容），随后基于原执行线程快照 `forkSession` 续跑收尾。续跑阶段通过
+  保留用户内容），随后通过受控入口 `ConversationEngine.resumeScheduledContinuationSession` 在当次运行的
+  原 `scheduled` 线程上原地续跑收尾（不再 `forkSession` 产生新的 `interactive` 会话污染对话列表；对外
+  `resumeSession` 仍保持对 `scheduled` 线程的只读保护；同轮多审批并发续跑通过 `SessionClaims` 独占锁
+  等待前序续跑释放（等待上限默认跟随 `runtime.turnTimeoutMs`，拿到锁后再读取最新快照与已完成审批刷新
+  防重放指纹，避免锁前 TOCTOU 竞态；超时则保留已批准动作成功状态并引导通过 `--from-run` 查看接管；
+  同时兼容升级过渡期遗留的旧版派生续跑线程）。续跑阶段通过
   `ContinuationReplayGuardPolicy` 对原线程及同一运行尝试内所有已成功放行动作中可识别的已完成非
-  只读操作做运行时去重拦截（同时规范化 `path` 与 `file_path`），且多代 fork 保留 `scheduled` 祖先
-  血统。动作执行中途崩溃探活 `dead` 时 fail-closed 标为 `uncertain` 绝不自动重试；动作已成功而续跑
+  只读操作做运行时去重拦截（同时规范化 `path` 与 `file_path`），基于续跑后的线程人工派生讨论时仍保留
+  `scheduled` 祖先血统。动作执行中途崩溃探活 `dead` 时 fail-closed 标为 `uncertain` 绝不自动重试；动作已成功而续跑
   中途崩溃时保留动作成功并将续跑标为 `failed`。桌面 / Webhook 通知（待确认与完成通知）均严格脱敏，不外发模型正文 `outputExcerpt`、完整命令或原始工具入参，普通
   `roll chat --json` 保持原有摘要契约不输出原始工具入参，仅本机审批详情/放行确认预览展示格式化原
   样参数。
+- 定时会话生命周期清理遵循跨库 fail-closed 编排（`packages/core/src/scheduler-host/prune-scheduled-threads.ts`）：账本 `pruneInvocations` 与定时会话清理共用同一份 `scheduler.retention` 策略（默认 30 天、单任务最多 100 条；配置损坏无法确认时跳过本轮清理绝不降级使用更短期限），并统一保护活跃运行（含 `tree_unsettled`）与未完结审批（含 `needs_confirmation` 下的 `pending` / `running` / `uncertain` / `continuation_status=running`）。先在对应 `threads.db` 通过 `ThreadStore.deleteScheduledThread` 校验 `origin.kind === "scheduled"`、调度三元组及归属 `ledgerDir` 且未被占用后级联删除，确认删除或缺失后再成对移除 `schedule_thread_refs`，并对同 `ledgerDir` 孤儿 `scheduled` 线程做兜底清理（绝不删除 `interactive`、人工派生讨论、未迁移 `origin_json IS NULL` 或异库线程）。数据库压缩显式区分 `skip | auto | force` 三态：`auto`（daemon 每小时巡检）与 `force`（手动 `roll schedule prune`）在无新删除时也会检查空闲页以支持忙后空闲补压，且均通过 `SessionClaims.maintenance()` 无占用门禁执行 `VACUUM`；`--skip-compact` 走 `skip` 绝不触发 `VACUUM`。
 
 ## 使用与排查
 

@@ -19,6 +19,10 @@ import {
 import { terminateExecutor } from "../../scheduler-host/executor-liveness.ts";
 import { SCHEDULER_DAEMON_LOCK_NAME, createSchedulerPaths } from "../../scheduler-host/paths.ts";
 import {
+  THREAD_COMPACTION_MODES,
+  pruneScheduledThreads,
+} from "../../scheduler-host/prune-scheduled-threads.ts";
+import {
   admitSchedulerDaemonStart,
   createSchedulerClaimDue,
 } from "../../scheduler-host/scheduler-admission.ts";
@@ -116,6 +120,28 @@ export default defineCommand({
         dataDir: paths.dataDir,
         daemonLockHeld: true,
       });
+      const pendingCompactDirs = new Set<string>();
+      let retentionConfigErrorLogged = false;
+      const loadActiveRetentionConfig = () => {
+        try {
+          const activeConfig = config ?? loadConfig().config;
+          retentionConfigErrorLogged = false;
+          return {
+            maxAgeMs: activeConfig.scheduler.retention.maxAgeDays * 86_400_000,
+            maxPerSchedule: activeConfig.scheduler.retention.maxThreadsPerSchedule,
+            extraThreadsDirs: [activeConfig.runtime.threadsDir, runtime.defaultThreadsDir()],
+          };
+        } catch (error) {
+          if (!retentionConfigErrorLogged) {
+            retentionConfigErrorLogged = true;
+            const reason = error instanceof Error ? error.message : String(error);
+            logger.error(
+              `读取定时任务保留配置失败，已跳过本轮清理（不会降级使用更短期限）：${reason}`,
+            );
+          }
+          return undefined;
+        }
+      };
       const daemon = new SchedulerDaemon({
         store,
         workerId: record.workerId,
@@ -127,6 +153,38 @@ export default defineCommand({
           logPath: paths.logPath,
         }),
         terminateExecutor,
+        resolveRetention: () => {
+          const resolved = loadActiveRetentionConfig();
+          return resolved === undefined
+            ? undefined
+            : { maxAgeMs: resolved.maxAgeMs, maxPerSchedule: resolved.maxPerSchedule };
+        },
+        pruneScheduledThreads: (nowMs, retention) => {
+          const resolved = loadActiveRetentionConfig();
+          if (resolved === undefined) {
+            return undefined;
+          }
+          const result = pruneScheduledThreads({
+            store,
+            runtime,
+            dataDir: paths.dataDir,
+            extraThreadsDirs: [...resolved.extraThreadsDirs, ...pendingCompactDirs],
+            nowMs,
+            maxAgeMs: retention?.maxAgeMs ?? resolved.maxAgeMs,
+            maxPerSchedule: retention?.maxPerSchedule ?? resolved.maxPerSchedule,
+            pruneLedgerInvocations: false,
+            compactMode: THREAD_COMPACTION_MODES.auto,
+            warn: (message) => logger.error(message),
+          });
+          for (const dir of result.directories) {
+            if (dir.compactSkippedBusy) {
+              pendingCompactDirs.add(dir.threadsDir);
+            } else if (dir.error === undefined) {
+              pendingCompactDirs.delete(dir.threadsDir);
+            }
+          }
+          return result;
+        },
         logger,
       });
       writeDaemonRecord(paths.daemonRecordPath, record);

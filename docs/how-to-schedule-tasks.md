@@ -202,7 +202,7 @@ roll chat --from-run <invocation-id> --attempt 2
 
 `schedule inspect --json` 的 `status` 返回稳定枚举（如 `completed`、`failed`），`mode` 返回 `scheduled` 或 `manual`。当账本状态不可用时，`status` 为 `null` 并附带 `statusUnavailableReason`：`ledger_missing` 表示账本记录已清理或不存在，`attempt_not_current` 表示所选早期尝试未单独保留终态。
 
-已建立会话关联的运行，即使原任务后来被删除或超出账本保留期，只要会话数据仍在，依然能在 `/schedule` 中查到（账本状态缺失时标注“历史状态不可用”）；执行会话及其关联记录不会自动删除。聊天与 `/schedule` 仅以只读方式查询 scheduler 账本（兼容 `v5–v12`）来关联当前会话库中的历史记录，不会修改消息或主动迁移数据库。早期未记录关联的旧线程可能仍留在普通对话列表中（仅凭 `[定时]` 标题前缀不会自动归类）。Runtime 客户端可按 ID 只读读取执行记录，不能直接向原执行线程发送人工消息或触发手动压缩。
+已建立会话关联的运行，在保留期内即使原任务后来被删除，只要会话数据仍在，依然能在 `/schedule` 中查到（账本状态缺失时标注“历史状态不可用”）；超过保留策略（默认 30 天或单任务超过 100 条）且无活跃运行或未决审批的定时执行会话及其关联索引会随后台周期清理或 `roll schedule prune` 自动回收，普通对话与人工派生的讨论会话不会被清理。聊天与 `/schedule` 仅以只读方式查询 scheduler 账本（兼容 `v5–v12`）来关联当前会话库中的历史记录，不会修改消息或主动迁移数据库。早期未记录关联的旧线程可能仍留在普通对话列表中（仅凭 `[定时]` 标题前缀不会自动归类）。Runtime 客户端可按 ID 只读读取执行记录，不能直接向原执行线程发送人工消息或触发手动压缩。
 
 ## 常用命令
 
@@ -222,6 +222,7 @@ roll chat --from-run <invocation-id> --attempt 2
 | 恢复并重新授权                           | `roll schedule resume <schedule-id>`                     |
 | 为已结束任务追加自动轮数                 | `roll schedule extend <schedule-id> --rounds <n>`        |
 | 取消一次运行                             | `roll schedule cancel <invocation-id>`                   |
+| 手动清理过期记录与定时会话并压缩磁盘     | `roll schedule prune [--max-age-days <n>]`               |
 | 删除任务及其运行记录                     | `roll schedule remove <schedule-id>`                     |
 | 查看 daemon 状态                         | `roll schedule status`                                   |
 | 安装并启动用户服务                       | `roll schedule service install`                          |
@@ -261,7 +262,7 @@ roll chat --from-run <invocation-id> --attempt 2
   - **`roll chat`**：启动交互式会话时自动以只读方式检查待确认与待核实记录，存在待处理项时展示启动提醒与状态栏计数徽标；随时输入 `/approvals`（或 `/approvals all` 查看全部历史）打开交互面板，查看原样参数并按 `Y` 放行并续跑、`X` 仅执行不续跑或 `N` 拒绝（含二次防误触确认；基础 REPL 使用选择式菜单）。
 - **确定性执行、防重放与 fail-closed 保障**：
   - 放行时会实时复核当前权限策略（显式 `deny` 仍阻止执行），在原任务 `cwd` 直接通过工具层执行已批准操作并等待终态退出（长跑 `exec_command` 会持续轮询至命令真正退出后再判定成功或失败），独立记录退出码与输出。
-  - 动作成功后基于原执行快照 fork 续跑剩余步骤，并通过运行时防重放策略对原线程与刚执行记录中可识别的同工具同目标非只读操作（含同工作目录下相同 Shell 命令与相同参数写工具）自动拦截，防止重复产生副作用；只读检查照常放行，全新或改写参数的写操作仍受无人值守策略约束；连续多轮放行续跑产生的所有派生线程均保留定时任务来源血统（交互打开时默认关闭自动批准）。
+  - 动作成功后在当次运行的原定时会话上原地续跑剩余步骤（不再克隆出新的普通交互会话，不会污染 `roll chat --list` 或 `/resume` 对话列表；同轮多审批并发放行时会等待前序续跑释放会话锁，等待上限跟随 `runtime.turn-timeout-ms`，超时则保留已批准动作成功结果并提示用 `roll chat --from-run <invocation-id>` 查看或接管），并通过运行时防重放策略对原线程与刚执行记录中可识别的同工具同目标非只读操作（含同工作目录下相同 Shell 命令与相同参数写工具）自动拦截，防止重复产生副作用；只读检查照常放行，全新或改写参数的写操作仍受无人值守策略约束；从续跑后的执行记录发起人工讨论时仍保留定时任务来源血统（默认关闭自动批准）。
   - 若动作执行中途进程崩溃退出，恢复后标记为「结果待核实（`uncertain`）」且绝不自动重试；若动作已成功、续跑阶段进程中断，恢复后保留动作成功结果并将续跑状态单独标记为失败。
 - 如果模型明确需要用户输入才能继续，本次尝试按普通失败处理，并进入下文所述的重试流程。
 
@@ -438,6 +439,9 @@ scheduler:
   data-dir: ~/.roll-agent/scheduler
   max-schedules: 50
   max-concurrent-runs: 2
+  retention:
+    max-age-days: 30
+    max-threads-per-schedule: 100
   notifications:
     desktop: true
     on-complete: false
@@ -452,6 +456,8 @@ scheduler:
 | `scheduler.data-dir`                      | `~/.roll-agent/scheduler` | 路径              | 存放 `schedules.db`、`scheduler.log` 和 `daemon.json`       |
 | `scheduler.max-schedules`                 | `50`                      | 1–500             | 可登记的任务数上限                                          |
 | `scheduler.max-concurrent-runs`           | `2`                       | 1–8               | daemon 可同时运行的不同任务数量                             |
+| `scheduler.retention.max-age-days`        | `30`                      | 1–3650            | 定时任务运行记录与定时会话的最长保留天数                    |
+| `scheduler.retention.max-threads-per-schedule` | `100`                | 1–10000           | 单个定时任务最多保留的最近运行记录与定时会话条数            |
 | `scheduler.notifications.desktop`         | `true`                    | 布尔值            | 待确认与启用完成通知后的自动完成时是否发送本机原生桌面通知（仅脱敏摘要，不含命令或输出正文） |
 | `scheduler.notifications.on-complete`     | `false`                   | 布尔值            | 自动调度轮次真正成功完成（含放行续跑收尾）时是否发送脱敏完成通知；单个任务可单独覆盖为 `on`/`off`/`inherit` |
 | `scheduler.notifications.cooldown-ms`     | `1800000`                 | 0–86400000        | 同一任务命中相同拦截动作时的待确认通知冷却时间（默认 30 分钟） |
@@ -473,13 +479,15 @@ scheduler:
 
 ## 数据保留
 
-daemon 会自动清理终态 invocation：
+daemon 会自动清理过期与超出上限的终态运行记录及对应定时会话（定时会话每小时清理一次，也可随时手动执行 `roll schedule prune`）：
 
-- 每个任务最多保留最近 100 条终态记录。
-- 终态记录最长保留 30 天。
-- `pending`、`claimed`、`running`、`retry` 不会被保留策略删除。
+- 每个任务默认最多保留最近 100 条（可通过 `scheduler.retention.max-threads-per-schedule` 调整）。
+- 最长默认保留 30 天（可通过 `scheduler.retention.max-age-days` 调整）。
+- `pending`、`claimed`、`running`、`retry`、未清进程树、存在未决/执行中/待核实审批以及当前被占用的会话均受保护不会被删除。
+- 仅清理 `origin` 为 `scheduled` 的定时执行会话，**绝不删除普通交互对话或人工派生的讨论会话**。
+- 当删除释放出较多空闲空间且会话库空闲无人占用时，会自动执行数据库压缩回收磁盘空间；也可随时运行 `roll schedule prune` 立即清理并压缩（支持 `--max-age-days`、`--max-per-schedule`、`--skip-compact`、`--json`）。
 
-执行产生的 Chat 会话线程不随 invocation 账本一起清理：可随时通过 `roll chat --view <thread-id>` 只读查看，或用 `roll chat --session <thread-id>` 基于其快照派生新的普通讨论会话。
+保留期内的定时会话可随时通过 `roll chat --view <thread-id>` 只读查看，或用 `roll chat --from-run <invocation-id>` / `roll chat --session <thread-id>` 基于其快照派生新的普通讨论会话。
 
 ## 升级 roll / 切换 Node 之后
 

@@ -68,7 +68,13 @@ export function openScheduleStore(
     );
   }
   const store = new runtime.ScheduleStore(dataDir, {
-    ...(config ? { maxSchedules: config.scheduler.maxSchedules } : {}),
+    ...(config
+      ? {
+          maxSchedules: config.scheduler.maxSchedules,
+          invocationRetentionMs: config.scheduler.retention.maxAgeDays * 86_400_000,
+          invocationRetentionPerSchedule: config.scheduler.retention.maxThreadsPerSchedule,
+        }
+      : {}),
     executorLiveness: probeExecutorLiveness,
     treeLiveness: (record) => probeInvocationTreeSettled(invocationTreeScopeFor(record)),
     ...(options.requireExistingDatabase === true ? { requireExistingDatabase: true } : {}),

@@ -53,6 +53,7 @@ import {
   type ExtendScheduleInput,
   type FinishApprovalContinuationInput,
   type FinishApprovalExecutionInput,
+  type ListPrunableThreadReferencesOptions,
   type ListScheduleApprovalsOptions,
   type RejectApprovalResult,
   type ScheduleApprovalContinuationStatus,
@@ -79,6 +80,7 @@ import {
   type ScheduleRecord,
   type ScheduleStatus,
   type ScheduleThreadReference,
+  type ScheduleThreadReferenceKey,
   type ScheduleHistoryTask,
   type ScheduleRunHistoryEntry,
 } from "./types.ts";
@@ -2535,27 +2537,27 @@ export class ScheduleStore {
     return rows.map(toInvocationRecord);
   }
 
-  pruneInvocations(nowMs: number = Date.now()): number {
+  pruneInvocations(
+    nowMs: number = Date.now(),
+    options: { readonly maxAgeMs?: number; readonly maxPerSchedule?: number } = {},
+  ): number {
+    const retentionMs = options.maxAgeMs ?? this.invocationRetentionMs;
+    const retentionPerSchedule = options.maxPerSchedule ?? this.invocationRetentionPerSchedule;
+    if (!Number.isFinite(retentionMs) || retentionMs < 0) {
+      throw new ScheduleStoreError(
+        SCHEDULE_STORE_ERROR_CODES.invalid,
+        `maxAgeMs 必须是非负有限数字（收到 ${String(retentionMs)}）`,
+      );
+    }
+    if (!Number.isSafeInteger(retentionPerSchedule) || retentionPerSchedule < 1) {
+      throw new ScheduleStoreError(
+        SCHEDULE_STORE_ERROR_CODES.invalid,
+        `maxPerSchedule 必须是正整数（收到 ${String(retentionPerSchedule)}）`,
+      );
+    }
     return this.transaction(() => {
-      const aged = this.db
-        .prepare(
-          `DELETE FROM invocations
-            WHERE status IN (${TERMINAL_STATUS_PLACEHOLDERS})
-              AND finished_at IS NOT NULL AND finished_at < ?`,
-        )
-        .run(...INVOCATION_TERMINAL_STATUSES, nowMs - this.invocationRetentionMs);
-      const excess = this.db
-        .prepare(
-          `DELETE FROM invocations WHERE id IN (
-             SELECT id FROM (
-               SELECT id, ROW_NUMBER() OVER (
-                 PARTITION BY schedule_id
-                 ORDER BY COALESCE(finished_at, created_at) DESC, rowid DESC) AS rn
-                 FROM invocations WHERE status IN (${TERMINAL_STATUS_PLACEHOLDERS}))
-              WHERE rn > ?)`,
-        )
-        .run(...INVOCATION_TERMINAL_STATUSES, this.invocationRetentionPerSchedule);
-      if (this.hasApprovalsTable()) {
+      const hasApprovals = this.hasApprovalsTable();
+      if (hasApprovals) {
         this.db
           .prepare(
             `UPDATE schedule_approvals
@@ -2570,11 +2572,54 @@ export class ScheduleStore {
             SCHEDULE_APPROVAL_DECISIONS.pending,
             nowMs,
           );
+      }
+      const activeApprovalGuardSql = hasApprovals
+        ? ` AND NOT EXISTS (
+              SELECT 1 FROM schedule_approvals a
+               WHERE a.invocation_id = invocations.id
+                 AND (
+                   (a.decision = ? AND a.expires_at > ?)
+                   OR a.execution_status IN (?, ?)
+                   OR a.continuation_status = ?
+                 )
+            )`
+        : "";
+      const activeApprovalGuardParams = hasApprovals
+        ? [
+            SCHEDULE_APPROVAL_DECISIONS.pending,
+            nowMs,
+            SCHEDULE_APPROVAL_EXECUTION_STATUSES.running,
+            SCHEDULE_APPROVAL_EXECUTION_STATUSES.uncertain,
+            SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running,
+          ]
+        : [];
+      const aged = this.db
+        .prepare(
+          `DELETE FROM invocations
+            WHERE status IN (${TERMINAL_STATUS_PLACEHOLDERS})
+              AND tree_unsettled = 0
+              AND finished_at IS NOT NULL AND finished_at < ?${activeApprovalGuardSql}`,
+        )
+        .run(...INVOCATION_TERMINAL_STATUSES, nowMs - retentionMs, ...activeApprovalGuardParams);
+      const excess = this.db
+        .prepare(
+          `DELETE FROM invocations WHERE id IN (
+             SELECT id FROM (
+               SELECT id, ROW_NUMBER() OVER (
+                 PARTITION BY schedule_id
+                 ORDER BY COALESCE(finished_at, created_at) DESC, rowid DESC) AS rn
+                 FROM invocations WHERE status IN (${TERMINAL_STATUS_PLACEHOLDERS}))
+              WHERE rn > ?)
+            AND tree_unsettled = 0${activeApprovalGuardSql}`,
+        )
+        .run(...INVOCATION_TERMINAL_STATUSES, retentionPerSchedule, ...activeApprovalGuardParams);
+      if (hasApprovals) {
         this.db
           .prepare(
             `DELETE FROM schedule_approvals
               WHERE decision IN (?, ?, ?)
                 AND execution_status NOT IN (?, ?)
+                AND continuation_status != ?
                 AND updated_at < ?`,
           )
           .run(
@@ -2583,11 +2628,291 @@ export class ScheduleStore {
             SCHEDULE_APPROVAL_DECISIONS.expired,
             SCHEDULE_APPROVAL_EXECUTION_STATUSES.running,
             SCHEDULE_APPROVAL_EXECUTION_STATUSES.uncertain,
-            nowMs - this.invocationRetentionMs,
+            SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running,
+            nowMs - retentionMs,
           );
       }
       return Number(aged.changes) + Number(excess.changes);
     });
+  }
+
+  private hasThreadReferencesTable(): boolean {
+    return (
+      this.db
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schedule_thread_refs'",
+        )
+        .get() !== undefined
+    );
+  }
+
+  private listActiveProtectedState(nowMs: number): {
+    readonly liveInvocationIds: ReadonlySet<string>;
+    readonly liveThreadIds: ReadonlySet<string>;
+    readonly protectedAttemptKeys: ReadonlySet<string>;
+    readonly protectedApprovalThreadIds: ReadonlySet<string>;
+  } {
+    const liveInvocationIds = new Set<string>();
+    const liveThreadIds = new Set<string>();
+    const liveRows = this.db
+      .prepare(
+        `SELECT id, thread_id FROM invocations
+          WHERE status IN (?, ?, ?, ?) OR tree_unsettled = 1`,
+      )
+      .all(
+        INVOCATION_STATUSES.pending,
+        INVOCATION_STATUSES.claimed,
+        INVOCATION_STATUSES.running,
+        INVOCATION_STATUSES.retry,
+      ) as unknown as ReadonlyArray<{ readonly id: string; readonly thread_id: string | null }>;
+    for (const row of liveRows) {
+      liveInvocationIds.add(row.id);
+      if (row.thread_id !== null) liveThreadIds.add(row.thread_id);
+    }
+
+    const protectedAttemptKeys = new Set<string>();
+    const protectedApprovalThreadIds = new Set<string>();
+    if (this.hasApprovalsTable()) {
+      const approvalRows = this.db
+        .prepare(
+          `SELECT invocation_id, attempt, thread_id, continuation_thread_id
+             FROM schedule_approvals
+            WHERE (decision = ? AND expires_at > ?)
+               OR execution_status IN (?, ?)
+               OR continuation_status = ?`,
+        )
+        .all(
+          SCHEDULE_APPROVAL_DECISIONS.pending,
+          nowMs,
+          SCHEDULE_APPROVAL_EXECUTION_STATUSES.running,
+          SCHEDULE_APPROVAL_EXECUTION_STATUSES.uncertain,
+          SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running,
+        ) as unknown as ReadonlyArray<{
+        readonly invocation_id: string;
+        readonly attempt: number;
+        readonly thread_id: string | null;
+        readonly continuation_thread_id: string | null;
+      }>;
+      for (const row of approvalRows) {
+        protectedAttemptKeys.add(`${row.invocation_id}:${String(row.attempt)}`);
+        if (row.thread_id !== null) protectedApprovalThreadIds.add(row.thread_id);
+        if (row.continuation_thread_id !== null) {
+          protectedApprovalThreadIds.add(row.continuation_thread_id);
+        }
+      }
+    }
+
+    return {
+      liveInvocationIds,
+      liveThreadIds,
+      protectedAttemptKeys,
+      protectedApprovalThreadIds,
+    };
+  }
+
+  /**
+   * 筛选超过时间或单任务条数上限、且不受活跃运行/未完结审批保护的定时线程引用，
+   * 供宿主先安全删除对应 `threads.db` 会话正文，再成对移除引用行。
+   */
+  listPrunableThreadReferences(
+    options: ListPrunableThreadReferencesOptions = {},
+  ): ScheduleThreadReference[] {
+    const nowMs = options.nowMs ?? Date.now();
+    const maxAgeMs = options.maxAgeMs ?? SCHEDULER_LIMITS.threadRetentionMs;
+    const maxPerSchedule = options.maxPerSchedule ?? SCHEDULER_LIMITS.threadRetentionPerSchedule;
+    if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
+      throw new ScheduleStoreError(
+        SCHEDULE_STORE_ERROR_CODES.invalid,
+        `maxAgeMs 必须是非负有限数字（收到 ${String(maxAgeMs)}）`,
+      );
+    }
+    if (!Number.isSafeInteger(maxPerSchedule) || maxPerSchedule < 1) {
+      throw new ScheduleStoreError(
+        SCHEDULE_STORE_ERROR_CODES.invalid,
+        `maxPerSchedule 必须是正整数（收到 ${String(maxPerSchedule)}）`,
+      );
+    }
+    if (!this.hasThreadReferencesTable()) {
+      return [];
+    }
+
+    const refRows = this.db
+      .prepare("SELECT * FROM schedule_thread_refs")
+      .all() as unknown as readonly ScheduleThreadReferenceRow[];
+    if (refRows.length === 0) {
+      return [];
+    }
+
+    const protectedState = this.listActiveProtectedState(nowMs);
+    const invocationFinishedAt = new Map<string, number>();
+    const invocationRows = this.db
+      .prepare("SELECT id, finished_at FROM invocations WHERE finished_at IS NOT NULL")
+      .all() as unknown as ReadonlyArray<{ readonly id: string; readonly finished_at: number }>;
+    for (const row of invocationRows) {
+      invocationFinishedAt.set(row.id, row.finished_at);
+    }
+
+    const approvalUpdatedByAttempt = new Map<string, number>();
+    const approvalUpdatedByThread = new Map<string, number>();
+    if (this.hasApprovalsTable()) {
+      const approvalTimeRows = this.db
+        .prepare(
+          `SELECT invocation_id, attempt, thread_id, continuation_thread_id, updated_at
+             FROM schedule_approvals`,
+        )
+        .all() as unknown as ReadonlyArray<{
+        readonly invocation_id: string;
+        readonly attempt: number;
+        readonly thread_id: string | null;
+        readonly continuation_thread_id: string | null;
+        readonly updated_at: number;
+      }>;
+      for (const row of approvalTimeRows) {
+        const attemptKey = `${row.invocation_id}:${String(row.attempt)}`;
+        approvalUpdatedByAttempt.set(
+          attemptKey,
+          Math.max(approvalUpdatedByAttempt.get(attemptKey) ?? 0, row.updated_at),
+        );
+        if (row.thread_id !== null) {
+          approvalUpdatedByThread.set(
+            row.thread_id,
+            Math.max(approvalUpdatedByThread.get(row.thread_id) ?? 0, row.updated_at),
+          );
+        }
+        if (row.continuation_thread_id !== null) {
+          approvalUpdatedByThread.set(
+            row.continuation_thread_id,
+            Math.max(approvalUpdatedByThread.get(row.continuation_thread_id) ?? 0, row.updated_at),
+          );
+        }
+      }
+    }
+
+    const bySchedule = new Map<
+      string,
+      Array<{ readonly ref: ScheduleThreadReference; readonly activityMs: number }>
+    >();
+    for (const row of refRows) {
+      const ref = toThreadReference(row);
+      const attemptKey = `${ref.invocationId}:${String(ref.attempt)}`;
+      const activityMs = Math.max(
+        ref.createdAtMs,
+        invocationFinishedAt.get(ref.invocationId) ?? 0,
+        approvalUpdatedByAttempt.get(attemptKey) ?? 0,
+        approvalUpdatedByThread.get(ref.threadId) ?? 0,
+      );
+      const list = bySchedule.get(ref.scheduleId);
+      if (list !== undefined) {
+        list.push({ ref, activityMs });
+      } else {
+        bySchedule.set(ref.scheduleId, [{ ref, activityMs }]);
+      }
+    }
+
+    const cutoffMs = nowMs - maxAgeMs;
+    const prunable: ScheduleThreadReference[] = [];
+    for (const entries of bySchedule.values()) {
+      entries.sort(
+        (a, b) =>
+          b.activityMs - a.activityMs ||
+          b.ref.scheduledForMs - a.ref.scheduledForMs ||
+          b.ref.attempt - a.ref.attempt,
+      );
+      for (let index = 0; index < entries.length; index++) {
+        const entry = entries[index];
+        if (entry === undefined) continue;
+        const { ref, activityMs } = entry;
+        const exceedsCount = index >= maxPerSchedule;
+        const exceedsAge = activityMs < cutoffMs;
+        if (!exceedsCount && !exceedsAge) {
+          continue;
+        }
+        const attemptKey = `${ref.invocationId}:${String(ref.attempt)}`;
+        if (
+          protectedState.liveInvocationIds.has(ref.invocationId) ||
+          protectedState.liveThreadIds.has(ref.threadId) ||
+          protectedState.protectedAttemptKeys.has(attemptKey) ||
+          protectedState.protectedApprovalThreadIds.has(ref.threadId)
+        ) {
+          continue;
+        }
+        prunable.push(ref);
+      }
+    }
+    return prunable;
+  }
+
+  /**
+   * 仅在宿主确认对应 `threads.db` 会话已删除或不存在后调用，事务内再次复核无活跃保护后移除引用行。
+   */
+  removeThreadReferences(
+    keys: readonly ScheduleThreadReferenceKey[],
+    nowMs: number = Date.now(),
+  ): number {
+    if (keys.length === 0 || !this.hasThreadReferencesTable()) {
+      return 0;
+    }
+    return this.transaction(() => {
+      const protectedState = this.listActiveProtectedState(nowMs);
+      const selectThread = this.db.prepare(
+        "SELECT thread_id FROM schedule_thread_refs WHERE invocation_id = ? AND attempt = ?",
+      );
+      const remove = this.db.prepare(
+        "DELETE FROM schedule_thread_refs WHERE invocation_id = ? AND attempt = ?",
+      );
+      let removed = 0;
+      for (const key of keys) {
+        const row = selectThread.get(key.invocationId, key.attempt) as
+          | { readonly thread_id: string }
+          | undefined;
+        if (row === undefined) continue;
+        const attemptKey = `${key.invocationId}:${String(key.attempt)}`;
+        if (
+          protectedState.liveInvocationIds.has(key.invocationId) ||
+          protectedState.liveThreadIds.has(row.thread_id) ||
+          protectedState.protectedAttemptKeys.has(attemptKey) ||
+          protectedState.protectedApprovalThreadIds.has(row.thread_id)
+        ) {
+          continue;
+        }
+        removed += Number(remove.run(key.invocationId, key.attempt).changes);
+      }
+      return removed;
+    });
+  }
+
+  /**
+   * 返回当前账本仍在引用或受活跃运行/未决审批保护的全部 `threadId` 集合，供孤儿扫描排除使用。
+   */
+  listProtectedScheduledThreadIds(nowMs: number = Date.now()): ReadonlySet<string> {
+    const protectedState = this.listActiveProtectedState(nowMs);
+    const ids = new Set<string>([
+      ...protectedState.liveThreadIds,
+      ...protectedState.protectedApprovalThreadIds,
+    ]);
+    if (this.hasThreadReferencesTable()) {
+      const rows = this.db
+        .prepare("SELECT thread_id FROM schedule_thread_refs")
+        .all() as unknown as ReadonlyArray<{ readonly thread_id: string }>;
+      for (const row of rows) {
+        ids.add(row.thread_id);
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * 返回 `schedule_thread_refs` 中登记过的所有去重 `threadsDir` 列表，
+   * 供定时会话清理覆盖多项目会话库（含孤儿兜底与忙后空闲补压）。
+   */
+  listKnownThreadsDirs(): string[] {
+    if (!this.hasThreadReferencesTable()) {
+      return [];
+    }
+    const rows = this.db
+      .prepare("SELECT DISTINCT threads_dir FROM schedule_thread_refs")
+      .all() as unknown as ReadonlyArray<{ readonly threads_dir: string }>;
+    return rows.map((row) => row.threads_dir);
   }
 
   nextWakeAtMs(): number | undefined {

@@ -57,6 +57,7 @@ export type {
   ConversationEngineOptions,
   CreateSessionInput,
   ForkSessionInput,
+  ScheduledContinuationTarget,
 } from "./engine/conversation-engine.ts";
 export { APPROVED_TOOL_EXECUTION_STATUSES, AgentSession } from "./engine/agent-session.ts";
 export type {
@@ -192,13 +193,24 @@ export type {
   ToolOutcome,
   ToolOutcomeKind,
 } from "./tool-bridge/normalize-result.ts";
-export { ThreadStore, defaultThreadsDir, expandTilde } from "./store/thread-store.ts";
+export {
+  DELETE_SCHEDULED_THREAD_OUTCOMES,
+  ThreadStore,
+  defaultThreadsDir,
+  expandTilde,
+} from "./store/thread-store.ts";
 export { stripCancelledTurnRecoveryMessages } from "./engine/cancelled-turn-recovery.ts";
 export type { AcceptedTurnInput, TurnInputSkillCheckpoint } from "./store/turn-input.ts";
 export type { ThreadStoreOptions } from "./store/thread-store.ts";
 export type {
   AppendMessagesOptions,
+  CompactThreadLibraryOptions,
+  CompactThreadLibraryResult,
+  DeleteScheduledThreadOutcome,
+  PruneOrphanScheduledThreadsInput,
+  PruneOrphanScheduledThreadsResult,
   ReadTranscriptTurnContextOptions,
+  ScheduledThreadMatch,
   ThreadRecord,
   CreateThreadInput,
   ListThreadsOptions,
@@ -442,8 +454,10 @@ export type {
 } from "./scheduler/schedule-store.ts";
 export type {
   BackfillThreadReferenceInput,
+  ListPrunableThreadReferencesOptions,
   RegisterThreadReferenceInput,
   ScheduleThreadReference,
+  ScheduleThreadReferenceKey,
   ScheduleRunHistoryEntry,
   ScheduleHistoryTask,
 } from "./scheduler/types.ts";
