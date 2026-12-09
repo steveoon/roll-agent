@@ -93,6 +93,31 @@ export interface ExecuteScheduledApprovalOptions {
   readonly resolveLlm?: typeof resolveInteractiveChatLlm;
   readonly notificationDeps?: ApprovalNotificationDeps;
   readonly warn?: (message: string) => void;
+  /** 同轮多审批并发续跑等待原线程锁释放的上限（毫秒），缺省跟随 runtime.turnTimeoutMs。 */
+  readonly continuationLockWaitMs?: number;
+  /** 等待原线程锁释放时的轮询间隔（毫秒），默认 200ms。 */
+  readonly continuationLockPollMs?: number;
+}
+
+const DEFAULT_CONTINUATION_LOCK_POLL_MS = 200;
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted === true) {
+    return Promise.reject(
+      signal.reason instanceof Error ? signal.reason : new Error("审批续跑已中止"),
+    );
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason instanceof Error ? signal.reason : new Error("审批续跑已中止"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function errorMessage(error: unknown): string {
@@ -429,14 +454,16 @@ export async function executeScheduledApproval(
     };
   }
 
-  // Stage 2: Continue the remaining task steps from a forked snapshot of the original thread.
-  // Original thread stays read-only; previously completed step A is preserved in history and never re-run.
+  // Stage 2: Continue the remaining task steps in-place on the original scheduled thread.
+  // The thread keeps its scheduled origin (never polluting interactive chat sessions), while
+  // SessionClaims serializes concurrent approval continuations on the same run.
   const threadsDir = resolveThreadsDirForApproval(options.runtime, baseConfig, approval);
   let store: ReturnType<typeof createOwnedThreadStore> | undefined;
   let continuationEngine: ReturnType<typeof createChatEngine> | undefined;
   let continuationSession:
-    | Awaited<ReturnType<ReturnType<typeof createChatEngine>["forkSession"]>>
+    | Awaited<ReturnType<ReturnType<typeof createChatEngine>["resumeScheduledContinuationSession"]>>
     | undefined;
+  let unattendedPolicy: InstanceType<RuntimeModule["UnattendedToolPolicy"]> | undefined;
   try {
     if (approval.threadId === undefined || !existsSync(join(threadsDir, "threads.db"))) {
       const updated =
@@ -471,91 +498,143 @@ export async function executeScheduledApproval(
       },
     };
 
-    const snapshot = store.readSnapshot(approval.threadId);
-    // Include every already-succeeded direct approval from this invocation attempt (e.g. step B
-    // before follow-up step C) because direct actions execute outside the persisted thread store.
-    const completedApprovedActions: CompletedApprovedActionInput[] = [
-      {
-        agentName: approval.agentName,
-        toolName: approval.toolName,
-        input: parsedInput,
-        baseCwd: approval.cwd,
-      },
-    ];
-    for (const prior of options.store.listApprovalsByInvocation(
-      approval.invocationId,
-      approval.attempt,
-    )) {
-      if (
-        prior.id === approval.id ||
-        prior.executionStatus !== SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded ||
-        prior.inputJson === undefined
-      ) {
+    const lockWaitMs = Math.max(0, options.continuationLockWaitMs ?? config.runtime.turnTimeoutMs);
+    const lockPollMs = Math.max(
+      10,
+      options.continuationLockPollMs ?? DEFAULT_CONTINUATION_LOCK_POLL_MS,
+    );
+    const lockDeadlineMs = Date.now() + lockWaitMs;
+
+    for (;;) {
+      if (options.stopSignal?.aborted === true) {
+        throw options.stopSignal.reason instanceof Error
+          ? options.stopSignal.reason
+          : new Error("审批续跑已中止");
+      }
+      const occupancy = store.inspectSessionOccupancy(approval.threadId);
+      if (occupancy.status === "occupied" && Date.now() < lockDeadlineMs) {
+        await sleepWithAbort(
+          Math.min(lockPollMs, Math.max(1, lockDeadlineMs - Date.now())),
+          options.stopSignal,
+        );
         continue;
       }
+
+      const attemptUnattendedPolicy = new options.runtime.UnattendedToolPolicy(
+        createToolPolicy(options.runtime, config),
+      );
+      // 先创建空指纹集合，待真正持有原线程独占锁后再读取最新快照并填充，彻底消除锁前读快照 TOCTOU 竞态。
+      const continuationPolicy = new ContinuationReplayGuardPolicy(
+        attemptUnattendedPolicy,
+        new Set<string>(),
+        approval.cwd,
+      );
+      const attemptEngine = createChatEngine({
+        runtime: options.runtime,
+        config,
+        ...(schedule?.hostContext === undefined
+          ? {}
+          : { configContext: decodeScheduleHostContext(schedule.hostContext) }),
+        model: llm.model,
+        store,
+        surface: CHAT_ENGINE_SURFACES.background,
+        policy: continuationPolicy,
+        workdir: approval.cwd,
+        modelCatalog: createChatGptCatalog(
+          options.runtime,
+          options.runtime.createDefaultModelCatalog(options.runtime.defaultModelCatalogCachePath()),
+          () => llm.models ?? [],
+        ),
+        resolveDynamicCapabilityContext: () => ({
+          origin: {
+            kind: "scheduled",
+            scheduleId: approval.scheduleId,
+            invocationId: approval.invocationId,
+            scheduledFor: new Date(approval.createdAtMs).toISOString(),
+            unattended: true,
+          },
+        }),
+        ...(llm.providerOptions ? { providerOptions: llm.providerOptions } : {}),
+        ...(llm.structuredOutputProviderOptions
+          ? { structuredOutputProviderOptions: llm.structuredOutputProviderOptions }
+          : {}),
+        ...(llm.structuredOutputReasoning
+          ? { structuredOutputReasoning: llm.structuredOutputReasoning }
+          : {}),
+        shellEnv,
+      });
+      continuationEngine = attemptEngine;
       try {
-        completedApprovedActions.push({
-          agentName: prior.agentName,
-          toolName: prior.toolName,
-          input: parseApprovalInputJson(prior.inputJson),
-          baseCwd: prior.cwd,
-        });
-      } catch {
-        // Ignore corrupted historical input payloads without losing other replay fingerprints.
+        continuationSession = await attemptEngine.resumeScheduledContinuationSession(
+          approval.threadId,
+          {
+            scheduleId: approval.scheduleId,
+            invocationId: approval.invocationId,
+            attempt: approval.attempt,
+          },
+        );
+        // 已持有原线程独占锁：此时读取的快照与已完成审批记录严格反映全部已落盘动作。
+        const snapshot = store.readSnapshot(approval.threadId);
+        const completedApprovedActions: CompletedApprovedActionInput[] = [
+          {
+            agentName: approval.agentName,
+            toolName: approval.toolName,
+            input: parsedInput,
+            baseCwd: approval.cwd,
+          },
+        ];
+        for (const prior of options.store.listApprovalsByInvocation(
+          approval.invocationId,
+          approval.attempt,
+        )) {
+          if (
+            prior.id === approval.id ||
+            prior.executionStatus !== SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded ||
+            prior.inputJson === undefined
+          ) {
+            continue;
+          }
+          try {
+            completedApprovedActions.push({
+              agentName: prior.agentName,
+              toolName: prior.toolName,
+              input: parseApprovalInputJson(prior.inputJson),
+              baseCwd: prior.cwd,
+            });
+          } catch {
+            // Ignore corrupted historical input payloads without losing other replay fingerprints.
+          }
+        }
+        continuationPolicy.replaceCompletedFingerprints(
+          collectCompletedActionFingerprints({
+            snapshot,
+            approvedActions: completedApprovedActions,
+            baseCwd: approval.cwd,
+          }),
+        );
+        unattendedPolicy = attemptUnattendedPolicy;
+        break;
+      } catch (error) {
+        await continuationSession?.close().catch(() => undefined);
+        continuationSession = undefined;
+        await attemptEngine.dispose().catch(() => undefined);
+        continuationEngine = undefined;
+        if (error instanceof options.runtime.SessionOccupiedError) {
+          if (Date.now() < lockDeadlineMs) {
+            await sleepWithAbort(
+              Math.min(lockPollMs, Math.max(1, lockDeadlineMs - Date.now())),
+              options.stopSignal,
+            );
+            continue;
+          }
+          throw new Error(
+            `已批准操作本身已执行成功，但原定时会话持续被同轮另一项续跑占用，本次模型收尾超时未执行；可执行 roll chat --from-run ${approval.invocationId} 查看最新记录或继续处理`,
+          );
+        }
+        throw error;
       }
     }
-    const completedFingerprints = collectCompletedActionFingerprints({
-      snapshot,
-      approvedActions: completedApprovedActions,
-      baseCwd: approval.cwd,
-    });
 
-    const unattendedPolicy = new options.runtime.UnattendedToolPolicy(
-      createToolPolicy(options.runtime, config),
-    );
-    const continuationPolicy = new ContinuationReplayGuardPolicy(
-      unattendedPolicy,
-      completedFingerprints,
-      approval.cwd,
-    );
-    continuationEngine = createChatEngine({
-      runtime: options.runtime,
-      config,
-      ...(schedule?.hostContext === undefined
-        ? {}
-        : { configContext: decodeScheduleHostContext(schedule.hostContext) }),
-      model: llm.model,
-      store,
-      surface: CHAT_ENGINE_SURFACES.background,
-      policy: continuationPolicy,
-      workdir: approval.cwd,
-      modelCatalog: createChatGptCatalog(
-        options.runtime,
-        options.runtime.createDefaultModelCatalog(options.runtime.defaultModelCatalogCachePath()),
-        () => llm.models ?? [],
-      ),
-      resolveDynamicCapabilityContext: () => ({
-        origin: {
-          kind: "scheduled",
-          scheduleId: approval.scheduleId,
-          invocationId: approval.invocationId,
-          scheduledFor: new Date(approval.createdAtMs).toISOString(),
-          unattended: true,
-        },
-      }),
-      ...(llm.providerOptions ? { providerOptions: llm.providerOptions } : {}),
-      ...(llm.structuredOutputProviderOptions
-        ? { structuredOutputProviderOptions: llm.structuredOutputProviderOptions }
-        : {}),
-      ...(llm.structuredOutputReasoning
-        ? { structuredOutputReasoning: llm.structuredOutputReasoning }
-        : {}),
-      shellEnv,
-    });
-
-    continuationSession = await continuationEngine.forkSession(snapshot, {
-      title: `续跑：${approval.scheduleName}`,
-    });
     const confirmationEvents: JsonTurnConfirmationEvent[] = [];
     const turnResult = await runJsonTurn(
       continuationSession,
@@ -564,7 +643,7 @@ export async function executeScheduledApproval(
       { onConfirmationRequired: (event) => confirmationEvents.push(event) },
     );
 
-    const deniedRaw: RawPendingApprovalAction[] = unattendedPolicy.deniedConfirmations.map(
+    const deniedRaw: RawPendingApprovalAction[] = (unattendedPolicy?.deniedConfirmations ?? []).map(
       (item) => ({
         agentName: item.agentName,
         toolName: item.toolName,

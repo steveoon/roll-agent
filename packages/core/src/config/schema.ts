@@ -161,12 +161,20 @@ export const schedulerNotificationsConfigSchema = z.object({
   webhookFormat: schedulerNotificationWebhookFormatSchema.default("json"),
 });
 
+export const schedulerRetentionConfigSchema = z.object({
+  /** 定时任务会话与历史关联的最长保留天数（默认 30 天）。 */
+  maxAgeDays: z.number().int().min(1).max(3650).default(30),
+  /** 单个定时任务最多保留的最近定时会话条数（默认 100 条）。 */
+  maxThreadsPerSchedule: z.number().int().min(1).max(10_000).default(100),
+});
+
 export const schedulerConfigSchema = z.object({
   dataDir: z.string().default("~/.roll-agent/scheduler"),
   maxSchedules: z.number().int().min(1).max(500).default(50),
   maxConcurrentRuns: z.number().int().min(1).max(8).default(2),
   env: z.record(z.string(), z.string()).default({}),
   notifications: schedulerNotificationsConfigSchema.prefault({}),
+  retention: schedulerRetentionConfigSchema.prefault({}),
 });
 
 export const skillsConfigSchema = z.object({
@@ -307,6 +315,7 @@ export type ChatScreenMode = z.infer<typeof chatScreenModeSchema>;
 export type ChatThinkingDisplay = z.infer<typeof chatThinkingDisplaySchema>;
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
 export type SchedulerConfig = z.infer<typeof schedulerConfigSchema>;
+export type SchedulerRetentionConfig = z.infer<typeof schedulerRetentionConfigSchema>;
 export type SkillsConfig = z.infer<typeof skillsConfigSchema>;
 export type RuntimeApprovalConfig = z.infer<typeof runtimeApprovalConfigSchema>;
 export type BrowserConfig = z.infer<typeof browserConfigSchema>;

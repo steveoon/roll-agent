@@ -13,9 +13,22 @@ import {
   terminateExecutorWithGrace,
   type KillProcessTreeOutcome,
 } from "./executor-liveness.ts";
+import { formatBytesCompact } from "./prune-scheduled-threads.ts";
 import type { InvocationSpawner, SpawnedInvocation } from "./spawn-invocation.ts";
 
 export type { SpawnedInvocation } from "./spawn-invocation.ts";
+
+export interface SchedulerDaemonRetentionPolicy {
+  readonly maxAgeMs: number;
+  readonly maxPerSchedule: number;
+}
+
+export interface SchedulerDaemonThreadPruneSummary {
+  readonly deletedThreads: number;
+  readonly deletedOrphans: number;
+  readonly removedReferences: number;
+  readonly reclaimedBytes: number;
+}
 
 export interface SchedulerDaemonLogger {
   info(message: string): void;
@@ -41,6 +54,17 @@ export interface SchedulerDaemonOptions {
     signal: NodeJS.Signals,
   ) => KillProcessTreeOutcome;
   readonly platform?: NodeJS.Platform;
+  /**
+   * 解析账本与定时会话共用的保留策略；返回 `undefined` 表示配置损坏/不可确认，
+   * 本轮将跳过清理而不静默降级为更短期限。
+   */
+  readonly resolveRetention?: () => SchedulerDaemonRetentionPolicy | undefined;
+  /** 周期性清理已过期/超上限的定时任务会话线程（节流调用，默认每小时一次）。 */
+  readonly pruneScheduledThreads?: (
+    nowMs: number,
+    retention?: SchedulerDaemonRetentionPolicy,
+  ) => SchedulerDaemonThreadPruneSummary | void;
+  readonly threadPruneIntervalMs?: number;
 }
 
 interface RunningInvocation {
@@ -102,6 +126,15 @@ export class SchedulerDaemon {
     | ((executor: ExecutorIdentity, signal: NodeJS.Signals) => KillProcessTreeOutcome)
     | undefined;
   private readonly platform: NodeJS.Platform;
+  private readonly resolveRetention: (() => SchedulerDaemonRetentionPolicy | undefined) | undefined;
+  private readonly pruneScheduledThreads:
+    | ((
+        nowMs: number,
+        retention?: SchedulerDaemonRetentionPolicy,
+      ) => SchedulerDaemonThreadPruneSummary | void)
+    | undefined;
+  private readonly threadPruneIntervalMs: number;
+  private lastThreadPruneAtMs: number | undefined;
   private readonly running = new Map<string, RunningInvocation>();
   private admissionRefusedTicks = 0;
   private admissionRefusalLogged = false;
@@ -129,6 +162,12 @@ export class SchedulerDaemon {
     this.urgentStopSettleMs = options.urgentStopSettleMs ?? URGENT_STOP_SETTLE_MS;
     this.terminateExecutor = options.terminateExecutor;
     this.platform = options.platform ?? process.platform;
+    this.resolveRetention = options.resolveRetention;
+    this.pruneScheduledThreads = options.pruneScheduledThreads;
+    this.threadPruneIntervalMs = Math.max(
+      1_000,
+      options.threadPruneIntervalMs ?? SCHEDULER_LIMITS.threadPruneIntervalMs,
+    );
   }
 
   get runningCount(): number {
@@ -136,12 +175,48 @@ export class SchedulerDaemon {
   }
 
   tick(): number {
+    const tickNowMs = this.now();
     try {
-      const pruned = this.store.pruneInvocations(this.now());
-      if (pruned > 0) {
-        this.logger.info(`已清理 ${String(pruned)} 条过期运行记录`);
+      const retention = this.resolveRetention === undefined ? undefined : this.resolveRetention();
+      const retentionResolved = this.resolveRetention === undefined || retention !== undefined;
+      if (retentionResolved) {
+        const pruned =
+          retention === undefined
+            ? this.store.pruneInvocations(tickNowMs)
+            : this.store.pruneInvocations(tickNowMs, retention);
+        if (pruned > 0) {
+          this.logger.info(`已清理 ${String(pruned)} 条过期运行记录`);
+        }
+        if (
+          this.pruneScheduledThreads !== undefined &&
+          (this.lastThreadPruneAtMs === undefined ||
+            tickNowMs - this.lastThreadPruneAtMs >= this.threadPruneIntervalMs)
+        ) {
+          this.lastThreadPruneAtMs = tickNowMs;
+          try {
+            const summary = this.pruneScheduledThreads(tickNowMs, retention);
+            if (
+              summary !== undefined &&
+              (summary.deletedThreads > 0 ||
+                summary.deletedOrphans > 0 ||
+                summary.removedReferences > 0 ||
+                summary.reclaimedBytes > 0)
+            ) {
+              const totalDeleted = summary.deletedThreads + summary.deletedOrphans;
+              const reclaimedSuffix =
+                summary.reclaimedBytes > 0
+                  ? `，回收磁盘 ${formatBytesCompact(summary.reclaimedBytes)}`
+                  : "";
+              this.logger.info(
+                `已清理 ${String(totalDeleted)} 条过期定时会话（移除 ${String(summary.removedReferences)} 条历史关联${reclaimedSuffix}）`,
+              );
+            }
+          } catch (error) {
+            this.logger.error(`清理过期定时会话失败：${errorMessage(error)}`);
+          }
+        }
       }
-      const uncertain = this.store.reconcileStaleRunningApprovals(this.now());
+      const uncertain = this.store.reconcileStaleRunningApprovals(tickNowMs);
       if (uncertain.length > 0) {
         this.logger.error(
           `发现 ${String(uncertain.length)} 条审批执行进程已退出且未落账，已标记为结果待核实：${uncertain.map((item) => item.id).join(", ")}`,

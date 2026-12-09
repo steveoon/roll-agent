@@ -99,7 +99,17 @@ describe("buildRollConfigCatalog", () => {
     };
     visit(catalog.root);
 
-    assert.equal(leaves.length, 79);
+    assert.equal(leaves.length, 81);
+    const retentionMaxAgeDays = leaves.find(
+      (leaf) => leaf.path.join(".") === "scheduler.retention.maxAgeDays",
+    );
+    assert.ok(retentionMaxAgeDays);
+    assert.equal(retentionMaxAgeDays.kind, "number");
+    const retentionMaxThreads = leaves.find(
+      (leaf) => leaf.path.join(".") === "scheduler.retention.maxThreadsPerSchedule",
+    );
+    assert.ok(retentionMaxThreads);
+    assert.equal(retentionMaxThreads.kind, "number");
     const onComplete = leaves.find(
       (leaf) => leaf.path.join(".") === "scheduler.notifications.onComplete",
     );

@@ -14,7 +14,16 @@ import {
   type ContextRecoveryState,
   type SemanticLedgerRow,
 } from "./semantic-ledger.ts";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, renameSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -230,6 +239,48 @@ export interface ForkThreadSnapshotInput {
   readonly title?: string;
   readonly model?: string;
   readonly workspace?: string;
+}
+
+export const DELETE_SCHEDULED_THREAD_OUTCOMES = {
+  deleted: "deleted",
+  missing: "missing",
+  skipped: "skipped",
+} as const;
+export type DeleteScheduledThreadOutcome =
+  (typeof DELETE_SCHEDULED_THREAD_OUTCOMES)[keyof typeof DELETE_SCHEDULED_THREAD_OUTCOMES];
+
+export interface ScheduledThreadMatch {
+  readonly scheduleId: string;
+  readonly invocationId: string;
+  readonly attempt: number;
+  readonly ledgerDir?: string;
+}
+
+export interface PruneOrphanScheduledThreadsInput {
+  readonly ledgerDir: string;
+  readonly cutoffIso: string;
+  readonly maxPerSchedule: number;
+  readonly excludeThreadIds?: ReadonlySet<string>;
+}
+
+export interface PruneOrphanScheduledThreadsResult {
+  readonly deletedIds: readonly string[];
+  readonly skippedIds: readonly string[];
+}
+
+export interface CompactThreadLibraryOptions {
+  readonly minFreelistBytes?: number;
+  readonly minFreelistRatio?: number;
+  readonly force?: boolean;
+}
+
+export interface CompactThreadLibraryResult {
+  readonly compacted: boolean;
+  readonly skippedBusy: boolean;
+  readonly beforeBytes: number;
+  readonly afterBytes: number;
+  readonly reclaimedBytes: number;
+  readonly freelistBytes: number;
 }
 
 export interface ThreadSnapshot {
@@ -533,6 +584,34 @@ function parseCompactionCheckpointRow(row: CompactionCheckpointRow): CompactionC
     );
   }
   return checkpoint;
+}
+
+function normalizeDirectoryIdentity(dir: string): string {
+  const resolved = resolve(expandTilde(dir));
+  if (!existsSync(resolved)) return resolved;
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function readPragmaNumber(db: DatabaseSync, pragma: string): number {
+  const row = db.prepare(`PRAGMA ${pragma}`).get() as Readonly<Record<string, unknown>> | undefined;
+  const value = row?.[pragma];
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function readSqlitePageStats(db: DatabaseSync): {
+  readonly pageCount: number;
+  readonly pageSize: number;
+  readonly freelistCount: number;
+} {
+  return {
+    pageCount: readPragmaNumber(db, "page_count"),
+    pageSize: readPragmaNumber(db, "page_size"),
+    freelistCount: readPragmaNumber(db, "freelist_count"),
+  };
 }
 
 function toRecord(row: ThreadRow): ThreadRecord {
@@ -1673,6 +1752,172 @@ export class ThreadStore {
       return;
     }
     this.db.prepare("DELETE FROM threads WHERE id = ?").run(threadId);
+  }
+
+  /**
+   * 仅删除 `origin.kind === "scheduled"`（且可选匹配调度三元组）的定时线程；
+   * 遇到交互会话、占用中会话或来源不匹配时一律 fail-closed 跳过。
+   */
+  deleteScheduledThread(
+    threadId: string,
+    expected?: ScheduledThreadMatch,
+  ): DeleteScheduledThreadOutcome {
+    if (this.readOnly) throw new Error("ThreadStore is read-only");
+    if (!this.hasThread(threadId)) {
+      return DELETE_SCHEDULED_THREAD_OUTCOMES.missing;
+    }
+    if (this.sessionReservations.has(threadId)) {
+      return DELETE_SCHEDULED_THREAD_OUTCOMES.skipped;
+    }
+    if (this.claims !== undefined && this.claims.inspect(threadId).status !== "available") {
+      return DELETE_SCHEDULED_THREAD_OUTCOMES.skipped;
+    }
+    try {
+      return this.withThreadWrite(threadId, () => {
+        const thread = this.getThread(threadId);
+        if (thread === undefined) {
+          return DELETE_SCHEDULED_THREAD_OUTCOMES.missing;
+        }
+        if (thread.origin.kind !== "scheduled") {
+          return DELETE_SCHEDULED_THREAD_OUTCOMES.skipped;
+        }
+        if (
+          expected !== undefined &&
+          (thread.origin.scheduleId !== expected.scheduleId ||
+            thread.origin.invocationId !== expected.invocationId ||
+            thread.origin.attempt !== expected.attempt ||
+            (expected.ledgerDir !== undefined &&
+              normalizeDirectoryIdentity(thread.origin.ledgerDir) !==
+                normalizeDirectoryIdentity(expected.ledgerDir)))
+        ) {
+          return DELETE_SCHEDULED_THREAD_OUTCOMES.skipped;
+        }
+        this.db.prepare("DELETE FROM threads WHERE id = ?").run(threadId);
+        return DELETE_SCHEDULED_THREAD_OUTCOMES.deleted;
+      });
+    } catch (error) {
+      if (error instanceof SessionOccupiedError) {
+        return DELETE_SCHEDULED_THREAD_OUTCOMES.skipped;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * 兜底清理归属指定调度账本目录、失去账本引用且已超期或超出单任务保留上限的孤儿 `scheduled` 线程。
+   * 未迁移旧行（`origin_json IS NULL`）、普通 `interactive` 线程及其他账本目录的线程均不受影响。
+   */
+  pruneOrphanScheduledThreads(
+    input: PruneOrphanScheduledThreadsInput,
+  ): PruneOrphanScheduledThreadsResult {
+    if (this.readOnly) throw new Error("ThreadStore is read-only");
+    if (!Number.isSafeInteger(input.maxPerSchedule) || input.maxPerSchedule < 1) {
+      throw new Error(`maxPerSchedule 必须是正整数（收到 ${String(input.maxPerSchedule)}）`);
+    }
+    const targetLedgerDir = normalizeDirectoryIdentity(input.ledgerDir);
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM threads WHERE origin_json IS NOT NULL ORDER BY updated_at DESC, rowid DESC",
+      )
+      .all() as unknown as readonly ThreadRow[];
+    const countsBySchedule = new Map<string, number>();
+    const deletedIds: string[] = [];
+    const skippedIds: string[] = [];
+
+    for (const row of rows) {
+      const record = toRecord(row);
+      if (record.origin.kind !== "scheduled") continue;
+      if (normalizeDirectoryIdentity(record.origin.ledgerDir) !== targetLedgerDir) continue;
+      const rank = (countsBySchedule.get(record.origin.scheduleId) ?? 0) + 1;
+      countsBySchedule.set(record.origin.scheduleId, rank);
+      if (input.excludeThreadIds?.has(record.id) === true) continue;
+      if (record.updatedAt >= input.cutoffIso && rank <= input.maxPerSchedule) continue;
+      const outcome = this.deleteScheduledThread(record.id, {
+        scheduleId: record.origin.scheduleId,
+        invocationId: record.origin.invocationId,
+        attempt: record.origin.attempt,
+      });
+      if (outcome === DELETE_SCHEDULED_THREAD_OUTCOMES.deleted) {
+        deletedIds.push(record.id);
+      } else if (outcome === DELETE_SCHEDULED_THREAD_OUTCOMES.skipped) {
+        skippedIds.push(record.id);
+      }
+    }
+    return { deletedIds, skippedIds };
+  }
+
+  /**
+   * 当空闲页达到阈值（或 `force: true`）且库当前无任何活跃会话占用时，
+   * 通过 `SessionClaims.maintenance()` 获取库级独占门禁并执行 `VACUUM` 实际回收文件体积。
+   */
+  compactIfReclaimable(options: CompactThreadLibraryOptions = {}): CompactThreadLibraryResult {
+    if (this.readOnly) throw new Error("ThreadStore is read-only");
+    const minFreelistBytes = options.minFreelistBytes ?? 8_388_608;
+    const minFreelistRatio = options.minFreelistRatio ?? 0.3;
+    const before = readSqlitePageStats(this.db);
+    const beforeBytes = before.pageCount * before.pageSize;
+    const freelistBytes = before.freelistCount * before.pageSize;
+    const ratio = beforeBytes > 0 ? freelistBytes / beforeBytes : 0;
+
+    if (
+      before.freelistCount === 0 ||
+      (options.force !== true && (freelistBytes < minFreelistBytes || ratio < minFreelistRatio))
+    ) {
+      return {
+        compacted: false,
+        skippedBusy: false,
+        beforeBytes,
+        afterBytes: beforeBytes,
+        reclaimedBytes: 0,
+        freelistBytes,
+      };
+    }
+
+    if (this.sessionReservations.size > 0) {
+      return {
+        compacted: false,
+        skippedBusy: true,
+        beforeBytes,
+        afterBytes: beforeBytes,
+        reclaimedBytes: 0,
+        freelistBytes,
+      };
+    }
+
+    let gate: SessionClaim | undefined;
+    try {
+      gate = this.claims?.maintenance();
+    } catch (error) {
+      if (error instanceof SessionOccupiedError) {
+        return {
+          compacted: false,
+          skippedBusy: true,
+          beforeBytes,
+          afterBytes: beforeBytes,
+          reclaimedBytes: 0,
+          freelistBytes,
+        };
+      }
+      throw error;
+    }
+
+    try {
+      gate?.assert();
+      this.db.exec("VACUUM");
+    } finally {
+      gate?.release();
+    }
+
+    const after = readSqlitePageStats(this.db);
+    const afterBytes = after.pageCount * after.pageSize;
+    return {
+      compacted: true,
+      skippedBusy: false,
+      beforeBytes,
+      afterBytes,
+      reclaimedBytes: Math.max(0, beforeBytes - afterBytes),
+      freelistBytes,
+    };
   }
 
   appendRuntimeEvent(input: AppendRuntimeEventInput): StoredRuntimeEvent {
