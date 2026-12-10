@@ -73,16 +73,13 @@ test("scheduler service identity 固化安装时解析出的 retention 保留期
     cliEntrypoint: "/bundle/roll.js",
     execArgv: [],
   });
-  const dataDir = "/Users/tester/.roll-agent/scheduler";
-  const identity = schedulerServiceIdentity(
-    createSchedulerPaths(dataDir, "/Users/tester"),
-    invocation,
-    {
-      maxConcurrentRuns: 2,
-      retention: { maxAgeDays: 90, maxThreadsPerSchedule: 250 },
-      generation: "gen-90d",
-    },
-  );
+  const home = "/Users/tester";
+  const dataDir = resolve(home, ".roll-agent", "scheduler");
+  const identity = schedulerServiceIdentity(createSchedulerPaths(dataDir, home), invocation, {
+    maxConcurrentRuns: 2,
+    retention: { maxAgeDays: 90, maxThreadsPerSchedule: 250 },
+    generation: "gen-90d",
+  });
 
   assert.deepEqual(identity.programArguments, [
     "/bundle/node",

@@ -219,7 +219,7 @@ test("前台非服务模式复用启动时加载的配置快照：启动后项�
     configPath,
     [
       "scheduler:",
-      `  data-dir: ${ledgerDir}`,
+      `  data-dir: ${JSON.stringify(ledgerDir)}`,
       "  retention:",
       "    max-age-days: 90",
       "    max-threads-per-schedule: 150",
@@ -229,7 +229,9 @@ test("前台非服务模式复用启动时加载的配置快照：启动后项�
   );
 
   const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
   process.env.HOME = isolatedHome;
+  process.env.USERPROFILE = isolatedHome;
   const store = new ScheduleStore(ledgerDir);
   try {
     const t0 = Date.parse("2026-06-01T00:00:00.000Z");
@@ -305,6 +307,11 @@ test("前台非服务模式复用启动时加载的配置快照：启动后项�
       delete process.env.HOME;
     } else {
       process.env.HOME = previousHome;
+    }
+    if (previousUserProfile === undefined) {
+      delete process.env.USERPROFILE;
+    } else {
+      process.env.USERPROFILE = previousUserProfile;
     }
     rmSync(root, { recursive: true, force: true });
   }
