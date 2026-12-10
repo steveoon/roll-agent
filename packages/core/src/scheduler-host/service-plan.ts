@@ -31,6 +31,8 @@ export function planSchedulerServiceInstall(input: {
       previous.phase === SCHEDULER_SERVICE_STATE_PHASES.installed &&
       previous.dataDir === input.next.dataDir &&
       previous.maxConcurrentRuns === input.next.maxConcurrentRuns &&
+      previous.retention?.maxAgeDays === input.next.retention?.maxAgeDays &&
+      previous.retention?.maxThreadsPerSchedule === input.next.retention?.maxThreadsPerSchedule &&
       input.binaryStale !== true;
     const quiesced = windows && input.status.installed && input.status.enabled === false;
     if (unchanged && !quiesced) {

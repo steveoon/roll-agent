@@ -240,6 +240,10 @@ export function schedulerServiceSettingsFromConfig(
   return {
     dataDir: nextPaths.dataDir,
     maxConcurrentRuns: config.scheduler.maxConcurrentRuns,
+    retention: {
+      maxAgeDays: config.scheduler.retention.maxAgeDays,
+      maxThreadsPerSchedule: config.scheduler.retention.maxThreadsPerSchedule,
+    },
   };
 }
 
@@ -556,9 +560,10 @@ async function restartSchedulerServiceWithSettingsUnlocked(input: {
   ) {
     return { action: initialAction, liveInvocations: 0 };
   }
-  const settings = input.settings ?? {
+  const settings: SchedulerServiceInstallSettings = input.settings ?? {
     dataDir: inspection.state.dataDir,
     maxConcurrentRuns: inspection.state.maxConcurrentRuns,
+    ...(inspection.state.retention === undefined ? {} : { retention: inspection.state.retention }),
   };
   const replacement = await applySchedulerServiceSettingsUnlocked(settings, {
     forceReplacement: true,

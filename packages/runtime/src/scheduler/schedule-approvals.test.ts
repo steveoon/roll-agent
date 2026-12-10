@@ -1200,3 +1200,141 @@ test("ScheduleStore.claimInvocationCompletionNotification 对部分拒绝/过期
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("pruneInvocations 在短保留期与跨天链式续跑下不拆散存活 invocation 的已拒审批，防止误发整轮完成通知", () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-sched-prune-sibling-approvals-"));
+  const store = new ScheduleStore(dir);
+  const HOUR_MS = 3_600_000;
+  const DAY_MS = 24 * HOUR_MS;
+  try {
+    const t0 = Date.parse("2026-09-01T00:00:00.000Z");
+    const sched = store.createSchedule(
+      {
+        name: "跨天审批不拆散",
+        prompt: "执行两项写文件",
+        cwd: dir,
+        trigger: createIntervalTrigger("6h"),
+        fireImmediately: true,
+        notifyOnComplete: "on",
+      },
+      t0,
+    );
+    const [claim] = store.claimDue({ workerId: "w1", nowMs: t0, limit: 1 });
+    assert.ok(claim);
+    store.beginInvocation(claim.invocation.id, claim.ownershipToken, t0 + 10, {
+      pid: process.pid,
+      startToken: "tok-cross-day",
+    });
+    store.completeInvocation({
+      id: claim.invocation.id,
+      ownershipToken: claim.ownershipToken,
+      status: INVOCATION_STATUSES.needsConfirmation,
+      nowMs: t0 + 20,
+      threadId: "thr-cross-day",
+      threadsDir: dir,
+      outputExcerpt: "wait",
+      pendingActions: ["roll.write_file", "roll.write_file"],
+      pendingApprovalActions: prepareScheduleApprovalActions([
+        {
+          agentName: "roll",
+          toolName: "write_file",
+          input: { file_path: "a.txt", content: "a" },
+          reason: "配置要求确认",
+        },
+        {
+          agentName: "roll",
+          toolName: "write_file",
+          input: { file_path: "b.txt", content: "b" },
+          reason: "配置要求确认",
+        },
+      ]),
+      approvalTtlMs: DAY_MS,
+    });
+
+    const initialApprovals = store.listApprovalsByInvocation(claim.invocation.id, 1, t0 + 30);
+    assert.equal(initialApprovals.length, 2);
+    const [approvalA, approvalB] = initialApprovals;
+    assert.ok(approvalA && approvalB);
+
+    // 第 0 小时拒绝 A
+    store.rejectApproval({ id: approvalA.id, note: "拒绝 A", nowMs: t0 + 100 });
+
+    // 第 12 小时批准 B 并续跑产生后续审批 C（C 的有效期顺延 24 小时至第 36 小时）
+    const t12h = t0 + 12 * HOUR_MS;
+    store.beginApprovalExecution({
+      id: approvalB.id,
+      executor: { pid: process.pid, startToken: "exec-b" },
+      nowMs: t12h,
+    });
+    store.finishApprovalExecution({
+      id: approvalB.id,
+      status: SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded,
+      continuationStatus: SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running,
+      nowMs: t12h + 10,
+    });
+    store.finishApprovalContinuation({
+      id: approvalB.id,
+      status: SCHEDULE_APPROVAL_CONTINUATION_STATUSES.needsConfirmation,
+      threadId: "thr-cross-day",
+      nowMs: t12h + 20,
+    });
+    const [approvalC] = store.createFollowUpApprovals({
+      scheduleId: sched.id,
+      scheduleName: sched.name,
+      invocationId: claim.invocation.id,
+      attempt: 1,
+      threadId: "thr-cross-day",
+      threadsDir: dir,
+      cwd: dir,
+      actions: prepareScheduleApprovalActions([
+        {
+          agentName: "roll",
+          toolName: "write_file",
+          input: { file_path: "c.txt", content: "c" },
+          reason: "续跑新写入",
+        },
+      ]),
+      ttlMs: DAY_MS,
+      nowMs: t12h + 30,
+    });
+    assert.ok(approvalC);
+
+    // 第 25 小时按 1 天保留期清理：因 C 仍 pending，invocation 存活，已拒绝的 A 也不得被拆散删除
+    const t25h = t0 + 25 * HOUR_MS;
+    assert.equal(store.pruneInvocations(t25h, { maxAgeMs: DAY_MS, maxPerSchedule: 100 }), 0);
+    assert.equal(store.listApprovalsByInvocation(claim.invocation.id, 1, t25h).length, 3);
+
+    // 第 26 小时批准 C 并完成续跑：因同轮 A 曾被拒绝，绝不能误判整轮全部成功
+    const t26h = t0 + 26 * HOUR_MS;
+    store.beginApprovalExecution({
+      id: approvalC.id,
+      executor: { pid: process.pid, startToken: "exec-c" },
+      nowMs: t26h,
+    });
+    store.finishApprovalExecution({
+      id: approvalC.id,
+      status: SCHEDULE_APPROVAL_EXECUTION_STATUSES.succeeded,
+      continuationStatus: SCHEDULE_APPROVAL_CONTINUATION_STATUSES.running,
+      nowMs: t26h + 10,
+    });
+    store.finishApprovalContinuation({
+      id: approvalC.id,
+      status: SCHEDULE_APPROVAL_CONTINUATION_STATUSES.completed,
+      threadId: "thr-cross-day",
+      nowMs: t26h + 20,
+    });
+    assert.equal(
+      store.claimInvocationCompletionNotification(claim.invocation.id, 1, t26h + 30),
+      false,
+    );
+
+    // 整轮全部终结且均超过 1 天保留期后，invocation 与同轮全部审批一并回收
+    const t3d = t0 + 3 * DAY_MS;
+    assert.equal(store.pruneInvocations(t3d, { maxAgeMs: DAY_MS, maxPerSchedule: 100 }), 1);
+    assert.equal(store.getInvocation(claim.invocation.id), undefined);
+    assert.deepEqual(store.listApprovalsByInvocation(claim.invocation.id, 1, t3d), []);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
