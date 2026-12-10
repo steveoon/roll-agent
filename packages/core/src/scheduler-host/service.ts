@@ -18,7 +18,7 @@ import {
   type ServicePlanIdentity,
 } from "../companion-host/service.ts";
 import { expandTilde } from "../config/loader.ts";
-import { schedulerConfigSchema } from "../config/schema.ts";
+import { schedulerConfigSchema, type SchedulerRetentionConfig } from "../config/schema.ts";
 import { AgentLifecycleBusyError, acquireAgentLifecycleLock } from "../registry/process-manager.ts";
 import { isDaemonWorkerId, isInlineWorkerId } from "./daemon-record.ts";
 import {
@@ -36,12 +36,14 @@ import {
 
 export interface SchedulerServiceSettings {
   readonly maxConcurrentRuns: number;
+  readonly retention?: SchedulerRetentionConfig;
   readonly generation?: string;
 }
 
 export interface SchedulerServiceInstallSettings {
   readonly dataDir: string;
   readonly maxConcurrentRuns: number;
+  readonly retention?: SchedulerRetentionConfig;
 }
 
 const SCHEDULER_SERVICE_MANAGEMENT_LOCK_NAME = `${String.fromCharCode(0)}roll-scheduler-service-management`;
@@ -70,6 +72,7 @@ export function defaultSchedulerServiceSettings(): SchedulerServiceInstallSettin
   return {
     dataDir: createSchedulerPaths(expandTilde(defaults.dataDir)).dataDir,
     maxConcurrentRuns: defaults.maxConcurrentRuns,
+    retention: defaults.retention,
   };
 }
 
@@ -112,6 +115,14 @@ export function schedulerServiceIdentity(
       paths.dataDir,
       "--max-concurrent-runs",
       String(settings.maxConcurrentRuns),
+      ...(settings.retention === undefined
+        ? []
+        : [
+            "--retention-max-age-days",
+            String(settings.retention.maxAgeDays),
+            "--retention-max-threads-per-schedule",
+            String(settings.retention.maxThreadsPerSchedule),
+          ]),
       ...(settings.generation === undefined ? [] : ["--service-generation", settings.generation]),
     ],
   };
@@ -120,6 +131,7 @@ export function schedulerServiceIdentity(
 export function createSchedulerServiceController(options: {
   readonly dataDir: string;
   readonly maxConcurrentRuns: number;
+  readonly retention?: SchedulerRetentionConfig;
   readonly generation?: string;
   readonly invocation?: BundledRollInvocation;
   readonly platform?: NodeJS.Platform;
@@ -130,6 +142,7 @@ export function createSchedulerServiceController(options: {
   return createPlatformServiceController({
     identity: schedulerServiceIdentity(paths, invocation, {
       maxConcurrentRuns: options.maxConcurrentRuns,
+      ...(options.retention === undefined ? {} : { retention: options.retention }),
       ...(options.generation === undefined ? {} : { generation: options.generation }),
     }),
     ...(options.platform ? { platform: options.platform } : {}),

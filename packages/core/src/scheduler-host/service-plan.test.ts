@@ -85,6 +85,69 @@ test("install plan: installing phase or changed settings retire (win32) / replac
   }
 });
 
+test("install plan: retention 首次补固化或变更时触发 replace/retire，一致时仅 refresh", () => {
+  const nextWithRetention = {
+    ...next,
+    retention: { maxAgeDays: 90, maxThreadsPerSchedule: 250 },
+  } as const;
+  const sameInstalled: SchedulerServiceStateInspection = {
+    status: "valid",
+    state: {
+      schemaVersion: SCHEDULER_SERVICE_STATE_SCHEMA_VERSION,
+      phase: SCHEDULER_SERVICE_STATE_PHASES.installed,
+      dataDir: next.dataDir,
+      maxConcurrentRuns: next.maxConcurrentRuns,
+      retention: { maxAgeDays: 90, maxThreadsPerSchedule: 250 },
+    },
+  };
+  assert.equal(
+    planSchedulerServiceInstall({
+      platform: "darwin",
+      inspection: sameInstalled,
+      next: nextWithRetention,
+      status: running,
+    }),
+    SCHEDULER_SERVICE_INSTALL_ACTIONS.refresh,
+  );
+
+  for (const changedInspection of [
+    valid(), // 旧快照未固化 retention
+    {
+      status: "valid",
+      state: {
+        ...sameInstalled.state,
+        retention: { maxAgeDays: 30, maxThreadsPerSchedule: 250 },
+      },
+    } satisfies SchedulerServiceStateInspection,
+    {
+      status: "valid",
+      state: {
+        ...sameInstalled.state,
+        retention: { maxAgeDays: 90, maxThreadsPerSchedule: 100 },
+      },
+    } satisfies SchedulerServiceStateInspection,
+  ]) {
+    assert.equal(
+      planSchedulerServiceInstall({
+        platform: "darwin",
+        inspection: changedInspection,
+        next: nextWithRetention,
+        status: running,
+      }),
+      SCHEDULER_SERVICE_INSTALL_ACTIONS.replace,
+    );
+    assert.equal(
+      planSchedulerServiceInstall({
+        platform: "win32",
+        inspection: changedInspection,
+        next: nextWithRetention,
+        status: running,
+      }),
+      SCHEDULER_SERVICE_INSTALL_ACTIONS.retire,
+    );
+  }
+});
+
 test("install plan: without usable metadata Windows fails closed only when a task exists", () => {
   for (const inspection of [
     { status: "missing" },

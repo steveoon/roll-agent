@@ -469,7 +469,7 @@ scheduler:
 
 相对 `data-dir` 以配置文件所在目录为基准；如果没有配置文件，则以当前工作目录为基准。
 
-`service install` 会把当时解析出的 `data-dir` 和 `max-concurrent-runs` 固化进服务定义，并把安装状态保存到 `~/.roll-agent/scheduler-service.json`：
+`service install` 会把当时解析出的 `data-dir`、`max-concurrent-runs` 和 `retention`（数据保留策略）固化进服务定义，并把安装状态保存到 `~/.roll-agent/scheduler-service.json`：
 
 - metadata 同时记录安装当时的 node 绝对路径、roll CLI 入口路径和 roll 版本（`binary`）。
 - 每次安装还会生成一个启动 generation。只有服务进程回写同一个 generation 并取得 daemon lifecycle lock 后，metadata 才会从 `installing` 变为 `installed`。
@@ -495,7 +495,7 @@ daemon 会自动清理过期与超出上限的终态运行记录及对应定时�
 
 服务定义固化的是安装当时的 node 绝对路径与 roll CLI 入口路径，正在运行的 daemon 也是安装当时的代码：
 
-- `roll update` 在更新 Agent 期间会暂停 scheduler 领取新任务。自更新成功后，如果没有 `claimed` / `running` invocation 或持有未清进程树的重试，会保留 service metadata 中已安装的 `data-dir` 和并发设置，自动按新二进制重装并重启服务；有任务正在运行时只给出提示，等空闲后手动执行 `roll schedule service restart`。`roll update --check` 发现服务固化的版本或路径与当前不同时也会提示。即使上次替换停在 `installing` 且 OS 服务暂时不存在，`roll update` 也会继续完成恢复。
+- `roll update` 在更新 Agent 期间会暂停 scheduler 领取新任务。自更新成功后，如果没有 `claimed` / `running` invocation 或持有未清进程树的重试，会保留 service metadata 中已安装的 `data-dir`、并发和保留策略设置，自动按新二进制重装并重启服务；有任务正在运行时只给出提示，等空闲后手动执行 `roll schedule service restart`。`roll update --check` 发现服务固化的版本或路径与当前不同时也会提示。即使上次替换停在 `installing` 且 OS 服务暂时不存在，`roll update` 也会继续完成恢复。若服务由早期版本安装且尚未固化 `retention`，daemon 会跳过自动保留清理并在日志中提示在配置目录运行 `roll schedule service restart`（或 `service install`）刷新服务定义。
 - `roll schedule service restart`：卸载后按当前 roll 与配置重装（`--json` 输出 `action` / `liveInvocations` / `reason`，供脚本判断）。有占用中的 invocation 时拒绝（退出码 1）；`--force` 会中断 daemon 托管的 invocation，但 `run-now --inline` 不受影响。未安装服务时同样退出 1；上次重装停在 `installing` 时可用同一命令继续恢复。若同一 `data-dir` 仍有前台 daemon，请先在对应终端按 Ctrl+C 停止后再重试。
 - 用 nvm 等工具切换或删除 Node 版本后，固化的 node 路径会失效，LaunchAgent / Scheduled Task 无法拉起 daemon。此时 `roll schedule service status` 会报「服务定义指向的 node 已不存在」，`roll doctor` 的「Scheduler service」检查会记为失败并提示执行 `roll schedule service restart`；`roll schedule status` 在「已装服务但 daemon 未运行」时也会引导查看 `service status`。若 metadata 由早期版本生成且缺少 `binary` 字段，重装一次服务即可启用路径检测。
 

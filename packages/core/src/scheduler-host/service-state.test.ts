@@ -337,3 +337,72 @@ test("install callback 使用与 installing metadata 相同的 generation", asyn
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("scheduler service state 持久化固化的 retention，兼容旧缺省快照并拒绝残缺/越界 retention", () => {
+  const home = mkdtempSync(join(tmpdir(), "roll-scheduler-service-state-retention-"));
+  try {
+    const path = schedulerServiceStatePath(home);
+    const dataDir = join(home, "ledger");
+    const withRetention = {
+      schemaVersion: SCHEDULER_SERVICE_STATE_SCHEMA_VERSION,
+      phase: SCHEDULER_SERVICE_STATE_PHASES.installed,
+      dataDir,
+      maxConcurrentRuns: 2,
+      retention: { maxAgeDays: 90, maxThreadsPerSchedule: 250 },
+    } as const;
+    writeSchedulerServiceState(path, withRetention);
+    assert.deepEqual(inspectSchedulerServiceState(path), {
+      status: "valid",
+      state: withRetention,
+    });
+    // CAS 删除比对 retention，防止误删新配置 intent
+    assert.equal(
+      removeSchedulerServiceState(path, {
+        ...withRetention,
+        retention: { maxAgeDays: 30, maxThreadsPerSchedule: 250 },
+      }),
+      false,
+    );
+    assert.equal(removeSchedulerServiceState(path, withRetention), true);
+
+    // 旧版无 retention 字段的 metadata 仍有效，读为 undefined
+    writeFileSync(
+      path,
+      JSON.stringify({
+        schemaVersion: SCHEDULER_SERVICE_STATE_SCHEMA_VERSION,
+        phase: "installed",
+        dataDir,
+        maxConcurrentRuns: 2,
+      }),
+      { encoding: "utf-8", mode: 0o600 },
+    );
+    const legacy = inspectSchedulerServiceState(path);
+    assert.equal(legacy.status, "valid");
+    if (legacy.status === "valid") {
+      assert.equal(legacy.state.retention, undefined);
+    }
+
+    // 残缺或越界的 retention 字段视为无效 metadata，绝不静默回退默认 30 天
+    for (const invalidRetention of [
+      { maxAgeDays: 90 },
+      { maxThreadsPerSchedule: 100 },
+      { maxAgeDays: 0, maxThreadsPerSchedule: 100 },
+      { maxAgeDays: "90", maxThreadsPerSchedule: 100 },
+    ]) {
+      writeFileSync(
+        path,
+        JSON.stringify({
+          schemaVersion: SCHEDULER_SERVICE_STATE_SCHEMA_VERSION,
+          phase: "installed",
+          dataDir,
+          maxConcurrentRuns: 2,
+          retention: invalidRetention,
+        }),
+        { encoding: "utf-8", mode: 0o600 },
+      );
+      assert.equal(inspectSchedulerServiceState(path).status, "invalid");
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

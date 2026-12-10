@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ScheduleStore, createIntervalTrigger } from "@roll-agent/runtime";
 import { AgentLifecycleBusyError } from "../../registry/process-manager.ts";
+import { validateConfigText } from "../../config/loader.ts";
 import {
   inspectSchedulerServiceState,
   schedulerServiceStatePath,
@@ -18,6 +19,7 @@ import {
   installSchedulerServiceGeneration,
   probeSchedulerService,
   retireWindowsSchedulerServiceIntent,
+  schedulerServiceSettingsFromConfig,
   schedulerServiceTeardownState,
 } from "./schedule-service-utils.ts";
 
@@ -190,5 +192,32 @@ test("Windows partial replacement uninstall 清理旧账本后删除当前 targe
     assert.deepEqual(inspectSchedulerServiceState(statePath), { status: "missing" });
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("schedulerServiceSettingsFromConfig 固化项目配置中的 data-dir、并发数与 retention 策略", () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-service-settings-from-config-"));
+  try {
+    const configPath = join(dir, "roll.config.yaml");
+    const config = validateConfigText(
+      [
+        "scheduler:",
+        "  data-dir: ./custom-scheduler",
+        "  max-concurrent-runs: 4",
+        "  retention:",
+        "    max-age-days: 90",
+        "    max-threads-per-schedule: 250",
+      ].join("\n"),
+      configPath,
+    );
+    const settings = schedulerServiceSettingsFromConfig(config);
+    assert.equal(settings.dataDir, join(dir, "custom-scheduler"));
+    assert.equal(settings.maxConcurrentRuns, 4);
+    assert.deepEqual(settings.retention, {
+      maxAgeDays: 90,
+      maxThreadsPerSchedule: 250,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

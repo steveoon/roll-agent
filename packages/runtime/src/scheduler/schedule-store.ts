@@ -2620,7 +2620,11 @@ export class ScheduleStore {
               WHERE decision IN (?, ?, ?)
                 AND execution_status NOT IN (?, ?)
                 AND continuation_status != ?
-                AND updated_at < ?`,
+                AND updated_at < ?
+                AND NOT EXISTS (
+                  SELECT 1 FROM invocations i
+                   WHERE i.id = schedule_approvals.invocation_id
+                )`,
           )
           .run(
             SCHEDULE_APPROVAL_DECISIONS.approved,

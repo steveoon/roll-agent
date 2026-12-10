@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { schedulerConfigSchema } from "../config/schema.ts";
+import {
+  schedulerConfigSchema,
+  schedulerRetentionConfigSchema,
+  type SchedulerRetentionConfig,
+} from "../config/schema.ts";
 import { WINDOWS_SCHEDULER_TASK_NAME } from "./paths.ts";
 
 export const SCHEDULER_SERVICE_STATE_SCHEMA_VERSION = 1 as const;
@@ -24,6 +28,7 @@ export interface SchedulerServiceStateSnapshot {
   readonly phase: SchedulerServiceStatePhase;
   readonly dataDir: string;
   readonly maxConcurrentRuns: number;
+  readonly retention?: SchedulerRetentionConfig;
   readonly generation?: string;
   readonly binary?: SchedulerServiceBinary;
 }
@@ -78,6 +83,35 @@ function parseSchedulerServiceBinary(
   };
 }
 
+function parseSchedulerServiceRetention(
+  value: unknown,
+): { readonly retention?: SchedulerRetentionConfig } | undefined {
+  if (value === undefined) {
+    return {};
+  }
+  if (
+    !isRecordObject(value) ||
+    typeof value.maxAgeDays !== "number" ||
+    typeof value.maxThreadsPerSchedule !== "number"
+  ) {
+    return undefined;
+  }
+  const maxAgeDays = schedulerRetentionConfigSchema.shape.maxAgeDays.safeParse(value.maxAgeDays);
+  const maxThreadsPerSchedule =
+    schedulerRetentionConfigSchema.shape.maxThreadsPerSchedule.safeParse(
+      value.maxThreadsPerSchedule,
+    );
+  if (!maxAgeDays.success || !maxThreadsPerSchedule.success) {
+    return undefined;
+  }
+  return {
+    retention: {
+      maxAgeDays: maxAgeDays.data,
+      maxThreadsPerSchedule: maxThreadsPerSchedule.data,
+    },
+  };
+}
+
 function parseSchedulerServiceStateSnapshot(
   value: unknown,
 ): SchedulerServiceStateSnapshot | undefined {
@@ -85,6 +119,7 @@ function parseSchedulerServiceStateSnapshot(
     return undefined;
   }
   const binary = parseSchedulerServiceBinary(value.binary);
+  const retention = parseSchedulerServiceRetention(value.retention);
   const generation = value.generation;
   const maxConcurrentRuns = schedulerConfigSchema.shape.maxConcurrentRuns.safeParse(
     value.maxConcurrentRuns,
@@ -95,6 +130,7 @@ function parseSchedulerServiceStateSnapshot(
     typeof value.dataDir === "string" &&
     isAbsolute(value.dataDir) &&
     maxConcurrentRuns.success &&
+    retention !== undefined &&
     (generation === undefined || isNonEmptyString(generation)) &&
     binary !== undefined
     ? {
@@ -102,6 +138,7 @@ function parseSchedulerServiceStateSnapshot(
         phase: value.phase,
         dataDir: resolve(value.dataDir),
         maxConcurrentRuns: maxConcurrentRuns.data,
+        ...retention,
         ...(generation === undefined ? {} : { generation }),
         ...binary,
       }
@@ -233,6 +270,8 @@ export function removeSchedulerServiceState(
     current.state.phase !== expected.phase ||
     current.state.dataDir !== resolve(expected.dataDir) ||
     current.state.maxConcurrentRuns !== expected.maxConcurrentRuns ||
+    current.state.retention?.maxAgeDays !== expected.retention?.maxAgeDays ||
+    current.state.retention?.maxThreadsPerSchedule !== expected.retention?.maxThreadsPerSchedule ||
     current.state.generation !== expected.generation ||
     current.state.binary?.command !== expected.binary?.command ||
     current.state.binary?.cliEntrypoint !== expected.binary?.cliEntrypoint ||

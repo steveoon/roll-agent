@@ -33,7 +33,7 @@ export default defineCommand({
     "installed-settings": {
       type: "boolean",
       description:
-        "沿用已安装 metadata 里的 data-dir / max-concurrent-runs，不读取当前配置（roll update 自动重启使用）",
+        "沿用已安装 metadata 里的 data-dir / max-concurrent-runs / retention，不读取当前配置（roll update 自动重启使用）",
       default: false,
     },
     json: { type: "boolean", description: "JSON 格式输出", default: false },

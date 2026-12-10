@@ -67,6 +67,42 @@ test("scheduler service identity 把 metadata generation 传给 daemon 启动握
   ]);
 });
 
+test("scheduler service identity 固化安装时解析出的 retention 保留期参数", () => {
+  const invocation = createBundledRollInvocation({
+    command: "/bundle/node",
+    cliEntrypoint: "/bundle/roll.js",
+    execArgv: [],
+  });
+  const dataDir = "/Users/tester/.roll-agent/scheduler";
+  const identity = schedulerServiceIdentity(
+    createSchedulerPaths(dataDir, "/Users/tester"),
+    invocation,
+    {
+      maxConcurrentRuns: 2,
+      retention: { maxAgeDays: 90, maxThreadsPerSchedule: 250 },
+      generation: "gen-90d",
+    },
+  );
+
+  assert.deepEqual(identity.programArguments, [
+    "/bundle/node",
+    "/bundle/roll.js",
+    "schedule",
+    "daemon",
+    "--foreground",
+    "--data-dir",
+    dataDir,
+    "--max-concurrent-runs",
+    "2",
+    "--retention-max-age-days",
+    "90",
+    "--retention-max-threads-per-schedule",
+    "250",
+    "--service-generation",
+    "gen-90d",
+  ]);
+});
+
 test("scheduler service management lock serializes install and uninstall across data-dir changes", async () => {
   const home = mkdtempSync(join(tmpdir(), "roll-scheduler-service-lock-"));
   let releaseFirst: (() => void) | undefined;

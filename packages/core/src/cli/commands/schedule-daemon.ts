@@ -2,7 +2,11 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineCommand } from "citty";
 import { loadConfig } from "../../config/loader.ts";
-import { schedulerConfigSchema } from "../../config/schema.ts";
+import {
+  schedulerConfigSchema,
+  schedulerRetentionConfigSchema,
+  type RollConfig,
+} from "../../config/schema.ts";
 import { createBundledRollInvocation } from "../../companion-host/invocation.ts";
 import { FileCompanionLogger } from "../../companion-host/logger.ts";
 import {
@@ -31,16 +35,123 @@ import { installStopSignals } from "../../scheduler-host/stop-signals.ts";
 import { log } from "../utils/output.ts";
 import { loadRuntime, openScheduleStore, runScheduleCommand } from "./schedule-command-utils.ts";
 
-function parseMaxConcurrentRuns(value: string | undefined): number | undefined {
+const DAY_MS = 86_400_000;
+
+function parsePositiveIntegerFlag(
+  flagName: string,
+  rangeLabel: string,
+  value: string | undefined,
+  validate: (
+    candidate: number,
+  ) => { readonly success: true; readonly data: number } | { readonly success: false },
+): number | undefined {
   if (value === undefined) {
     return undefined;
   }
   const parsed = Number.parseInt(value, 10);
-  const checked = schedulerConfigSchema.shape.maxConcurrentRuns.safeParse(parsed);
+  const checked = validate(parsed);
   if (!checked.success || String(parsed) !== value.trim()) {
-    throw new Error(`--max-concurrent-runs 必须是 1..8 的整数（收到 ${value}）`);
+    throw new Error(`${flagName} 必须是 ${rangeLabel} 的整数（收到 ${value}）`);
   }
   return checked.data;
+}
+
+export function parseMaxConcurrentRuns(value: string | undefined): number | undefined {
+  return parsePositiveIntegerFlag("--max-concurrent-runs", "1..8", value, (candidate) =>
+    schedulerConfigSchema.shape.maxConcurrentRuns.safeParse(candidate),
+  );
+}
+
+export function parseRetentionMaxAgeDays(value: string | undefined): number | undefined {
+  return parsePositiveIntegerFlag("--retention-max-age-days", "1..3650", value, (candidate) =>
+    schedulerRetentionConfigSchema.shape.maxAgeDays.safeParse(candidate),
+  );
+}
+
+export function parseRetentionMaxThreadsPerSchedule(value: string | undefined): number | undefined {
+  return parsePositiveIntegerFlag(
+    "--retention-max-threads-per-schedule",
+    "1..10000",
+    value,
+    (candidate) => schedulerRetentionConfigSchema.shape.maxThreadsPerSchedule.safeParse(candidate),
+  );
+}
+
+export interface ResolvedDaemonRetention {
+  readonly maxAgeMs: number;
+  readonly maxPerSchedule: number;
+  readonly extraThreadsDirs: readonly string[];
+}
+
+export function createDaemonRetentionResolver(options: {
+  readonly explicitMaxAgeDays?: number | undefined;
+  readonly explicitMaxThreadsPerSchedule?: number | undefined;
+  readonly serviceManaged: boolean;
+  readonly initialConfig?: RollConfig | undefined;
+  readonly defaultThreadsDir: string;
+  readonly readConfig?: (() => RollConfig) | undefined;
+  readonly onError: (message: string) => void;
+}): () => ResolvedDaemonRetention | undefined {
+  const toResolved = (activeConfig?: RollConfig): ResolvedDaemonRetention | undefined => {
+    const maxAgeDays = options.explicitMaxAgeDays ?? activeConfig?.scheduler.retention.maxAgeDays;
+    const maxPerSchedule =
+      options.explicitMaxThreadsPerSchedule ??
+      activeConfig?.scheduler.retention.maxThreadsPerSchedule;
+    if (maxAgeDays === undefined || maxPerSchedule === undefined) {
+      return undefined;
+    }
+    return {
+      maxAgeMs: maxAgeDays * DAY_MS,
+      maxPerSchedule,
+      extraThreadsDirs:
+        activeConfig === undefined
+          ? [options.defaultThreadsDir]
+          : [activeConfig.runtime.threadsDir, options.defaultThreadsDir],
+    };
+  };
+
+  // CLI 显式固化了完整的 retention 参数，或前台启动已取得 initialConfig 快照：直接锁定，运行期不重读配置
+  const startupPinned = toResolved(options.initialConfig);
+  if (startupPinned !== undefined) {
+    return () => startupPinned;
+  }
+
+  if (options.serviceManaged) {
+    let loggedUnpinnedService = false;
+    return () => {
+      if (!loggedUnpinnedService) {
+        loggedUnpinnedService = true;
+        options.onError(
+          "当前用户服务由旧版定义启动，未固化 scheduler.retention 配置，已跳过自动保留清理；请在配置目录运行 roll schedule service restart（或 service install）刷新服务定义",
+        );
+      }
+      return undefined;
+    };
+  }
+
+  // 前台显式传了 --data-dir 与 --max-concurrent-runs 但未传 --retention-*：首次读取成功后即锁定快照
+  const readConfig = options.readConfig ?? (() => loadConfig().config);
+  let lockedSnapshot: ResolvedDaemonRetention | undefined;
+  let retentionConfigErrorLogged = false;
+  return () => {
+    if (lockedSnapshot !== undefined) {
+      return lockedSnapshot;
+    }
+    try {
+      lockedSnapshot = toResolved(readConfig());
+      retentionConfigErrorLogged = false;
+      return lockedSnapshot;
+    } catch (error) {
+      if (!retentionConfigErrorLogged) {
+        retentionConfigErrorLogged = true;
+        const reason = error instanceof Error ? error.message : String(error);
+        options.onError(
+          `读取定时任务保留配置失败，已跳过本轮清理（不会降级使用更短期限）：${reason}`,
+        );
+      }
+      return undefined;
+    }
+  };
 }
 
 export default defineCommand({
@@ -55,6 +166,15 @@ export default defineCommand({
       type: "string",
       description: "同时运行的任务数上限 1..8（服务安装时固化；缺省按配置解析）",
     },
+    "retention-max-age-days": {
+      type: "string",
+      description: "运行记录与定时会话最长保留天数 1..3650（服务安装时固化；缺省按配置解析）",
+    },
+    "retention-max-threads-per-schedule": {
+      type: "string",
+      description:
+        "单任务最多保留运行记录与定时会话条数 1..10000（服务安装时固化；缺省按配置解析）",
+    },
     "service-generation": {
       type: "string",
       description: "用户服务启动握手 generation（由 service manager 固化）",
@@ -66,8 +186,16 @@ export default defineCommand({
         throw new Error("Use `roll schedule daemon --foreground`");
       }
       const explicitMaxConcurrentRuns = parseMaxConcurrentRuns(args["max-concurrent-runs"]);
+      const explicitMaxAgeDays = parseRetentionMaxAgeDays(args["retention-max-age-days"]);
+      const explicitMaxThreadsPerSchedule = parseRetentionMaxThreadsPerSchedule(
+        args["retention-max-threads-per-schedule"],
+      );
       const explicitDataDir =
         args["data-dir"] === undefined ? undefined : resolve(args["data-dir"]);
+      const serviceGeneration = args["service-generation"]?.trim();
+      if (args["service-generation"] !== undefined && serviceGeneration?.length === 0) {
+        throw new Error("--service-generation 不能为空");
+      }
       const config =
         explicitDataDir !== undefined && explicitMaxConcurrentRuns !== undefined
           ? undefined
@@ -79,10 +207,6 @@ export default defineCommand({
       }
       const paths = createSchedulerPaths(dataDir);
       mkdirSync(paths.dataDir, { recursive: true, mode: 0o700 });
-      const serviceGeneration = args["service-generation"]?.trim();
-      if (args["service-generation"] !== undefined && serviceGeneration?.length === 0) {
-        throw new Error("--service-generation 不能为空");
-      }
       let lock;
       try {
         lock = admitSchedulerDaemonStart(paths.dataDir, serviceGeneration, () =>
@@ -121,27 +245,15 @@ export default defineCommand({
         daemonLockHeld: true,
       });
       const pendingCompactDirs = new Set<string>();
-      let retentionConfigErrorLogged = false;
-      const loadActiveRetentionConfig = () => {
-        try {
-          const activeConfig = config ?? loadConfig().config;
-          retentionConfigErrorLogged = false;
-          return {
-            maxAgeMs: activeConfig.scheduler.retention.maxAgeDays * 86_400_000,
-            maxPerSchedule: activeConfig.scheduler.retention.maxThreadsPerSchedule,
-            extraThreadsDirs: [activeConfig.runtime.threadsDir, runtime.defaultThreadsDir()],
-          };
-        } catch (error) {
-          if (!retentionConfigErrorLogged) {
-            retentionConfigErrorLogged = true;
-            const reason = error instanceof Error ? error.message : String(error);
-            logger.error(
-              `读取定时任务保留配置失败，已跳过本轮清理（不会降级使用更短期限）：${reason}`,
-            );
-          }
-          return undefined;
-        }
-      };
+      let latestExtraThreadsDirs: readonly string[] = [runtime.defaultThreadsDir()];
+      const loadActiveRetentionConfig = createDaemonRetentionResolver({
+        explicitMaxAgeDays,
+        explicitMaxThreadsPerSchedule,
+        serviceManaged: serviceGeneration !== undefined,
+        initialConfig: config,
+        defaultThreadsDir: runtime.defaultThreadsDir(),
+        onError: (message) => logger.error(message),
+      });
       const daemon = new SchedulerDaemon({
         store,
         workerId: record.workerId,
@@ -155,23 +267,25 @@ export default defineCommand({
         terminateExecutor,
         resolveRetention: () => {
           const resolved = loadActiveRetentionConfig();
-          return resolved === undefined
-            ? undefined
-            : { maxAgeMs: resolved.maxAgeMs, maxPerSchedule: resolved.maxPerSchedule };
+          if (resolved === undefined) {
+            return undefined;
+          }
+          latestExtraThreadsDirs = resolved.extraThreadsDirs;
+          return { maxAgeMs: resolved.maxAgeMs, maxPerSchedule: resolved.maxPerSchedule };
         },
         pruneScheduledThreads: (nowMs, retention) => {
-          const resolved = loadActiveRetentionConfig();
-          if (resolved === undefined) {
+          const effective = retention ?? loadActiveRetentionConfig();
+          if (effective === undefined) {
             return undefined;
           }
           const result = pruneScheduledThreads({
             store,
             runtime,
             dataDir: paths.dataDir,
-            extraThreadsDirs: [...resolved.extraThreadsDirs, ...pendingCompactDirs],
+            extraThreadsDirs: [...latestExtraThreadsDirs, ...pendingCompactDirs],
             nowMs,
-            maxAgeMs: retention?.maxAgeMs ?? resolved.maxAgeMs,
-            maxPerSchedule: retention?.maxPerSchedule ?? resolved.maxPerSchedule,
+            maxAgeMs: effective.maxAgeMs,
+            maxPerSchedule: effective.maxPerSchedule,
             pruneLedgerInvocations: false,
             compactMode: THREAD_COMPACTION_MODES.auto,
             warn: (message) => logger.error(message),
@@ -188,8 +302,12 @@ export default defineCommand({
         logger,
       });
       writeDaemonRecord(paths.daemonRecordPath, record);
+      const retentionSummary =
+        explicitMaxAgeDays !== undefined && explicitMaxThreadsPerSchedule !== undefined
+          ? ` retention=${String(explicitMaxAgeDays)}d/${String(explicitMaxThreadsPerSchedule)}`
+          : "";
       logger.info(
-        `data-dir=${paths.dataDir} max-concurrent-runs=${String(maxConcurrentRuns)}（${config === undefined ? "由启动参数固化" : "由配置解析"}）`,
+        `data-dir=${paths.dataDir} max-concurrent-runs=${String(maxConcurrentRuns)}${retentionSummary}（${config === undefined ? "由启动参数固化" : "由配置解析"}）`,
       );
       const stop = installStopSignals(
         (signal) => {
