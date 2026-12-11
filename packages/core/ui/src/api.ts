@@ -72,6 +72,25 @@ export class RollUiApi {
   private bootstrapRequest: Promise<BootstrapInfo> | undefined;
   private bootstrapFragmentCleanupInstalled = false;
 
+  async listLocalInstances(options?: { readonly baseUrl?: string; readonly apiKey?: string }) {
+    const schema = z.array(
+      z.object({ id: z.string(), contextWindow: z.number().int().positive().nullable() }),
+    );
+    if (options?.apiKey !== undefined) {
+      return schema.parse(
+        unwrapData(
+          await this.request("/api/lmstudio/instances", {
+            method: "POST",
+            body: JSON.stringify(options),
+          }),
+        ),
+      );
+    }
+    const query =
+      options?.baseUrl !== undefined ? `?baseUrl=${encodeURIComponent(options.baseUrl)}` : "";
+    return schema.parse(unwrapData(await this.request(`/api/lmstudio/instances${query}`)));
+  }
+
   async getChatGptStatus(accountId?: string) {
     return chatGptStatusSchema.parse(
       unwrapData(await this.request(chatGptPath("status", { accountId }))),

@@ -30,6 +30,14 @@ export const LLM_PROVIDER_LABELS = {
   google: "Google Gemini",
 } as const satisfies Record<LlmProviderOption, string>;
 
+export const CONFIGURABLE_LLM_PROVIDER_OPTIONS = [...LLM_PROVIDER_OPTIONS, "lmstudio"] as const;
+export type ConfigurableLlmProviderOption = (typeof CONFIGURABLE_LLM_PROVIDER_OPTIONS)[number];
+
+export const CONFIGURABLE_LLM_PROVIDER_LABELS = {
+  ...LLM_PROVIDER_LABELS,
+  lmstudio: "LM Studio（本地服务）",
+} as const satisfies Record<ConfigurableLlmProviderOption, string>;
+
 /** 仅为 schema 中没有默认值、但根配置要求存在的字段提供种子。 */
 const DEFAULT_CONFIG_SEED = {
   llm: {

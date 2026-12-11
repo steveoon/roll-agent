@@ -86,3 +86,42 @@ it("subscription default stays in runtime without replacing API-key defaults", (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("LM Studio default stays in runtime, clears stale chatgptAccountId, and preserves cloud API defaults", () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-lmstudio-default-"));
+  const configPath = join(dir, "roll.config.yaml");
+  writeFileSync(
+    configPath,
+    [
+      "llm:",
+      "  default-provider: openai",
+      "  default-model: gpt-5.5",
+      "  providers:",
+      "    openai:",
+      "      api-key: retained-key",
+      "    lmstudio:",
+      "      base-url: http://127.0.0.1:1234/v1",
+      "runtime:",
+      "  provider: chatgpt",
+      "  model: old-sub",
+      "  chatgpt-account-id: acc-1",
+      "  thinking-level: max",
+      "",
+    ].join("\n"),
+  );
+  try {
+    writeDefaultLlm(
+      { provider: "lmstudio", model: "qwen-local", thinkingLevel: "max" },
+      { configPath },
+    );
+    const config = loadConfig({ cwd: dir }).config;
+    assert.equal(config.runtime.provider, "lmstudio");
+    assert.equal(config.runtime.model, "qwen-local");
+    assert.equal(config.runtime.chatgptAccountId, undefined);
+    assert.equal(config.runtime.thinkingLevel, "max");
+    assert.equal(config.llm.defaultProvider, "openai");
+    assert.equal(config.llm.defaultModel, "gpt-5.5");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

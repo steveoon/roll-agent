@@ -570,6 +570,11 @@ function parseRequiredStringArgument(value: unknown, name: string): string | und
 function createSamplingLLMCall(config: RollConfig): ResolvedLLMCall | undefined {
   const providerName = config.llm.defaultProvider;
   const providerConfig = config.llm.providers[providerName];
+  if (providerName === "lmstudio" && config.llm.defaultModel === "auto") {
+    throw new Error(
+      'roll run 的 MCP Sampling 需要具体的 LM Studio 实例 ID（不支持 llm.default-model: "auto"）。请填写实际实例 ID，或将本地 "auto" 仅配置在 runtime.provider / runtime.model。',
+    );
+  }
   return providerConfig
     ? resolveLLMCall(
         providerName,

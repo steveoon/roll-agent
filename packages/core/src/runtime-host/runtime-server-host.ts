@@ -6,9 +6,11 @@ import {
 import { emitPerfTrace, startPerfSpan } from "@roll-agent/runtime/perf-trace";
 import type { RuntimeConfigContext } from "../config/runtime-context.ts";
 import type { RollConfig } from "../config/schema.ts";
+import { prepareLmStudioRuntime } from "../llm/lmstudio.ts";
 import { UnsupportedThinkingLevelError } from "../llm/providers.ts";
 import { resolveReasoningPresentation } from "../llm/reasoning-presentation.ts";
 import { backfillScheduledThreads } from "../scheduler-host/schedule-history.ts";
+import { createHostModelCatalog } from "./host-model-catalog.ts";
 import {
   createChatEngineSignalScope,
   type ChatEngineShutdownSignal,
@@ -56,8 +58,23 @@ export async function runServer(
 ): Promise<void> {
   captureDesktopBrowserBridgeConfigFromEnv();
   captureSessionLibraryBinding();
+  const startupConfig = config;
   const llmSpan = startPerfSpan("runtime.serve.llmResolve");
-  const llmStatus = resolveChatLlmReadiness(config);
+  let localInstances: ReadonlyMap<string, number | null> = new Map();
+  let effectiveConfig = config;
+  try {
+    const prepared = await prepareLmStudioRuntime(config, {
+      onInactiveWarning: (message) => log.warn(message),
+    });
+    effectiveConfig = prepared.config;
+    localInstances = prepared.instances;
+  } catch (error) {
+    llmSpan.end({ ok: false });
+    log.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+    return;
+  }
+  const llmStatus = resolveChatLlmReadiness(effectiveConfig);
   if (!llmStatus.configured || !llmStatus.providerConfig) {
     llmSpan.end({ ok: false });
     log.error(llmStatus.message);
@@ -78,7 +95,11 @@ export async function runServer(
     RuntimeServer,
     createStdioConnection,
   } = runtime;
-  const modelCatalog = runtime.createDefaultModelCatalog(runtime.defaultModelCatalogCachePath());
+  const modelCatalog = createHostModelCatalog(
+    runtime,
+    runtime.createDefaultModelCatalog(runtime.defaultModelCatalogCachePath()),
+    { getLocalInstances: () => localInstances },
+  );
   let calls: ReturnType<typeof resolveChatLlmCalls>;
   try {
     calls = resolveChatLlmCalls(
@@ -86,9 +107,9 @@ export async function runServer(
       modelName,
       providerConfig.apiKey,
       providerConfig.baseUrl,
-      config.runtime.thinkingLevel,
-      config.runtime.compaction.thinkingLevel,
-      config.runtime.compaction.strategy === "summarize",
+      effectiveConfig.runtime.thinkingLevel,
+      effectiveConfig.runtime.compaction.thinkingLevel,
+      effectiveConfig.runtime.compaction.strategy === "summarize",
       modelCatalog.data(),
     );
   } catch (error) {
@@ -122,7 +143,7 @@ export async function runServer(
     const engineSpan = startPerfSpan("runtime.serve.engineCreate");
     engine = createRuntimeChatEngine({
       runtime,
-      config,
+      config: effectiveConfig,
       model,
       store,
       surface: CHAT_ENGINE_SURFACES.server,
@@ -144,11 +165,17 @@ export async function runServer(
         ? {}
         : {
             modelConfig: createRuntimeModelConfig(
-              config,
+              startupConfig,
               { provider, model: modelName },
               readBoundConfig,
               activeEngine,
-              { modelCatalog },
+              {
+                modelCatalog,
+                getLocalInstances: () => localInstances,
+                onLocalInstancesChange: (next) => {
+                  localInstances = next ?? new Map<string, number | null>();
+                },
+              },
             ),
           }),
       attachmentStore: new AttachmentStore({

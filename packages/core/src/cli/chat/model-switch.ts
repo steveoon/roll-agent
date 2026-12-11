@@ -1,4 +1,9 @@
-import type { AgentSession, EngineModelSwitch, ModelCatalog } from "@roll-agent/runtime";
+import {
+  resolveModelContextWindow,
+  type AgentSession,
+  type EngineModelSwitch,
+  type ModelCatalog,
+} from "@roll-agent/runtime";
 import type { RollConfig } from "../../config/schema.ts";
 import { withChatGptFastMode } from "../../llm/chatgpt-fast-mode.ts";
 import { findLlmModelChoice, listLlmModelChoices } from "../../llm/model-choices.ts";
@@ -11,11 +16,13 @@ import {
 import {
   chatGptModelChoices,
   chatGptThinkingOptions,
+  chatModelPickerItems,
   resolveInteractiveChatSwitch,
   type ChatGptModels,
 } from "../../runtime-host/chatgpt-resolution.ts";
 import type { ChatGptConnection } from "../../runtime-host/chatgpt-connection.ts";
 import type { ChatModelSwitchResult } from "./ink/app.ts";
+import type { SessionPickerItem } from "./session-picker-format.ts";
 
 /** Keep async resolution separate from the synchronous Engine/host-state commit. */
 export async function resolveAndSwitchChatModel<T>(options: {
@@ -41,8 +48,13 @@ export async function resolveAndSwitchChatModel<T>(options: {
 
 export interface InteractiveChatModelControlOptions {
   readonly config: RollConfig;
-  readonly getSession: () => Pick<AgentSession, "setProviderOptions">;
-  readonly switchEngineModel: (selection: EngineModelSwitch) =>
+  readonly getConfig?: () => RollConfig;
+  readonly getSession: () => Pick<AgentSession, "setProviderOptions"> &
+    Partial<Pick<AgentSession, "canSwitchModel" | "getContextWindow">>;
+  readonly switchEngineModel: (
+    selection: EngineModelSwitch,
+    options?: { readonly persistHistoryLabel?: boolean },
+  ) =>
     | {
         readonly window: number;
         readonly source: NonNullable<ChatModelSwitchResult["contextWindowSource"]>;
@@ -64,19 +76,84 @@ export interface InteractiveChatModelControlOptions {
     readonly models: ChatGptModels;
     readonly accountId: string | undefined;
   }>;
+  readonly refreshLocalInstances?: () => Promise<void>;
   readonly connection?: ChatGptConnection;
-  readonly modelCatalog?: Pick<ModelCatalog, "data">;
+  readonly modelCatalog?: Pick<ModelCatalog, "data"> & Partial<ModelCatalog>;
+}
+
+function isFullModelCatalog(
+  catalog: (Pick<ModelCatalog, "data"> & Partial<ModelCatalog>) | undefined,
+): catalog is ModelCatalog {
+  return (
+    catalog !== undefined &&
+    typeof catalog.lookup === "function" &&
+    typeof catalog.lookupHostWindow === "function"
+  );
 }
 
 /** Shared `/effort`, `/think` and `/model` control wiring used by fullscreen `roll chat`. */
 export function createInteractiveChatModelControls(options: InteractiveChatModelControlOptions) {
+  const currentConfig = (): RollConfig => options.getConfig?.() ?? options.config;
   const getCurrentSubscriptionModel = () => {
     const state = options.getState();
     const models = options.connection?.models ?? state.subscriptionModels;
     return models.find(({ slug }) => slug === state.model);
   };
+  const syncActiveLocalWindow = (): void => {
+    const state = options.getState();
+    if (state.selection.provider !== "lmstudio") return;
+    const session = options.getSession();
+    if (!session.canSwitchModel || !session.getContextWindow || !session.canSwitchModel()) {
+      return;
+    }
+    const catalog = options.modelCatalog;
+    if (!isFullModelCatalog(catalog)) return;
+    const hostWindow = catalog.lookupHostWindow("lmstudio", state.selection.modelName);
+    if (hostWindow.kind === "unmanaged") return;
+    const activeCfg = currentConfig();
+    const nextResolution = resolveModelContextWindow({
+      provider: "lmstudio",
+      model: state.selection.modelName,
+      ...(activeCfg.runtime.contextWindow !== undefined
+        ? { override: activeCfg.runtime.contextWindow }
+        : {}),
+      catalog,
+    });
+    if (session.getContextWindow() !== nextResolution?.window) {
+      options.switchEngineModel(state.selection, { persistHistoryLabel: false });
+    }
+  };
+  const refreshLocal = async (): Promise<void> => {
+    if (!options.refreshLocalInstances) return;
+    await options.refreshLocalInstances();
+    syncActiveLocalWindow();
+  };
 
   return {
+    loadItems: async (
+      currentModel: string,
+      onWarning?: (message: string) => void,
+    ): Promise<readonly SessionPickerItem[]> => {
+      if (options.refreshSubscriptionModels) {
+        try {
+          await options.refreshSubscriptionModels();
+        } catch (error) {
+          onWarning?.(error instanceof Error ? error.message : String(error));
+        }
+      }
+      if (options.refreshLocalInstances) {
+        try {
+          await refreshLocal();
+        } catch (error) {
+          onWarning?.(error instanceof Error ? error.message : String(error));
+        }
+      }
+      return chatModelPickerItems(
+        currentConfig(),
+        options.getState().subscriptionModels,
+        currentModel,
+      );
+    },
     getThinkingLevels: (): readonly ThinkingLevel[] => {
       const state = options.getState();
       return state.provider === "chatgpt"
@@ -85,6 +162,11 @@ export function createInteractiveChatModelControls(options: InteractiveChatModel
     },
     onThinkingChange: (level: ThinkingLevel): void => {
       const state = options.getState();
+      if (state.provider === "lmstudio") {
+        throw new Error(
+          "LM Studio 使用服务端推理预设，请在 LM Studio 中调整 Thinking 或 Reasoning Budget。",
+        );
+      }
       const nextOptions =
         state.provider === "chatgpt"
           ? withChatGptFastMode(
@@ -94,7 +176,7 @@ export function createInteractiveChatModelControls(options: InteractiveChatModel
           : resolveChatOrSamplingProviderOptions(
               state.provider,
               state.model,
-              options.config.llm.providers[state.provider]?.baseUrl,
+              currentConfig().llm.providers[state.provider]?.baseUrl,
               level,
               options.modelCatalog?.data(),
             );
@@ -103,15 +185,32 @@ export function createInteractiveChatModelControls(options: InteractiveChatModel
       options.setThinkingLevel(level);
     },
     getTargetThinkingLevels: async (input: string): Promise<readonly ThinkingLevel[]> => {
-      const state = options.getState();
-      const selected = findLlmModelChoice(
-        [...listLlmModelChoices(options.config), ...chatGptModelChoices(state.subscriptionModels)],
+      let state = options.getState();
+      let selected = findLlmModelChoice(
+        [...listLlmModelChoices(currentConfig()), ...chatGptModelChoices(state.subscriptionModels)],
         input,
       );
+      if (
+        options.refreshLocalInstances &&
+        (input.startsWith("lmstudio/") ||
+          (!selected && !input.startsWith("chatgpt/") && currentConfig().llm.providers.lmstudio))
+      ) {
+        await refreshLocal();
+        state = options.getState();
+        selected = findLlmModelChoice(
+          [
+            ...listLlmModelChoices(currentConfig()),
+            ...chatGptModelChoices(state.subscriptionModels),
+          ],
+          input,
+        );
+      }
       if (selected?.provider !== "chatgpt" && !input.startsWith("chatgpt/")) {
         if (!selected) {
           throw new Error(`未知模型 "${input}"，输入 /model 查看可选项`);
         }
+        // No effort picker: carry the current preference through an entirely server-managed model.
+        if (selected.provider === "lmstudio") return [state.thinkingLevel];
         return apiThinkingLevels(selected.provider, selected.model, options.modelCatalog?.data());
       }
       const refreshed = await options.refreshSubscriptionModels?.();
@@ -129,18 +228,35 @@ export function createInteractiveChatModelControls(options: InteractiveChatModel
       if (input.startsWith("chatgpt/") && options.getState().subscriptionModels.length === 0) {
         await options.refreshSubscriptionModels?.();
       }
-      const state = options.getState();
-      const choice = findLlmModelChoice(
-        [...listLlmModelChoices(options.config), ...chatGptModelChoices(state.subscriptionModels)],
+      let state = options.getState();
+      let choice = findLlmModelChoice(
+        [...listLlmModelChoices(currentConfig()), ...chatGptModelChoices(state.subscriptionModels)],
         input,
       );
+      if (
+        options.refreshLocalInstances &&
+        (choice?.provider === "lmstudio" ||
+          input.startsWith("lmstudio/") ||
+          (!choice && !input.startsWith("chatgpt/")))
+      ) {
+        await refreshLocal();
+        state = options.getState();
+        choice = findLlmModelChoice(
+          [
+            ...listLlmModelChoices(currentConfig()),
+            ...chatGptModelChoices(state.subscriptionModels),
+          ],
+          input,
+        );
+      }
       if (!choice) {
         throw new Error(`未知模型 "${input}"，输入 /model 查看可选项`);
       }
+      const activeConfig = currentConfig();
       return resolveAndSwitchChatModel({
         resolve: () =>
           resolveInteractiveChatSwitch(
-            { ...options.config, runtime: { ...options.config.runtime, fastMode: state.fastMode } },
+            { ...activeConfig, runtime: { ...activeConfig.runtime, fastMode: state.fastMode } },
             choice,
             selectedEffort ?? state.thinkingLevel,
             state.subscriptionAccountId,

@@ -25,14 +25,19 @@ export function writeDefaultLlm(
   const llm = isPlainRecord(current.llm) ? current.llm : {};
   const runtime = isPlainRecord(current.runtime) ? { ...current.runtime } : {};
   if (choice.thinkingLevel !== undefined) runtime.thinkingLevel = choice.thinkingLevel;
-  if (choice.provider === "chatgpt") {
+  if (choice.provider === "chatgpt" || choice.provider === "lmstudio") {
+    if (choice.provider !== "chatgpt") {
+      delete runtime.chatgptAccountId;
+    }
     const next = {
       ...current,
       runtime: {
         ...runtime,
         provider: choice.provider,
         model: choice.model,
-        ...(choice.chatgptAccountId ? { chatgptAccountId: choice.chatgptAccountId } : {}),
+        ...(choice.provider === "chatgpt" && choice.chatgptAccountId
+          ? { chatgptAccountId: choice.chatgptAccountId }
+          : {}),
       },
     };
     service.savePatches(createConfigPatches(current, next), snapshot.revision);

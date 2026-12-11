@@ -61,6 +61,20 @@ export const MODEL_CATALOG_REFRESH_RESULTS = {
 export type ModelCatalogRefreshResult =
   (typeof MODEL_CATALOG_REFRESH_RESULTS)[keyof typeof MODEL_CATALOG_REFRESH_RESULTS];
 
+export const HOST_MODEL_WINDOW_KINDS = {
+  unmanaged: "unmanaged",
+  known: "known",
+  unknown: "unknown",
+} as const;
+
+export type HostModelWindowKind =
+  (typeof HOST_MODEL_WINDOW_KINDS)[keyof typeof HOST_MODEL_WINDOW_KINDS];
+
+export type HostModelWindowLookup =
+  | { readonly kind: typeof HOST_MODEL_WINDOW_KINDS.unmanaged }
+  | { readonly kind: typeof HOST_MODEL_WINDOW_KINDS.known; readonly window: number }
+  | { readonly kind: typeof HOST_MODEL_WINDOW_KINDS.unknown };
+
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 10_000;
 
@@ -121,6 +135,10 @@ export class ModelCatalog {
 
   lookup(provider: string, modelName: string): number | undefined {
     return lookupCatalogContextWindow(this.data(), provider, modelName);
+  }
+
+  lookupHostWindow(_provider: string, _modelName: string): HostModelWindowLookup {
+    return { kind: HOST_MODEL_WINDOW_KINDS.unmanaged };
   }
 
   async refreshIfStale(signal?: AbortSignal): Promise<ModelCatalogRefreshResult> {

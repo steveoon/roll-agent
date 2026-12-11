@@ -104,6 +104,16 @@ export default defineCommand({
       process.exitCode = 1;
       return;
     }
+    if (
+      routerProvider === "lmstudio" &&
+      (config.llm.defaultModel === "auto" || routerModelName === "auto")
+    ) {
+      log.error(
+        'roll ask 需要具体的 LM Studio 实例 ID（不支持 "auto"）。请在 llm.default-model（或 ask.llm-model）填写已加载实例 ID，或将本地 "auto" 仅配置在 runtime.provider / runtime.model。',
+      );
+      process.exitCode = 1;
+      return;
+    }
 
     let routingCall;
     let samplingCall;

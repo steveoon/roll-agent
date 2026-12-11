@@ -396,3 +396,71 @@ test("unpresentable full evidence retains its tail and still admits a fitting SD
     await session.close();
   }
 });
+
+test("static prompt and tool overhead exceeding a small context window reports actionable window guidance", async () => {
+  const model = new MockLanguageModelV4({
+    doStream: async () => stream(text()),
+  });
+  const session = new AgentSession({
+    id: "small-local-window",
+    model,
+    maxSteps: 1,
+    sources: [],
+    systemPrompt: "S".repeat(16_000),
+    contextWindow: 2_048,
+    compaction,
+  });
+  try {
+    const events = await drain(session, "17 + 26");
+    const failure = events.find((event) => event.type === "error");
+    assert.ok(failure?.type === "error");
+    assert.match(failure.message, /context_request_budget_unrecoverable/u);
+    assert.match(failure.message, /Context Length|chat\.instructions/u);
+  } finally {
+    await session.close();
+  }
+});
+
+test("llama.cpp and LM Studio exceed_context_size_error triggers automatic compaction recovery", async () => {
+  let calls = 0;
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return stream([
+          { type: "stream-start", warnings: [] },
+          {
+            type: "error",
+            error: new Error(
+              'Engine protocol predict request returned 400: {"error":{"code":400,"message":"request (38903 tokens) exceeds the available context size (16384 tokens)","type":"exceed_context_size_error"}}',
+            ),
+          },
+        ]);
+      }
+      return stream(text());
+    },
+  });
+  const initialMessages = Array.from({ length: 12 }, (_, index) => ({
+    role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+    content: `turn-${index}-${"x".repeat(600)}`,
+  }));
+  const session = new AgentSession({
+    id: "lmstudio-overflow-recovery",
+    model,
+    maxSteps: 1,
+    sources: [],
+    initialMessages,
+    compaction: { ...compaction, strategy: "truncate", keepRecentTurns: 1, keepRecentTokens: 400 },
+  });
+  try {
+    const events = await drain(session, "short follow-up");
+    assert.equal(calls, 2);
+    assert.ok(events.some((event) => event.type === "context-compacted"));
+    assert.deepEqual(
+      events.filter((event) => event.type === "error"),
+      [],
+    );
+  } finally {
+    await session.close();
+  }
+});

@@ -4,6 +4,7 @@ import {
   LLM_PROVIDER_OPTIONS,
   type LlmProviderOption,
 } from "../config/defaults.ts";
+import { isOptionalApiKeyProvider } from "../config/helpers.ts";
 
 export const LLM_MODEL_CHOICE_ORIGINS = {
   default: "default",
@@ -29,6 +30,18 @@ function choice(provider: string, model: string, origin: LlmModelChoiceOrigin): 
   return { id: `${provider}/${model}`, provider, model, origin };
 }
 
+function hasUsableProviderEntry(
+  provider: string,
+  providerConfig: RollConfig["llm"]["providers"][string] | undefined,
+): providerConfig is RollConfig["llm"]["providers"][string] {
+  if (!providerConfig) return false;
+  return isOptionalApiKeyProvider(provider) || providerConfig.apiKey.trim().length > 0;
+}
+
+function isSelectableModelId(provider: string, model: string): boolean {
+  return !(provider === "lmstudio" && model === "auto");
+}
+
 export function listLlmModelChoices(config: RollConfig): readonly LlmModelChoice[] {
   const defaultProvider = config.runtime.provider ?? config.llm.defaultProvider;
   const defaultModel = config.runtime.model ?? config.llm.defaultModel;
@@ -42,17 +55,27 @@ export function listLlmModelChoices(config: RollConfig): readonly LlmModelChoice
   };
 
   const defaultProviderConfig = config.llm.providers[defaultProvider];
-  if (defaultProviderConfig && defaultProviderConfig.apiKey.trim().length > 0) {
+  const defaultInDynamicCatalog =
+    defaultProvider !== "lmstudio" ||
+    defaultProviderConfig?.models === undefined ||
+    defaultProviderConfig.models.includes(defaultModel);
+  if (
+    hasUsableProviderEntry(defaultProvider, defaultProviderConfig) &&
+    isSelectableModelId(defaultProvider, defaultModel) &&
+    defaultInDynamicCatalog
+  ) {
     push(choice(defaultProvider, defaultModel, LLM_MODEL_CHOICE_ORIGINS.default));
   }
 
   for (const [provider, providerConfig] of Object.entries(config.llm.providers)) {
-    if (providerConfig.apiKey.trim().length === 0) {
+    if (!hasUsableProviderEntry(provider, providerConfig)) {
       continue;
     }
     const configured = providerConfig.models ?? [];
     for (const model of configured) {
-      push(choice(provider, model, LLM_MODEL_CHOICE_ORIGINS.configured));
+      if (isSelectableModelId(provider, model)) {
+        push(choice(provider, model, LLM_MODEL_CHOICE_ORIGINS.configured));
+      }
     }
     if (configured.length === 0 && provider !== defaultProvider && isLlmProviderOption(provider)) {
       push(choice(provider, DEFAULT_LLM_MODELS[provider], LLM_MODEL_CHOICE_ORIGINS.builtin));

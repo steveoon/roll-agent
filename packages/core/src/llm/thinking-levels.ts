@@ -382,6 +382,9 @@ export function resolveCatalogThreadEffortCapability(
   modelName: string,
   catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): ThreadEffortCapability {
+  if (providerName === "lmstudio") {
+    return FIXED_CAPABILITY;
+  }
   const trimmed = modelName.trim();
   if (trimmed.length === 0) {
     return UNKNOWN_CAPABILITY;
@@ -660,11 +663,14 @@ export function apiSamplingThinkingLevel(
 ): ApiThinkingLevel {
   const fallbackLevel = defaultApiThinkingLevel(apiProvider, apiModel, catalogData);
   const sourceProvider = runtime.provider ?? apiProvider;
-  if (sourceProvider === "chatgpt") {
+  if (sourceProvider === "chatgpt" || sourceProvider === "lmstudio") {
+    const sourceDisplay = sourceProvider === "chatgpt" ? "ChatGPT" : "LM Studio";
     if (runtime.thinkingLevel === "xhigh" || runtime.thinkingLevel === "max") {
-      warn(
-        `ChatGPT 聊天强度 ${runtime.thinkingLevel} 不适用于独立 API Sampling；ask/run 的 ${apiProvider} 模型使用默认 ${fallbackLevel}，不切换模型或授权通道。`,
-      );
+      if (sourceProvider === "chatgpt") {
+        warn(
+          `${sourceDisplay} 聊天强度 ${runtime.thinkingLevel} 不适用于独立 API Sampling；ask/run 的 ${apiProvider} 模型使用默认 ${fallbackLevel}，不切换模型或授权通道。`,
+        );
+      }
       return fallbackLevel;
     }
     try {
@@ -677,9 +683,11 @@ export function apiSamplingThinkingLevel(
     } catch (error) {
       if (!(error instanceof UnsupportedThinkingLevelError)) throw error;
       const targetLabel = apiModel ? `${apiProvider}/${apiModel}` : apiProvider;
-      warn(
-        `ChatGPT 聊天强度 ${runtime.thinkingLevel} 不适用于独立 API Sampling 模型 ${targetLabel}；ask/run 使用默认 ${fallbackLevel}，不切换模型或授权通道。`,
-      );
+      if (sourceProvider === "chatgpt") {
+        warn(
+          `${sourceDisplay} 聊天强度 ${runtime.thinkingLevel} 不适用于独立 API Sampling 模型 ${targetLabel}；ask/run 使用默认 ${fallbackLevel}，不切换模型或授权通道。`,
+        );
+      }
       return fallbackLevel;
     }
   }

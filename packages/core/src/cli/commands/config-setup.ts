@@ -10,12 +10,12 @@ import {
   type ConfigPath,
 } from "../../config/document-store.ts";
 import {
+  CONFIGURABLE_LLM_PROVIDER_LABELS,
+  CONFIGURABLE_LLM_PROVIDER_OPTIONS,
   DEFAULT_CONFIG,
   DEFAULT_LLM_MODELS,
   DEFAULT_LLM_PROVIDER,
-  LLM_PROVIDER_LABELS,
-  LLM_PROVIDER_OPTIONS,
-  type LlmProviderOption,
+  type ConfigurableLlmProviderOption,
 } from "../../config/defaults.ts";
 import { inspectAgentEnvRequirements, type AgentEnvCheckItem } from "../../config/helpers.ts";
 import { decodeFromYaml } from "../../config/key-codec.ts";
@@ -139,15 +139,57 @@ export async function setupLlm(
   options: LoadConfigOptions = {},
 ): Promise<string> {
   const context = readConfigDocumentContext(options);
-  const provider = await prompts.select<LlmProviderOption>({
+  const provider = await prompts.select<ConfigurableLlmProviderOption>({
     message: "选择默认 LLM provider",
-    options: LLM_PROVIDER_OPTIONS.map((value) => ({
-      value,
-      label: `${value} · ${LLM_PROVIDER_LABELS[value]}`,
-      hint: `默认模型 ${DEFAULT_LLM_MODELS[value]}`,
-    })),
+    options: CONFIGURABLE_LLM_PROVIDER_OPTIONS.map((value) =>
+      value === "lmstudio"
+        ? {
+            value,
+            label: `${value} · ${CONFIGURABLE_LLM_PROVIDER_LABELS.lmstudio}`,
+            hint: "本机已加载模型（默认 http://127.0.0.1:1234/v1，免鉴权可留空 Token）",
+          }
+        : {
+            value,
+            label: `${value} · ${CONFIGURABLE_LLM_PROVIDER_LABELS[value]}`,
+            hint: `默认模型 ${DEFAULT_LLM_MODELS[value]}`,
+          },
+    ),
     initialValue: DEFAULT_LLM_PROVIDER,
   });
+  if (provider === "lmstudio") {
+    const model = await prompts.text({
+      message: "本地模型实例 ID（单实例填 auto 自动选择，多实例填具体实例 ID）",
+      defaultValue: "auto",
+      required: true,
+    });
+    const baseUrl = await prompts.text({
+      message: "LM Studio API 地址",
+      defaultValue: "http://127.0.0.1:1234/v1",
+      required: true,
+    });
+    const apiKey = await prompts.password({
+      message: `LM Studio API Token（未开启服务端鉴权可直接回车留空，也可输入 \${LM_API_TOKEN}）`,
+      required: false,
+    });
+    setYamlValue(
+      context.document,
+      ["llm", "providers", "lmstudio", "baseUrl"],
+      baseUrl.trim() || "http://127.0.0.1:1234/v1",
+    );
+    if (apiKey.trim().length > 0) {
+      setYamlValue(context.document, ["llm", "providers", "lmstudio", "apiKey"], apiKey.trim());
+    } else {
+      deleteYamlValue(context.document, ["llm", "providers", "lmstudio", "apiKey"]);
+    }
+    setYamlValue(context.document, ["runtime", "provider"], "lmstudio");
+    setYamlValue(context.document, ["runtime", "model"], model.trim());
+    deleteYamlValue(context.document, ["runtime", "chatgptAccountId"]);
+    writeConfigDocument(context);
+    if (apiKey.trim().length > 0) {
+      warnIfPlaintextSecret(prompts, "lmstudio API Token", apiKey.trim());
+    }
+    return `已配置本地模型: lmstudio/${model.trim()}（写入 ${context.configPath}）`;
+  }
   const model = await prompts.text({
     message: "默认 model",
     defaultValue: DEFAULT_LLM_MODELS[provider],

@@ -4333,3 +4333,32 @@ kbd,
     height: 44px;
   }
 }
+
+.lmstudio-panel.is-collapsed .chatgpt-panel-header {
+  margin-bottom: 0;
+}
+
+.lmstudio-model-row {
+  margin-top: var(--space-xl);
+}
+
+.lmstudio-model-row .field-control {
+  justify-content: start;
+  gap: var(--space-sm);
+}
+
+.lmstudio-field-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-md);
+}
+
+.lmstudio-inline-action {
+  min-height: 0;
+  padding: 2px 0;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}

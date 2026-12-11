@@ -65,6 +65,7 @@ export function composeStatusSegments(
   width: number,
   connection?: ChatConnectionSnapshot,
   approvals?: PendingApprovalBadge,
+  localThinking = false,
 ): StatusSegmentView[] {
   const parts = computeUsageParts(
     status.turnUsage,
@@ -76,9 +77,12 @@ export function composeStatusSegments(
     { key: "model", full: status.model, compact: status.model, props: { color: "magenta" } },
     {
       key: "think",
-      full: thinkingLabel(status.thinkingLevel),
-      compact: `${GLYPHS.think} ${COMPACT_THINKING[status.thinkingLevel]}`,
-      props: status.thinkingLevel === "off" ? { color: "yellow" } : { dimColor: true },
+      full: localThinking ? `${GLYPHS.think} 跟随 LM Studio` : thinkingLabel(status.thinkingLevel),
+      compact: localThinking
+        ? `${GLYPHS.think} 本地预设`
+        : `${GLYPHS.think} ${COMPACT_THINKING[status.thinkingLevel]}`,
+      props:
+        !localThinking && status.thinkingLevel === "off" ? { color: "yellow" } : { dimColor: true },
     },
   ];
   const connectionText = connectionBadgeText(connection);
@@ -178,7 +182,9 @@ export function StatusLine({
   width,
   connection,
   approvals,
+  localThinking,
 }: {
+  readonly localThinking?: boolean;
   readonly status: StatusState;
   readonly width: number;
   readonly connection?: ChatConnectionSnapshot | undefined;
@@ -189,6 +195,7 @@ export function StatusLine({
     Math.max(1, width - STATUS_HORIZONTAL_PADDING),
     connection,
     approvals,
+    localThinking,
   );
   return h(
     Box,

@@ -45,6 +45,11 @@ export function hasUnresolvedEnvPlaceholder(value: string): boolean {
   return ENV_PLACEHOLDER_PATTERN.test(value);
 }
 
+/** Local providers such as LM Studio allow unauthenticated loopback servers by default. */
+export function isOptionalApiKeyProvider(provider: string): boolean {
+  return provider === "lmstudio";
+}
+
 /**
  * Defer thinking-level validation only when an unresolved identity could legitimately expand
  * the allowed level set (ChatGPT subscription or Google Gemini 4 `xhigh`). Other API providers
@@ -96,18 +101,6 @@ export function inspectLlmConfigReadiness(
   }
 
   const apiKey = providerConfig.apiKey.trim();
-  if (apiKey.length === 0) {
-    return {
-      configured: false,
-      status: "missing-api-key",
-      provider,
-      model,
-      summary,
-      message: `LLM provider "${provider}" 的 apiKey 未配置。请运行 roll setup 或 roll config setup llm`,
-      providerConfig,
-    };
-  }
-
   if (hasUnresolvedEnvPlaceholder(apiKey)) {
     return {
       configured: false,
@@ -116,6 +109,18 @@ export function inspectLlmConfigReadiness(
       model,
       summary,
       message: `LLM provider "${provider}" 的 apiKey 仍是未解析的环境变量占位符。请把值写入 ~/.roll-agent/secrets.env（chmod 600）或设置对应环境变量；运行 roll doctor 可检查占位符解析状态`,
+      providerConfig,
+    };
+  }
+
+  if (apiKey.length === 0 && !isOptionalApiKeyProvider(provider)) {
+    return {
+      configured: false,
+      status: "missing-api-key",
+      provider,
+      model,
+      summary,
+      message: `LLM provider "${provider}" 的 apiKey 未配置。请运行 roll setup 或 roll config setup llm`,
       providerConfig,
     };
   }

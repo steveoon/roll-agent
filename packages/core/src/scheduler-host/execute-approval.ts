@@ -18,7 +18,7 @@ import { loadConfig } from "../config/loader.ts";
 import type { RollConfig } from "../config/schema.ts";
 import { CoreAgentHost } from "../runtime-host/agent-host.ts";
 import { resolveInteractiveChatLlm } from "../runtime-host/chatgpt-resolution.ts";
-import { createChatGptCatalog } from "../runtime-host/chatgpt-catalog.ts";
+import { createHostModelCatalog } from "../runtime-host/host-model-catalog.ts";
 import {
   CHAT_ENGINE_SURFACES,
   createChatEngine,
@@ -540,10 +540,13 @@ export async function executeScheduledApproval(
         surface: CHAT_ENGINE_SURFACES.background,
         policy: continuationPolicy,
         workdir: approval.cwd,
-        modelCatalog: createChatGptCatalog(
+        modelCatalog: createHostModelCatalog(
           options.runtime,
           options.runtime.createDefaultModelCatalog(options.runtime.defaultModelCatalogCachePath()),
-          () => llm.models ?? [],
+          {
+            getChatGptModels: () => llm.models ?? [],
+            getLocalInstances: () => llm.localInstances,
+          },
         ),
         resolveDynamicCapabilityContext: () => ({
           origin: {

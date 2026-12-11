@@ -61,6 +61,7 @@ export interface RunInkReplOptions {
   readonly initialAutoApprove?: boolean;
   readonly onThinkingChange?: (level: ThinkingLevel) => void;
   readonly getThinkingLevels?: () => readonly ThinkingLevel[];
+  readonly getProvider?: () => string;
   readonly onStarted?: () => void;
   readonly signal?: AbortSignal;
   readonly resumeSession?: (
@@ -194,6 +195,7 @@ export async function runInkRepl(
           resolveSessionAutoApprove(options.initialAutoApprove === true, target, store),
         ...(options.onThinkingChange ? { onThinkingChange: options.onThinkingChange } : {}),
         ...(options.getThinkingLevels ? { getThinkingLevels: options.getThinkingLevels } : {}),
+        ...(options.getProvider ? { getProvider: options.getProvider } : {}),
         ...(options.modelSwitching ? { modelSwitching: options.modelSwitching } : {}),
         ...(options.connection ? { connection: options.connection } : {}),
         ...(options.fastMode ? { fastMode: options.fastMode } : {}),

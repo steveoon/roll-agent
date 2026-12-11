@@ -60,6 +60,32 @@ const CATALOG = new ModelCatalog({
   } satisfies ModelCatalogData,
 });
 
+test("an instance limit caps manual overrides and an unknown instance skips model-name heuristics", () => {
+  class HostCatalog extends ModelCatalog {
+    override lookupHostWindow(_provider: string, model: string) {
+      return model === "qwen-local"
+        ? ({ kind: "known", window: 16_384 } as const)
+        : ({ kind: "unknown" } as const);
+    }
+  }
+  const catalog = new HostCatalog({ snapshot: CATALOG.data() });
+  const input = { provider: "local", model: "qwen-local", catalog };
+  assert.deepEqual(resolveModelContextWindow(input), { window: 16_384, source: "catalog" });
+  assert.deepEqual(resolveModelContextWindow({ ...input, override: 32_768 }), {
+    window: 16_384,
+    source: "catalog",
+  });
+  assert.deepEqual(resolveModelContextWindow({ ...input, override: 8_192 }), {
+    window: 8_192,
+    source: "override",
+  });
+  assert.equal(resolveModelContextWindow({ ...input, model: "qwen-other" }), undefined);
+  assert.deepEqual(resolveModelContextWindow({ ...input, model: "qwen-other", override: 8_192 }), {
+    window: 8_192,
+    source: "override",
+  });
+});
+
 test("resolveModelContextWindow prefers override, then catalog, then builtin rules", () => {
   assert.deepEqual(
     resolveModelContextWindow({

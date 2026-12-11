@@ -71,7 +71,8 @@ export const CONFIG_GUIDANCE_ENTRIES = [
       "为一个 LLM provider 提供 API key（认证密钥）；推荐使用 `" +
       "$" +
       "{ENV_VAR}` 引用，避免明文落盘。",
-    defaultBehavior: "无默认值；新增 provider 配置后必须填写，否则配置校验失败。",
+    defaultBehavior:
+      "云端 API provider 必须填写；本机服务（如 `lmstudio`）未开启鉴权时可留空或不配置。",
     example: "llm:\n  providers:\n    anthropic:\n      api-key: $" + "{ANTHROPIC_API_KEY}",
     setupCommand: "roll config setup llm",
   },

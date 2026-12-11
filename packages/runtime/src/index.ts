@@ -111,11 +111,14 @@ export {
   lookupCatalogContextWindow,
   lookupCatalogModelEntry,
   trimModelCatalog,
+  HOST_MODEL_WINDOW_KINDS,
   MODEL_CATALOG_REFRESH_RESULTS,
   MODEL_CATALOG_SCHEMA_VERSION,
   MODEL_CATALOG_SNAPSHOT,
 } from "./engine/model-catalog.ts";
 export type {
+  HostModelWindowKind,
+  HostModelWindowLookup,
   ModelCatalogData,
   ModelCatalogEntry,
   ModelCatalogLimit,

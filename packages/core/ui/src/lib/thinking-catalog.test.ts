@@ -20,6 +20,14 @@ const node: ConfigEnumCatalogNode = {
   secret: false,
   readOnly: false,
 };
+test("LM Studio exposes managed thinking without rewriting or rejecting a dormant cloud preference", () => {
+  const draft = { runtime: { provider: "lmstudio", model: "auto", thinkingLevel: "max" } };
+  const catalog: ChatGptModelCatalog = { status: "ready", models: [] };
+  assert.equal(thinkingCatalogForDraft(node, draft, catalog).readOnly, true);
+  assert.ok(thinkingFieldValidity(draft, catalog).every(({ message }) => message === undefined));
+  assert.equal(thinkingCatalog(node, "openai").readOnly, false);
+});
+
 test("subscription enum options follow model capability without changing authoritative catalog", () => {
   const result = thinkingCatalog(node, "chatgpt", {
     reasoningEfforts: ["low", "high", "xhigh", "max"],

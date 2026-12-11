@@ -8,6 +8,12 @@ import {
 import type { AddressInfo } from "node:net";
 import { ChatGptAuthError } from "../auth/chatgpt/service.ts";
 import {
+  isLoopbackLmStudioBaseUrl,
+  LM_STUDIO_DISCOVERY_ERROR_CODES,
+  LmStudioDiscoveryError,
+  normalizeLmStudioBaseUrl,
+} from "../llm/lmstudio.ts";
+import {
   CONFIG_ACTIVATION_KINDS,
   ConfigApplicationValidationError,
   type ConfigActivationEffect,
@@ -193,6 +199,10 @@ export interface StartRollUiServerOptions {
   readonly companionController?: RollUiCompanionController;
   readonly scheduleController?: RollUiScheduleController;
   readonly chatGptController?: RollUiChatGptController;
+  readonly listLocalInstances?: (options?: {
+    readonly baseUrl?: string;
+    readonly apiKey?: string;
+  }) => Promise<readonly { id: string; contextWindow: number | null }[]>;
   readonly signal?: AbortSignal;
   readonly onError?: (error: unknown) => void;
   readonly bodyLimitBytes?: number;
@@ -323,7 +333,7 @@ async function handleRequest(
   const pathname = stripBasePath(url.pathname, runtime.basePath);
 
   if (pathname === "/api" || pathname.startsWith("/api/")) {
-    await handleApiRequest(request, response, pathname, runtime, options);
+    await handleApiRequest(request, response, pathname, url.searchParams, runtime, options);
     return;
   }
   await handleStaticRequest(request, response, pathname, options.staticAssets);
@@ -333,6 +343,7 @@ async function handleApiRequest(
   request: IncomingMessage,
   response: ServerResponse,
   pathname: string,
+  searchParams: URLSearchParams,
   runtime: RequestRuntime,
   options: StartRollUiServerOptions,
 ): Promise<void> {
@@ -368,6 +379,87 @@ async function handleApiRequest(
   const session = requireSession(request.headers, runtime);
   if (pathname.startsWith("/api/auth/chatgpt/")) {
     await handleChatGptRequest(request, response, pathname, method, runtime, session, options);
+    return;
+  }
+  if (pathname === "/api/lmstudio/instances") {
+    if (method !== "GET" && method !== "POST") throw methodNotAllowed("GET, POST");
+    if (!options.listLocalInstances) {
+      throw new RollUiHttpError(503, "unavailable", "当前控制台不支持 LM Studio 探测。");
+    }
+    let rawBaseUrl = searchParams.get("baseUrl") ?? undefined;
+    let rawApiKey: string | undefined;
+    if (method === "POST") {
+      requireCsrf(request.headers, session);
+      const body = await readJsonBody(request, runtime.bodyLimitBytes);
+      if (body !== null && (typeof body !== "object" || Array.isArray(body))) {
+        throw new RollUiHttpError(400, "invalid_request", "请求体必须是 JSON 对象。");
+      }
+      const record = (body ?? {}) as Record<string, unknown>;
+      if (record.baseUrl !== undefined) {
+        if (typeof record.baseUrl !== "string" || record.baseUrl.length > 2048) {
+          throw new RollUiHttpError(
+            400,
+            LM_STUDIO_DISCOVERY_ERROR_CODES.invalidBaseUrl,
+            "LM Studio base-url 格式无效。",
+          );
+        }
+        rawBaseUrl = record.baseUrl;
+      }
+      if (record.apiKey !== undefined) {
+        if (typeof record.apiKey !== "string" || record.apiKey.length > 4096) {
+          throw new RollUiHttpError(400, "invalid_request", "LM Studio API Token 格式无效。");
+        }
+        rawApiKey = record.apiKey;
+      }
+    }
+    let normalizedLoopbackUrl: string | undefined;
+    if (rawBaseUrl !== undefined) {
+      try {
+        normalizedLoopbackUrl = normalizeLmStudioBaseUrl(rawBaseUrl);
+      } catch (error) {
+        if (error instanceof LmStudioDiscoveryError) {
+          throw new RollUiHttpError(400, error.code, error.message);
+        }
+        throw new RollUiHttpError(
+          400,
+          LM_STUDIO_DISCOVERY_ERROR_CODES.invalidBaseUrl,
+          "LM Studio base-url 格式无效。",
+        );
+      }
+      if (!isLoopbackLmStudioBaseUrl(normalizedLoopbackUrl)) {
+        throw new RollUiHttpError(
+          400,
+          LM_STUDIO_DISCOVERY_ERROR_CODES.nonLoopbackUnsaved,
+          "自定义非本机回环地址需先保存配置，再读取模型实例。",
+        );
+      }
+    }
+    const probeInput =
+      normalizedLoopbackUrl !== undefined || rawApiKey !== undefined
+        ? {
+            ...(normalizedLoopbackUrl !== undefined ? { baseUrl: normalizedLoopbackUrl } : {}),
+            ...(rawApiKey !== undefined ? { apiKey: rawApiKey } : {}),
+          }
+        : undefined;
+    try {
+      sendData(response, await options.listLocalInstances(probeInput));
+    } catch (error) {
+      if (error instanceof LmStudioDiscoveryError) {
+        const status =
+          error.code === LM_STUDIO_DISCOVERY_ERROR_CODES.invalidBaseUrl ||
+          error.code === LM_STUDIO_DISCOVERY_ERROR_CODES.nonLoopbackUnsaved ||
+          error.code === LM_STUDIO_DISCOVERY_ERROR_CODES.unconfigured ||
+          error.code === LM_STUDIO_DISCOVERY_ERROR_CODES.unresolvedApiKey
+            ? 400
+            : 502;
+        throw new RollUiHttpError(status, error.code, error.message);
+      }
+      throw new RollUiHttpError(
+        502,
+        "lmstudio_unavailable",
+        "无法读取 LM Studio 连接。请检查服务已启动、地址正确，以及启动 roll ui 的环境可读取所需 API Token。",
+      );
+    }
     return;
   }
   if (pathname === "/api/config" && method === "GET") {

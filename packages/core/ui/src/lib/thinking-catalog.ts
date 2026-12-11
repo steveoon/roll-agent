@@ -85,6 +85,7 @@ export function thinkingFieldValidity(
       : typeof provider === "string"
         ? apiThinkingLevels(provider, modelName, modelCatalog)
         : legacyThinkingLevels;
+  if (provider === "lmstudio") return THINKING_PATHS.map((path) => ({ path, message: undefined }));
   return THINKING_PATHS.map((path) => ({
     path,
     message: validateEnumInput(getAtPath(draft, path), {
@@ -119,6 +120,15 @@ export function thinkingCatalog(
     !["runtime.thinkingLevel", "runtime.compaction.thinkingLevel"].includes(node.path.join("."))
   ) {
     return node;
+  }
+  if (provider === "lmstudio") {
+    return {
+      ...node,
+      readOnly: true,
+      options: runtimeThinkingLevels,
+      description:
+        "跟随 LM Studio。本地模型不使用此档位；Thinking 和 Reasoning Budget 请在 LM Studio 调整。保留的档位供切回云模型后使用。",
+    };
   }
   const optionsStatus =
     provider === "chatgpt" && model?.reasoningEfforts === undefined && status === "ready"

@@ -6,6 +6,8 @@ import type {
 import { createAlibaba } from "@ai-sdk/alibaba";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { normalizeLmStudioBaseUrl } from "./lmstudio.ts";
 import { createDeepSeek } from "@ai-sdk/deepseek";
 import { createGoogle, type GoogleGenerativeAIProviderOptions } from "@ai-sdk/google";
 import { createXai } from "@ai-sdk/xai";
@@ -400,6 +402,9 @@ export function validateStructuredOutputThinkingLevel(
   requestedLevel: ThinkingLevel,
   catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): UnifiedReasoning | undefined {
+  if (providerName === "lmstudio") {
+    return undefined;
+  }
   const thinkingLevel = requireApiThinkingLevel(
     requestedLevel,
     providerName,
@@ -419,6 +424,9 @@ export function resolveChatOrSamplingProviderOptions(
   requestedLevel: ThinkingLevel,
   catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): SharedV4ProviderOptions | undefined {
+  if (providerName === "lmstudio") {
+    return undefined;
+  }
   const thinkingLevel = requireApiThinkingLevel(
     requestedLevel,
     providerName,
@@ -463,6 +471,16 @@ const QWEN_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
 
 /** 已注册的 Provider 工厂 */
 const PROVIDER_FACTORIES: Record<string, ProviderFactory> = {
+  lmstudio: (modelName, { apiKey, baseURL }) => {
+    const token = apiKey.trim();
+    return createOpenAICompatible({
+      name: "lmstudio",
+      ...(token.length > 0 ? { apiKey: token } : {}),
+      baseURL: normalizeLmStudioBaseUrl(baseURL),
+      includeUsage: true,
+      supportsStructuredOutputs: true,
+    }).chatModel(modelName);
+  },
   anthropic: (modelName, { apiKey, baseURL }) => {
     const provider = createAnthropic({ apiKey, ...(baseURL ? { baseURL } : {}) });
     return wrapLanguageModel({
@@ -694,6 +712,10 @@ export function resolveLLMCall(
   requestedLevel?: ThinkingLevel,
   catalogData: ModelCatalogData = MODEL_CATALOG_SNAPSHOT,
 ): ResolvedLLMCall {
+  // Local presets ignore even an inherited cloud-only preference (e.g. max).
+  if (providerName === "lmstudio") {
+    return { model: createProviderModel(providerName, modelName, apiKey, baseURL) };
+  }
   const thinkingLevel = requireApiThinkingLevel(
     requestedLevel ?? defaultApiThinkingLevel(providerName, modelName, catalogData),
     providerName,

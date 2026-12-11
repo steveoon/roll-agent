@@ -297,7 +297,7 @@ describe("buildRollConfigCatalog", () => {
     assert.ok(providers.kind === "record");
     assert.deepEqual(
       providers.keyOptions?.map((option) => option.value),
-      [...LLM_PROVIDER_OPTIONS],
+      [...LLM_PROVIDER_OPTIONS, "lmstudio"],
     );
     const google = providers.keyOptions?.find((option) => option.value === "google");
     assert.equal(google?.label, "Google Gemini");
@@ -306,12 +306,12 @@ describe("buildRollConfigCatalog", () => {
     const defaultProvider = findNode(catalog.root, ["llm", "defaultProvider"]);
     assert.ok(defaultProvider.kind === "enum");
     assert.equal(defaultProvider.widget, "select");
-    assert.deepEqual(defaultProvider.options, [...LLM_PROVIDER_OPTIONS]);
+    assert.deepEqual(defaultProvider.options, [...LLM_PROVIDER_OPTIONS, "lmstudio"]);
     assert.equal(defaultProvider.defaultValue, "anthropic");
 
     const runtimeProvider = findNode(catalog.root, ["runtime", "provider"]);
     assert.ok(runtimeProvider.kind === "enum");
-    assert.deepEqual(runtimeProvider.options, [...LLM_PROVIDER_OPTIONS, "chatgpt"]);
+    assert.deepEqual(runtimeProvider.options, [...LLM_PROVIDER_OPTIONS, "lmstudio", "chatgpt"]);
 
     const approvalOverrides = findNode(catalog.root, ["runtime", "approval", "overrides"]);
     assert.ok(approvalOverrides.kind === "record");

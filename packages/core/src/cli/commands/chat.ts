@@ -36,7 +36,6 @@ import { getChatGptAuthService } from "../../auth/chatgpt/service.ts";
 import {
   resolveInteractiveChatLlm,
   chatGptModelChoices,
-  chatModelPickerItems,
   loadAuthenticatedChatGptModels,
   type ChatGptModels,
 } from "../../runtime-host/chatgpt-resolution.ts";
@@ -106,7 +105,8 @@ import {
   type ThreadStoreInstance,
 } from "../../runtime-host/engine-factory.ts";
 import { runJsonTurn } from "../../runtime-host/json-turn.ts";
-import { createChatGptCatalog } from "../../runtime-host/chatgpt-catalog.ts";
+import { createHostModelCatalog } from "../../runtime-host/host-model-catalog.ts";
+import { discoverLmStudioInstances, prepareLmStudioRuntime } from "../../llm/lmstudio.ts";
 import {
   createChatCliScope,
   runServer,
@@ -783,9 +783,23 @@ export default defineCommand({
       process.exitCode = 1;
       return;
     }
+    const configuredLmStudioProvider = config.llm.providers.lmstudio;
+    let localInstances: ReadonlyMap<string, number | null> | undefined;
+    try {
+      const local = await prepareLmStudioRuntime(config, {
+        onInactiveWarning: (message) => log.warn(message),
+      });
+      config = local.config;
+      localInstances = local.instances;
+    } catch (error) {
+      log.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+      return;
+    }
     let selection: Awaited<ReturnType<typeof resolveInteractiveChatLlm>>;
     try {
       selection = await resolveInteractiveChatLlm(config, {
+        ...(localInstances !== undefined ? { localInstances } : {}),
         deferConnection: !args.message && !args.json && !needsStartupModel,
         enableRecovery: !args.message && !args.json,
         ...(canPrompt
@@ -858,10 +872,13 @@ export default defineCommand({
       structuredOutputReasoning,
     } = selection;
     const store = createOwnedThreadStore(runtime, config.runtime.threadsDir);
-    const modelCatalog = createChatGptCatalog(
+    const modelCatalog = createHostModelCatalog(
       runtime,
       runtime.createDefaultModelCatalog(runtime.defaultModelCatalogCachePath()),
-      () => chatConnection.models,
+      {
+        getChatGptModels: () => chatConnection.models,
+        getLocalInstances: () => localInstances,
+      },
     );
     const catalogRefreshController = new AbortController();
     const surface = args.message
@@ -1096,10 +1113,31 @@ export default defineCommand({
               chatConnection.updateCatalog(choices.models, choices.accountId);
               return { models: subscriptionModels, accountId: subscriptionAccountId };
             };
+            const refreshLocalInstances = async () => {
+              const candidateProvider = config.llm.providers.lmstudio ?? configuredLmStudioProvider;
+              if (!candidateProvider) return;
+              const instances = await discoverLmStudioInstances(
+                candidateProvider.baseUrl,
+                candidateProvider.apiKey,
+              );
+              localInstances = instances;
+              config = {
+                ...config,
+                llm: {
+                  ...config.llm,
+                  providers: {
+                    ...config.llm.providers,
+                    lmstudio: { ...candidateProvider, models: [...instances.keys()] },
+                  },
+                },
+              };
+            };
             const modelControls = createInteractiveChatModelControls({
               config,
+              getConfig: () => config,
               getSession: () => session,
-              switchEngineModel: (nextSelection) => chatEngine.switchModel(nextSelection),
+              switchEngineModel: (nextSelection, switchOptions) =>
+                chatEngine.switchModel(nextSelection, switchOptions),
               getState: () => ({
                 provider: currentProvider,
                 model: currentModel,
@@ -1121,6 +1159,7 @@ export default defineCommand({
                 currentModel = nextModel;
               },
               refreshSubscriptionModels,
+              refreshLocalInstances,
               connection: chatConnection,
               modelCatalog,
             });
@@ -1143,6 +1182,7 @@ export default defineCommand({
                 usedInk = true;
               },
               signal: signalScope.signal,
+              getProvider: () => currentProvider,
               getThinkingLevels: modelControls.getThinkingLevels,
               onThinkingChange: modelControls.onThinkingChange,
               resumeSession,
@@ -1153,14 +1193,8 @@ export default defineCommand({
                 sessionForCleanup = next;
               },
               modelSwitching: {
-                loadItems: async (current) => {
-                  try {
-                    await refreshSubscriptionModels();
-                  } catch (error) {
-                    log.warn(error instanceof Error ? error.message : String(error));
-                  }
-                  return chatModelPickerItems(config, subscriptionModels, current);
-                },
+                loadItems: (current) =>
+                  modelControls.loadItems(current, (message) => log.warn(message)),
                 getThinkingLevels: modelControls.getTargetThinkingLevels,
                 switchTo: modelControls.switchTo,
                 setAsDefault: async (id) => {
