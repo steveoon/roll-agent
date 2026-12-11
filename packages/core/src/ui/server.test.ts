@@ -26,8 +26,14 @@ import {
   startRollUiServer,
   type RollUiServerHandle,
 } from "./server.ts";
+import { z } from "zod";
 import { RollUiActivationInProgressError } from "./runtime-controller.ts";
 import { createRollUiChatGptController } from "./chatgpt-controller.ts";
+import { LM_STUDIO_DISCOVERY_ERROR_CODES, LmStudioDiscoveryError } from "../llm/lmstudio.ts";
+
+const errorBodySchema = z.object({
+  error: z.object({ code: z.string(), message: z.string() }),
+});
 
 const STATIC_ASSETS: RollUiStaticAssetProvider = {
   getAsset: (pathname) =>
@@ -35,6 +41,95 @@ const STATIC_ASSETS: RollUiStaticAssetProvider = {
       ? { body: "<!doctype html><title>Roll UI</title>", contentType: "text/html; charset=utf-8" }
       : null,
 };
+
+describe("LM Studio instance directory", () => {
+  it("requires a session, allows unsaved loopback probing (GET & CSRF-protected POST), blocks non-loopback SSRF, and redacts unexpected errors", async (t) => {
+    let mode: "ok" | "unauthorized" | "secret" = "ok";
+    const receivedInputs: ({ readonly baseUrl?: string; readonly apiKey?: string } | undefined)[] =
+      [];
+    const server = await startRollUiServer({
+      controller: createController(),
+      staticAssets: STATIC_ASSETS,
+      listLocalInstances: async (opts) => {
+        receivedInputs.push(opts);
+        if (mode === "secret") throw new Error("secret-from-service");
+        if (mode === "unauthorized") {
+          throw new LmStudioDiscoveryError(
+            LM_STUDIO_DISCOVERY_ERROR_CODES.unauthorized,
+            "LM Studio 已开启鉴权（HTTP 401）。",
+          );
+        }
+        return [{ id: "local", contextWindow: 16384 }];
+      },
+    });
+    t.after(() => server.close());
+    const path = "/api/lmstudio/instances";
+    assert.equal((await fetch(appUrl(server, path))).status, 401);
+    const { cookie, csrfToken } = await bootstrapSession(server, readLaunchToken(server));
+    assert.deepEqual(await (await apiFetch(server, path, cookie)).json(), {
+      data: [{ id: "local", contextWindow: 16384 }],
+    });
+
+    // Unsaved loopback draft URL without /v1 is normalized and forwarded
+    const loopbackResp = await apiFetch(
+      server,
+      `${path}?baseUrl=${encodeURIComponent("http://127.0.0.1:2345")}`,
+      cookie,
+    );
+    assert.equal(loopbackResp.status, 200);
+    assert.equal(receivedInputs.at(-1)?.baseUrl, "http://127.0.0.1:2345/v1");
+
+    // POST requires CSRF token and forwards draft token for loopback probing
+    const missingCsrf = await mutate(server, path, cookie, undefined, {
+      baseUrl: "http://127.0.0.1:1234",
+      apiKey: "draft-token",
+    });
+    assert.equal(missingCsrf.status, 403);
+
+    const postLoopback = await mutate(server, path, cookie, csrfToken, {
+      baseUrl: "http://127.0.0.1:1234",
+      apiKey: "draft-token",
+    });
+    assert.equal(postLoopback.status, 200);
+    assert.deepEqual(receivedInputs.at(-1), {
+      baseUrl: "http://127.0.0.1:1234/v1",
+      apiKey: "draft-token",
+    });
+
+    // Non-loopback unsaved URL is blocked with 400 (SSRF protection on both GET and POST)
+    const ssrfResp = await apiFetch(
+      server,
+      `${path}?baseUrl=${encodeURIComponent("http://169.254.169.254/v1")}`,
+      cookie,
+    );
+    assert.equal(ssrfResp.status, 400);
+    assert.equal(errorBodySchema.parse(await ssrfResp.json()).error.code, "non_loopback_unsaved");
+
+    const postSsrfResp = await mutate(server, path, cookie, csrfToken, {
+      baseUrl: "http://192.168.1.20:1234/v1",
+      apiKey: "draft-token",
+    });
+    assert.equal(postSsrfResp.status, 400);
+    assert.equal(
+      errorBodySchema.parse(await postSsrfResp.json()).error.code,
+      "non_loopback_unsaved",
+    );
+
+    // Controlled diagnostic errors retain their safe category
+    mode = "unauthorized";
+    const diagResp = await apiFetch(server, path, cookie);
+    assert.equal(diagResp.status, 502);
+    const diagBody = errorBodySchema.parse(await diagResp.json());
+    assert.equal(diagBody.error.code, "unauthorized");
+    assert.match(diagBody.error.message, /401/);
+
+    // Unexpected errors are strictly redacted
+    mode = "secret";
+    const response = await apiFetch(server, path, cookie);
+    assert.equal(response.status, 502);
+    assert.doesNotMatch(await response.text(), /secret-from-service/);
+  });
+});
 
 describe("ChatGPT authentication routes", () => {
   it("requires session, Origin, and CSRF and conceals unexpected OAuth errors", async (t) => {

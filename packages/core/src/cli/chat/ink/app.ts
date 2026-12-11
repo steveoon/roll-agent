@@ -123,6 +123,7 @@ export interface ChatAppProps {
   readonly resolveAutoApprove?: (session: AgentSession) => boolean;
   readonly onThinkingChange?: (level: ThinkingLevel) => void;
   readonly getThinkingLevels?: () => readonly ThinkingLevel[];
+  readonly getProvider?: () => string;
   readonly onUserSubmit: (text: string) => void;
   readonly onExit: () => void;
   readonly copyToClipboard?: (text: string) => Promise<boolean>;
@@ -191,9 +192,20 @@ export const INK_HINTS = "/exit 退出 · Esc 中断 · / 命令 · ? 快捷键"
 
 const SHOW_THINK_SCOPE_HINT = "（仅当前会话生效，/resume 切换会话后按配置重置）";
 
-function helpText(fastModeAvailable: boolean): string {
+function reasoningCommandDescription(
+  entry: { name: string; description: string },
+  local: boolean,
+): string {
+  return local && (entry.name === "/think" || entry.name === "/effort")
+    ? "推理设置跟随 LM Studio；查看服务端设置说明"
+    : entry.description;
+}
+
+function helpText(fastModeAvailable: boolean, local: boolean): string {
   return [
-    ...SLASH_COMMANDS.map((command) => `${command.name} — ${command.description}`),
+    ...SLASH_COMMANDS.map(
+      (command) => `${command.name} — ${reasoningCommandDescription(command, local)}`,
+    ),
     `快捷键: ${fastModeAvailable ? "Ctrl+G 切换 Fast（也可 /fast） · " : ""}Ctrl+T 释放/恢复鼠标 · Ctrl+Y 复制本轮对话`,
   ].join("\n");
 }
@@ -362,6 +374,7 @@ export function ChatApp(props: ChatAppProps): ReactElement {
       : {}),
     initialAutoApprove: sessionAutoApprove,
     onThinkingChange: changeThinking,
+    ...(props.getProvider ? { getProvider: props.getProvider } : {}),
     ...(props.getThinkingLevels !== undefined
       ? { getThinkingLevels: props.getThinkingLevels }
       : {}),
@@ -506,6 +519,7 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
       .then(
         (items) => {
           if (request !== modelPickerRequest.current) return;
+          setModel(state.status.model, session.getContextWindow());
           setModelPicker({ stage: MODEL_PICKER_STAGES.choose, items, busy: false });
         },
         (error: unknown) => {
@@ -516,6 +530,12 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
       );
     return true;
   };
+  const localThinking = props.getProvider?.() === "lmstudio";
+  const localThinkingNotice = () =>
+    notice(
+      "推理强度跟随 LM Studio。在 LM Studio 设置 Thinking 和 Reasoning Budget；/show-think on 仅展开已返回的思考文本。",
+      "info",
+    );
   const thinkingLevels = (): readonly ThinkingLevel[] =>
     props.getThinkingLevels?.() ?? legacyThinkingLevels;
   const switchModelTo = (input: string, chosenEffort?: ThinkingLevel): void => {
@@ -671,7 +691,13 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
       setTip("Ctrl+T 释放鼠标后可直接选中复制");
     }
   }, [hintFlags]);
-  const matches = slashPopupActive ? filterSlashEntries(state.draft, availableSkills) : [];
+  const matches = slashPopupActive
+    ? filterSlashEntries(state.draft, availableSkills).map((entry) =>
+        localThinking && entry.kind === "command"
+          ? { ...entry, description: reasoningCommandDescription(entry, true) }
+          : entry,
+      )
+    : [];
   const maxIndex = Math.max(matches.length - 1, 0);
   const selectedIndex = Math.min(selected, maxIndex);
 
@@ -706,6 +732,8 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
       }
     } else if (key.tab && key.shift) {
       toggleAutoMode();
+    } else if (localThinking && key.meta && (input === "." || input === ",")) {
+      localThinkingNotice();
     } else if (key.meta && input === ".") {
       setThinking(cycleThinking(state.status.thinkingLevel, 1, thinkingLevels()));
     } else if (key.meta && input === ",") {
@@ -856,6 +884,10 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
       compact();
       return;
     }
+    if (localThinking && (name === "/think" || name === "/effort")) {
+      localThinkingNotice();
+      return;
+    }
     if (name === "/think") {
       if (arg === "off") {
         setThinking("off");
@@ -984,7 +1016,7 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
       return;
     }
     if (name === "/help") {
-      notice(helpText(fastModeAvailable), "info");
+      notice(helpText(fastModeAvailable, localThinking), "info");
       return;
     }
     if (name === "/exit") {
@@ -1221,6 +1253,7 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
       turnActivity === undefined
         ? h(StatusLine, {
             status: state.status,
+            localThinking,
             width: layout.columns,
             connection,
             ...(props.approvalBadge === undefined ? {} : { approvals: props.approvalBadge }),

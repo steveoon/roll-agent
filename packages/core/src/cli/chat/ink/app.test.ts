@@ -992,6 +992,29 @@ test("ChatApp keeps committed reasoning fully visible when thinking display is e
   unmount();
 });
 
+test("local effort is server-managed even for a cloud-looking model name", async () => {
+  const changes: ThinkingLevel[] = [];
+  const { stdin, lastFrame } = render(
+    h(ChatApp, {
+      session: makeSession(async function* () {}, { approved: [], rejected: [] }),
+      model: "gpt-5.5",
+      getProvider: () => "lmstudio",
+      initialThinkingLevel: "high",
+      onThinkingChange: (level) => changes.push(level),
+      onUserSubmit() {},
+      onExit() {},
+    }),
+  );
+  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /跟随 LM Studio/));
+  for (const command of ["/effort high", "/think off"]) {
+    for (const ch of command) stdin.write(ch);
+    await waitFor(() => assert.match(plain(lastFrame() ?? ""), literalPattern(command)));
+    stdin.write("\r");
+    await waitFor(() => assert.match(plain(lastFrame() ?? ""), /Reasoning Budget/));
+  }
+  assert.deepEqual(changes, []);
+});
+
 test("/show-think toggles committed reasoning between collapsed and expanded", async () => {
   const sink: Sink = { approved: [], rejected: [] };
   async function* send(): AsyncIterable<SessionEvent> {

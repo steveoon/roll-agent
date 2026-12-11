@@ -13,6 +13,17 @@ import { AgentEnvironmentEditor } from "./components/AgentEnvironmentEditor.tsx"
 import { ApplyDialog } from "./components/ApplyDialog.tsx";
 import { CatalogEditor } from "./components/CatalogEditor.tsx";
 import { ChatGptAccountPanel } from "./components/ChatGptAccountPanel.tsx";
+import { LmStudioPanel } from "./components/LmStudioPanel.tsx";
+import {
+  clearLmStudioChatSelection,
+  inspectLmStudioProbePlan,
+  LM_STUDIO_API_KEY_PATH,
+  LM_STUDIO_BASE_URL_PATH,
+  normalizeLmStudioBaseUrlInDraft,
+  selectLmStudioChat,
+  setLmStudioApiKey,
+  setLmStudioBaseUrl,
+} from "./lib/lmstudio-selection.ts";
 import { CompanionPanel } from "./components/CompanionPanel.tsx";
 import { SchedulePanel } from "./components/SchedulePanel.tsx";
 import { Navigation } from "./components/Navigation.tsx";
@@ -689,6 +700,64 @@ export function App() {
                 </div>
               ) : selectedRollNode !== undefined && visibleActive.type === "roll" ? (
                 <>
+                  {(visibleActive.key === "runtime" || visibleActive.key === "llm") && (
+                    <LmStudioPanel
+                      api={api}
+                      revision={currentSnapshot.revision}
+                      active={
+                        (getAtPath(persistedDraft, ["runtime", "provider"]) ??
+                          getAtPath(persistedDraft, ["llm", "defaultProvider"])) === "lmstudio"
+                      }
+                      globalDefaultProvider={
+                        typeof getAtPath(persistedDraft, ["llm", "defaultProvider"]) === "string"
+                          ? String(getAtPath(persistedDraft, ["llm", "defaultProvider"]))
+                          : undefined
+                      }
+                      baseUrlValue={
+                        typeof getAtPath(persistedDraft, LM_STUDIO_BASE_URL_PATH) === "string"
+                          ? String(getAtPath(persistedDraft, LM_STUDIO_BASE_URL_PATH))
+                          : undefined
+                      }
+                      apiKeyValue={getAtPath(persistedDraft, LM_STUDIO_API_KEY_PATH)}
+                      configuredSecretPathKeys={configuredSecretPathKeys}
+                      probePlan={inspectLmStudioProbePlan(
+                        persistedDraft,
+                        currentSnapshot.persisted,
+                      )}
+                      model={
+                        (getAtPath(persistedDraft, ["runtime", "provider"]) ??
+                          getAtPath(persistedDraft, ["llm", "defaultProvider"])) === "lmstudio"
+                          ? String(
+                              getAtPath(persistedDraft, ["runtime", "model"]) ??
+                                (getAtPath(persistedDraft, ["llm", "defaultProvider"]) ===
+                                "lmstudio"
+                                  ? getAtPath(persistedDraft, ["llm", "defaultModel"])
+                                  : undefined) ??
+                                "auto",
+                            )
+                          : undefined
+                      }
+                      onBaseUrlChange={(value) => {
+                        setPersistedDraft((current) => setLmStudioBaseUrl(current, value));
+                        markEdited();
+                      }}
+                      onBaseUrlBlur={() => {
+                        setPersistedDraft((current) => normalizeLmStudioBaseUrlInDraft(current));
+                      }}
+                      onApiKeyChange={(value) => {
+                        setPersistedDraft((current) => setLmStudioApiKey(current, value));
+                        markEdited();
+                      }}
+                      onSelectModel={(id) => {
+                        setPersistedDraft((current) =>
+                          id === undefined
+                            ? clearLmStudioChatSelection(current)
+                            : selectLmStudioChat(current, id),
+                        );
+                        markEdited();
+                      }}
+                    />
+                  )}
                   {(visibleActive.key === "runtime" || visibleActive.key === "llm") && (
                     <ChatGptAccountPanel
                       api={api}

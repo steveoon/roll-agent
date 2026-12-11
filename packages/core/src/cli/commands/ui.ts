@@ -5,7 +5,18 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineCommand } from "citty";
 import { createDefaultCompanionApplication } from "../../companion-host/application.ts";
-import { resolveConfigPath } from "../../config/loader.ts";
+import { CONFIG_UI_SECRET_SENTINEL } from "../../config/application-service.ts";
+import { hasUnresolvedEnvPlaceholder, inspectLlmConfigReadiness } from "../../config/helpers.ts";
+import { loadConfig, resolveConfigPath } from "../../config/loader.ts";
+import { readSecretsEnvVariables } from "../../config/secrets-env.ts";
+import {
+  discoverLmStudioInstances,
+  isLoopbackLmStudioBaseUrl,
+  LM_STUDIO_BASE_URL,
+  LM_STUDIO_DISCOVERY_ERROR_CODES,
+  LmStudioDiscoveryError,
+  normalizeLmStudioBaseUrl,
+} from "../../llm/lmstudio.ts";
 import {
   createFileSystemStaticAssetProvider,
   createRollUiChatGptController,
@@ -74,6 +85,83 @@ export async function runRollUi(
 
   const server = await startRollUiServer({
     chatGptController: createRollUiChatGptController(),
+    listLocalInstances: async (requestOptions) => {
+      const { config } = loadConfig({ configPath });
+      const saved = config.llm.providers.lmstudio;
+      const hasDraftOverrides =
+        requestOptions?.baseUrl !== undefined || requestOptions?.apiKey !== undefined;
+
+      if (hasDraftOverrides) {
+        const targetUrl = normalizeLmStudioBaseUrl(
+          requestOptions?.baseUrl ?? saved?.baseUrl ?? LM_STUDIO_BASE_URL,
+        );
+        const usingUnsavedUrl = requestOptions?.baseUrl !== undefined;
+        const usingUnsavedKey =
+          requestOptions?.apiKey !== undefined &&
+          requestOptions.apiKey !== CONFIG_UI_SECRET_SENTINEL;
+        if ((usingUnsavedUrl || usingUnsavedKey) && !isLoopbackLmStudioBaseUrl(targetUrl)) {
+          throw new LmStudioDiscoveryError(
+            LM_STUDIO_DISCOVERY_ERROR_CODES.nonLoopbackUnsaved,
+            "自定义非本机回环地址需先保存配置，再读取模型实例。",
+          );
+        }
+
+        let apiKey = "";
+        if (
+          requestOptions?.apiKey === undefined ||
+          requestOptions.apiKey === CONFIG_UI_SECRET_SENTINEL
+        ) {
+          if (saved !== undefined && !hasUnresolvedEnvPlaceholder(saved.apiKey.trim())) {
+            try {
+              const savedUrl = normalizeLmStudioBaseUrl(saved.baseUrl);
+              if (new URL(savedUrl).origin === new URL(targetUrl).origin) {
+                apiKey = saved.apiKey;
+              }
+            } catch {
+              // Saved baseUrl is malformed; probe loopback URL without credentials.
+            }
+          }
+        } else {
+          const draftKey = requestOptions.apiKey.trim();
+          const singleEnvMatch = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/u.exec(draftKey);
+          if (singleEnvMatch?.[1] !== undefined) {
+            const varName = singleEnvMatch[1];
+            const secrets = readSecretsEnvVariables().variables;
+            const resolved = process.env[varName] ?? secrets[varName];
+            if (typeof resolved !== "string" || resolved.trim().length === 0) {
+              throw new LmStudioDiscoveryError(
+                LM_STUDIO_DISCOVERY_ERROR_CODES.unresolvedApiKey,
+                `当前运行 roll ui 的环境中未找到环境变量 ${varName}（且 ~/.roll-agent/secrets.env 未配置）。请写入 ~/.roll-agent/secrets.env，或直接在输入框粘贴实际 API Token。`,
+              );
+            }
+            apiKey = resolved.trim();
+          } else {
+            apiKey = draftKey;
+          }
+        }
+        const instances = await discoverLmStudioInstances(targetUrl, apiKey);
+        return Array.from(instances, ([id, contextWindow]) => ({ id, contextWindow }));
+      }
+
+      if (saved === undefined) {
+        const instances = await discoverLmStudioInstances(LM_STUDIO_BASE_URL, "");
+        return Array.from(instances, ([id, contextWindow]) => ({ id, contextWindow }));
+      }
+      const ready = inspectLlmConfigReadiness(config, { provider: "lmstudio" });
+      if (!ready.configured || !ready.providerConfig) {
+        throw new LmStudioDiscoveryError(
+          ready.status === "unresolved-api-key"
+            ? LM_STUDIO_DISCOVERY_ERROR_CODES.unresolvedApiKey
+            : LM_STUDIO_DISCOVERY_ERROR_CODES.unconfigured,
+          ready.message,
+        );
+      }
+      const instances = await discoverLmStudioInstances(
+        ready.providerConfig.baseUrl ?? LM_STUDIO_BASE_URL,
+        ready.providerConfig.apiKey,
+      );
+      return Array.from(instances, ([id, contextWindow]) => ({ id, contextWindow }));
+    },
     controller: createRollUiRuntimeController({ configPath }),
     staticAssets: createFileSystemStaticAssetProvider(assetsDirectory),
     ...(companionController !== undefined ? { companionController } : {}),

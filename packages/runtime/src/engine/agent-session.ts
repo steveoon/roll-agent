@@ -837,7 +837,7 @@ function stopOnUserRejected(): StopCondition<ToolSet> {
 }
 
 function isContextWindowError(error: unknown): boolean {
-  return /context[_ -]?length|context window|maximum context|token limit|too many tokens|prompt is too long|input is too long/i.test(
+  return /context[_ -]?(?:length|size|window)|exceed_context_size|maximum context|token limit|too many tokens|prompt is too long|input is too long/i.test(
     invalidModelDataMessage(error) ?? errorMessage(error),
   );
 }
@@ -3029,10 +3029,19 @@ export class AgentSession {
           }
           if (pause.reason === "shape_changed") continue;
           if (compactionAttempted || this.compaction?.enabled !== true) {
+            const staticOverhead = Math.ceil(
+              pause.budget.systemTokens + pause.budget.toolTokens + pause.budget.optionTokens,
+            );
+            const staticBaselineExceedsWindow =
+              pause.budget.availableInputCeiling !== undefined &&
+              staticOverhead >= pause.budget.availableInputCeiling;
+            const remedy = staticBaselineExceedsWindow
+              ? `仅系统提示词、工作区约定与工具定义（估算约 ${staticOverhead} tokens）已占满或超出当前模型输入上限，压缩历史无法释放空间；请调大模型上下文窗口（如在本地服务端增大 Context Length），或将 chat.instructions 设为 off / 精简已启用工具。`
+              : "可继续发送较小的新要求或手动压缩。";
             queue.push({
               type: "error",
               stage: "plan",
-              message: `context_request_budget_unrecoverable：输入和已完成操作已保留；当前请求未通过预算检查（${pause.reason}，估算输入 ${Math.ceil(pause.budget.calibratedInputEstimate)}，输入上限 ${pause.budget.availableInputCeiling ?? "未知"}，最近实测 ${pause.budget.latestMeasuredInput ?? "未知"}）。可继续发送较小的新要求或手动压缩。`,
+              message: `context_request_budget_unrecoverable：输入和已完成操作已保留；当前请求未通过预算检查（${pause.reason}，估算输入 ${Math.ceil(pause.budget.calibratedInputEstimate)}，输入上限 ${pause.budget.availableInputCeiling ?? "未知"}，最近实测 ${pause.budget.latestMeasuredInput ?? "未知"}）。${remedy}`,
             });
             return;
           }

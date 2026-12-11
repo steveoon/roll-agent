@@ -111,3 +111,16 @@ test("Grok's reasoning_text exception is bound to the exact model, adapter and d
     undefined,
   );
 });
+
+test("LM Studio classifies streamed reasoning_content deltas as text reasoning without providerOptions", () => {
+  const display = resolveReasoningPresentation(
+    { provider: "lmstudio.chat", modelId: "qwen4-35b-a3b-uncensored" },
+    undefined,
+  );
+  assert.ok(display);
+  assert.equal(display.kind, "text");
+  assert.deepEqual(
+    display.readDeltas({ choices: [{ delta: { reasoning_content: "local thought" } }] }),
+    ["local thought"],
+  );
+});

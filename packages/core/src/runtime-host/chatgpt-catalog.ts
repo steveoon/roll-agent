@@ -1,25 +1,19 @@
 import type { ModelCatalog } from "@roll-agent/runtime";
 import type { RuntimeModule } from "./engine-factory.ts";
 import type { ChatGptModels } from "./chatgpt-resolution.ts";
+import { createHostModelCatalog } from "./host-model-catalog.ts";
 
-/** An account-local overlay. Subscription limits never enter the shared cache. */
+/** Thin compatibility wrapper delegating to `createHostModelCatalog`. */
 export function createChatGptCatalog(
   runtime: RuntimeModule,
   apiCatalog: ModelCatalog,
   getModels: () => ChatGptModels,
+  localInstances?:
+    | ReadonlyMap<string, number | null>
+    | (() => ReadonlyMap<string, number | null> | undefined),
 ): ModelCatalog {
-  class ChatGptCatalog extends runtime.ModelCatalog {
-    override lookup(provider: string, modelName: string): number | undefined {
-      return provider === "chatgpt"
-        ? getModels().find(({ slug }) => slug === modelName)?.contextWindow
-        : apiCatalog.lookup(provider, modelName);
-    }
-    override lookupEntry(provider: string, modelName: string) {
-      return provider === "chatgpt" ? undefined : apiCatalog.lookupEntry(provider, modelName);
-    }
-    override refreshIfStale(signal?: AbortSignal) {
-      return apiCatalog.refreshIfStale(signal);
-    }
-  }
-  return new ChatGptCatalog({ snapshot: apiCatalog.data() });
+  return createHostModelCatalog(runtime, apiCatalog, {
+    getChatGptModels: getModels,
+    getLocalInstances: typeof localInstances === "function" ? localInstances : () => localInstances,
+  });
 }

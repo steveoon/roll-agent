@@ -1,4 +1,4 @@
-import type { ModelCatalog } from "./model-catalog.ts";
+import { HOST_MODEL_WINDOW_KINDS, type ModelCatalog } from "./model-catalog.ts";
 
 interface ContextWindowEntry {
   readonly match: string;
@@ -91,8 +91,20 @@ export interface ResolveModelContextWindowInput {
 export function resolveModelContextWindow(
   input: ResolveModelContextWindowInput,
 ): ContextWindowResolution | undefined {
+  const hostWindow = input.catalog?.lookupHostWindow(input.provider, input.model) ?? {
+    kind: HOST_MODEL_WINDOW_KINDS.unmanaged,
+  };
+  if (hostWindow.kind === HOST_MODEL_WINDOW_KINDS.known) {
+    if (input.override !== undefined && input.override < hostWindow.window) {
+      return { window: input.override, source: CONTEXT_WINDOW_SOURCES.override };
+    }
+    return { window: hostWindow.window, source: CONTEXT_WINDOW_SOURCES.catalog };
+  }
   if (input.override !== undefined) {
     return { window: input.override, source: CONTEXT_WINDOW_SOURCES.override };
+  }
+  if (hostWindow.kind === HOST_MODEL_WINDOW_KINDS.unknown) {
+    return undefined;
   }
   const fromCatalog = input.catalog?.lookup(input.provider, input.model);
   if (fromCatalog !== undefined) {

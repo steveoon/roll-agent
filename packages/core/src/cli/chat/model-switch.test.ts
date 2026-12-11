@@ -9,6 +9,7 @@ import { createElement as h } from "react";
 import { cleanup, render } from "ink-testing-library";
 import { MockLanguageModelV4 } from "ai/test";
 import type { SharedV4ProviderOptions } from "@ai-sdk/provider";
+import * as runtime from "@roll-agent/runtime";
 import {
   ConversationEngine,
   ThreadStore,
@@ -18,6 +19,7 @@ import {
 import { rollConfigSchema } from "../../config/schema.ts";
 import { withChatGptFastMode } from "../../llm/chatgpt-fast-mode.ts";
 import { resolveChatLlmCalls } from "../../runtime-host/chat-model-resolution.ts";
+import { createHostModelCatalog } from "../../runtime-host/host-model-catalog.ts";
 import { mapRuntimeSettings } from "../../runtime-host/engine-factory.ts";
 import { ChatGptConnection } from "../../runtime-host/chatgpt-connection.ts";
 import {
@@ -820,4 +822,189 @@ test("onThinkingChange preserves openai store:false when custom baseUrl is confi
   controls.onThinkingChange("off");
   assert.deepEqual(appliedOptions, { openai: { reasoningEffort: "none", store: false } });
   assert.equal(thinkingLevel, "off");
+});
+
+test("model switch dynamically refreshes newly loaded LM Studio instances and updated context windows", async () => {
+  let config = rollConfigSchema.parse({
+    ask: {},
+    agents: { dataDir: "/unused" },
+    llm: {
+      defaultProvider: "openai",
+      defaultModel: "gpt-5.4",
+      providers: {
+        openai: { apiKey: "test-key", models: ["gpt-5.4"] },
+        lmstudio: { baseUrl: "http://127.0.0.1:1234/v1", models: ["qwen-initial"] },
+      },
+    },
+    runtime: { provider: "lmstudio", model: "qwen-initial", thinkingLevel: "max" },
+  });
+  let localWindow = 16_384;
+  let currentProvider = "lmstudio";
+  let currentModel = "qwen-initial";
+  let selection: EngineModelSwitch = {
+    provider: "lmstudio",
+    modelName: "qwen-initial",
+    model: new MockLanguageModelV4({ provider: "lmstudio.chat", modelId: "qwen-initial" }),
+  };
+  const controls = createInteractiveChatModelControls({
+    config,
+    getConfig: () => config,
+    getSession: () => ({ setProviderOptions: () => {} }),
+    switchEngineModel: () => ({ window: localWindow, source: "catalog" }),
+    getState: () => ({
+      provider: currentProvider,
+      model: currentModel,
+      thinkingLevel: "max",
+      fastMode: false,
+      selection,
+      subscriptionModels: [],
+      subscriptionAccountId: undefined,
+    }),
+    setSelection: (next) => {
+      selection = next;
+    },
+    setThinkingLevel: () => {},
+    setModelIdentity: (provider, model) => {
+      currentProvider = provider;
+      currentModel = model;
+    },
+    refreshLocalInstances: async () => {
+      localWindow = 65_536;
+      config = {
+        ...config,
+        llm: {
+          ...config.llm,
+          providers: {
+            ...config.llm.providers,
+            lmstudio: {
+              baseUrl: "http://127.0.0.1:1234/v1",
+              apiKey: "",
+              models: ["qwen-initial", "qwen-reloaded"],
+            },
+          },
+        },
+      };
+    },
+  });
+
+  const targetLevels = await controls.getTargetThinkingLevels("lmstudio/qwen-reloaded");
+  assert.deepEqual(targetLevels, ["max"]);
+  const switched = await controls.switchTo("lmstudio/qwen-reloaded");
+  assert.equal(switched.id, "lmstudio/qwen-reloaded");
+  assert.equal(switched.contextWindow, 65_536);
+  assert.equal(currentModel, "qwen-reloaded");
+});
+
+test("model picker refresh syncs shrunk context window for the active local instance and removes unloaded instances", async (t) => {
+  let config = rollConfigSchema.parse({
+    ask: {},
+    agents: { dataDir: "/unused" },
+    llm: {
+      defaultProvider: "openai",
+      defaultModel: "gpt-5.4",
+      providers: {
+        openai: { apiKey: "test-key", models: ["gpt-5.4"] },
+        lmstudio: { baseUrl: "http://127.0.0.1:1234/v1", models: ["model-a"] },
+      },
+    },
+    runtime: { provider: "lmstudio", model: "model-a", thinkingLevel: "medium" },
+  });
+  let liveInstances: ReadonlyMap<string, number | null> = new Map([["model-a", 32_768]]);
+  const baseCatalog = new runtime.ModelCatalog({
+    snapshot: { fetchedAt: "2026-01-01T00:00:00.000Z", providers: {} },
+  });
+  const hostCatalog = createHostModelCatalog(runtime, baseCatalog, {
+    getLocalInstances: () => liveInstances,
+  });
+  const initialModel = new MockLanguageModelV4({ provider: "lmstudio.chat", modelId: "model-a" });
+  const engine = new ConversationEngine({
+    model: initialModel,
+    provider: "lmstudio",
+    modelName: "model-a",
+    modelCatalog: hostCatalog,
+    sources: [],
+    workspaceInstructions: null,
+    settings: mapRuntimeSettings(config),
+  });
+  t.after(async () => {
+    await engine.dispose();
+  });
+  const session = await engine.createSession();
+  t.after(async () => {
+    await session.close();
+  });
+  assert.equal(session.getContextWindow(), 32_768);
+
+  let currentProvider = "lmstudio";
+  let currentModel = "model-a";
+  let selection: EngineModelSwitch = {
+    provider: "lmstudio",
+    modelName: "model-a",
+    model: initialModel,
+  };
+  let nextDiscovered: ReadonlyMap<string, number | null> = new Map([["model-a", 8_192]]);
+  const controls = createInteractiveChatModelControls({
+    config,
+    getConfig: () => config,
+    getSession: () => session,
+    switchEngineModel: (nextSelection, switchOptions) =>
+      engine.switchModel(nextSelection, switchOptions),
+    getState: () => ({
+      provider: currentProvider,
+      model: currentModel,
+      thinkingLevel: "medium",
+      fastMode: false,
+      selection,
+      subscriptionModels: [],
+      subscriptionAccountId: undefined,
+    }),
+    setSelection: (next) => {
+      selection = next;
+    },
+    setThinkingLevel: () => {},
+    setModelIdentity: (provider, model) => {
+      currentProvider = provider;
+      currentModel = model;
+    },
+    refreshLocalInstances: async () => {
+      liveInstances = nextDiscovered;
+      config = {
+        ...config,
+        llm: {
+          ...config.llm,
+          providers: {
+            ...config.llm.providers,
+            lmstudio: {
+              baseUrl: "http://127.0.0.1:1234/v1",
+              apiKey: "",
+              models: [...nextDiscovered.keys()],
+            },
+          },
+        },
+      };
+    },
+    modelCatalog: hostCatalog,
+  });
+
+  // Same instance reloaded with smaller window: opening /model syncs idle session budget immediately.
+  const resizedItems = await controls.loadItems(currentModel);
+  assert.deepEqual(
+    resizedItems.map((item) => item.id),
+    ["lmstudio/model-a", "openai/gpt-5.4"],
+  );
+  assert.equal(session.getContextWindow(), 8_192);
+
+  // Startup instance A unloaded and replaced by B: A disappears from /model and cannot be switched to.
+  nextDiscovered = new Map([["model-b", 16_384]]);
+  const swappedItems = await controls.loadItems(currentModel);
+  assert.deepEqual(
+    swappedItems.map((item) => item.id),
+    ["openai/gpt-5.4", "lmstudio/model-b"],
+  );
+  await assert.rejects(controls.switchTo("lmstudio/model-a"), /未知模型/u);
+
+  const switched = await controls.switchTo("lmstudio/model-b");
+  assert.equal(switched.id, "lmstudio/model-b");
+  assert.equal(switched.contextWindow, 16_384);
+  assert.equal(session.getContextWindow(), 16_384);
 });

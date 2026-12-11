@@ -58,6 +58,39 @@ agents:
       inspectLlmConfigReadiness(placeholder, { provider: "openai" }).status,
       "missing-provider",
     );
+
+    const localNoAuth = validateConfigText(
+      `llm:
+  default-provider: anthropic
+  default-model: test
+  providers:
+    lmstudio:
+      base-url: http://127.0.0.1:1234/v1
+agents:
+  data-dir: /tmp/test
+`,
+      "/tmp/roll.config.yaml",
+    );
+    assert.equal(inspectLlmConfigReadiness(localNoAuth, { provider: "lmstudio" }).status, "ready");
+    assert.equal(inspectLlmConfigReadiness(localNoAuth, { provider: "lmstudio" }).configured, true);
+
+    const localUnresolvedPlaceholder = validateConfigText(
+      `llm:
+  default-provider: anthropic
+  default-model: test
+  providers:
+    lmstudio:
+      base-url: http://127.0.0.1:1234/v1
+      api-key: \${ROLL_TEST_MISSING_LLM_API_KEY}
+agents:
+  data-dir: /tmp/test
+`,
+      "/tmp/roll.config.yaml",
+    );
+    assert.equal(
+      inspectLlmConfigReadiness(localUnresolvedPlaceholder, { provider: "lmstudio" }).status,
+      "unresolved-api-key",
+    );
   });
 
   it("should ignore unresolved agents.env placeholders during readiness inspection", () => {

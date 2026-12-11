@@ -3,10 +3,10 @@ import type { ModelCatalogData } from "@roll-agent/runtime/model-catalog";
 import { listConfigGuidanceEntries, type ConfigGuidanceEntry } from "./guidance.ts";
 import type { RegisteredAgent } from "../types/agent.ts";
 import {
+  CONFIGURABLE_LLM_PROVIDER_LABELS,
+  CONFIGURABLE_LLM_PROVIDER_OPTIONS,
   DEFAULT_CONFIG,
   DEFAULT_LLM_MODELS,
-  LLM_PROVIDER_LABELS,
-  LLM_PROVIDER_OPTIONS,
 } from "./defaults.ts";
 import { normalizeUserPath } from "./key-codec.ts";
 import { isRollConfigReadOnlyPath } from "./edit-policy.ts";
@@ -139,13 +139,20 @@ export interface RollConfigCatalog {
   readonly modelCatalog?: ModelCatalogData;
 }
 
-const LLM_PROVIDER_KEY_OPTIONS: readonly ConfigRecordKeyOption[] = LLM_PROVIDER_OPTIONS.map(
-  (value) => ({
-    value,
-    label: LLM_PROVIDER_LABELS[value],
-    hint: `默认模型 ${DEFAULT_LLM_MODELS[value]}`,
-  }),
-);
+const LLM_PROVIDER_KEY_OPTIONS: readonly ConfigRecordKeyOption[] =
+  CONFIGURABLE_LLM_PROVIDER_OPTIONS.map((value) =>
+    value === "lmstudio"
+      ? {
+          value,
+          label: CONFIGURABLE_LLM_PROVIDER_LABELS.lmstudio,
+          hint: "从已加载实例读取模型 ID 和窗口（免鉴权可留空 api-key）",
+        }
+      : {
+          value,
+          label: CONFIGURABLE_LLM_PROVIDER_LABELS[value],
+          hint: `默认模型 ${DEFAULT_LLM_MODELS[value]}`,
+        },
+  );
 
 const RECORD_KEY_OPTIONS_BY_PATH: Readonly<Record<string, readonly ConfigRecordKeyOption[]>> = {
   "llm.providers": LLM_PROVIDER_KEY_OPTIONS,
@@ -254,8 +261,9 @@ function buildCatalogNode(
         widget: "select",
         options:
           path.join(".") === "runtime.provider"
-            ? [...LLM_PROVIDER_OPTIONS, "chatgpt"]
-            : [...LLM_PROVIDER_OPTIONS],
+            ? [...CONFIGURABLE_LLM_PROVIDER_OPTIONS, "chatgpt"]
+            : [...CONFIGURABLE_LLM_PROVIDER_OPTIONS],
+        optionLabels: { lmstudio: CONFIGURABLE_LLM_PROVIDER_LABELS.lmstudio },
       };
     }
     return { ...base, kind: "string", widget: inferStringWidget(path) };

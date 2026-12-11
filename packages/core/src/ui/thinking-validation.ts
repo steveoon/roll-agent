@@ -13,6 +13,7 @@ export function validateUiThinkingConfig(
   catalogData: ModelCatalogData = readDiskModelCatalogData(),
 ): void {
   const provider = config.runtime.provider ?? config.llm.defaultProvider;
+  if (provider === "lmstudio") return; // server-managed; preserve inactive cloud preferences
   const providerResolved = !hasUnresolvedEnvPlaceholder(provider);
   const canLookupChatGptModel =
     providerResolved &&

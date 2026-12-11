@@ -18,7 +18,7 @@ import {
   type RuntimeModule,
 } from "../runtime-host/engine-factory.ts";
 import { resolveInteractiveChatLlm } from "../runtime-host/chatgpt-resolution.ts";
-import { createChatGptCatalog } from "../runtime-host/chatgpt-catalog.ts";
+import { createHostModelCatalog } from "../runtime-host/host-model-catalog.ts";
 import { runJsonTurn, type JsonTurnConfirmationEvent } from "../runtime-host/json-turn.ts";
 import { computeAuthorityDigest, describeAuthorityDrift } from "./authority.ts";
 import {
@@ -179,10 +179,13 @@ export function createScheduledTurnRunner(
         surface: CHAT_ENGINE_SURFACES.background,
         policy,
         ...(existsSync(schedule.cwd) ? { workdir: schedule.cwd } : {}),
-        modelCatalog: createChatGptCatalog(
+        modelCatalog: createHostModelCatalog(
           input.runtime,
           input.runtime.createDefaultModelCatalog(input.runtime.defaultModelCatalogCachePath()),
-          () => llm.models ?? [],
+          {
+            getChatGptModels: () => llm.models ?? [],
+            getLocalInstances: () => llm.localInstances,
+          },
         ),
         resolveDynamicCapabilityContext: () => ({
           origin: {

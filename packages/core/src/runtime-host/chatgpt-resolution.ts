@@ -8,6 +8,7 @@ import type { RollConfig } from "../config/schema.ts";
 import { getChatGptAuthService } from "../auth/chatgpt/service.ts";
 import { createChatGptModel } from "../llm/chatgpt-model.ts";
 import { assertChatGptFastModeSupported, withChatGptFastMode } from "../llm/chatgpt-fast-mode.ts";
+import { prepareLmStudioRuntime } from "../llm/lmstudio.ts";
 import { providerAcceptsToolSchemaIssues } from "../llm/providers.ts";
 import { readDiskModelCatalogData } from "../llm/disk-model-catalog.ts";
 import { chatGptThinkingLevels } from "../llm/thinking-levels.ts";
@@ -33,11 +34,12 @@ export type InteractiveChatLlm = ReturnType<typeof resolveChatLlmCalls> & {
   readonly modelName: string;
   readonly accountId?: string;
   readonly models?: ChatGptModels;
+  readonly localInstances?: ReadonlyMap<string, number | null>;
   readonly connection?: ChatGptConnection;
   readonly modelRecovery?: NonNullable<EngineModelSwitch["modelRecovery"]>;
 };
 
-/** Subscription identity/model resolution is async; API-key resolvers remain synchronous. */
+/** Subscription and local-instance identity/model resolution are async; static API-key resolvers remain synchronous. */
 export async function resolveInteractiveChatLlm(
   config: RollConfig,
   options: {
@@ -48,23 +50,35 @@ export async function resolveInteractiveChatLlm(
     readonly enableRecovery?: boolean;
     readonly connection?: ChatGptConnection;
     readonly catalogData?: ModelCatalogData;
+    readonly localInstances?: ReadonlyMap<string, number | null>;
+    readonly localFetch?: typeof fetch;
   } = {},
 ): Promise<InteractiveChatLlm> {
   const provider = config.runtime.provider ?? config.llm.defaultProvider;
   if (provider !== "chatgpt") {
-    const ready = resolveChatLlmReadiness(config);
+    let effectiveConfig = config;
+    let localInstances = options.localInstances;
+    if (provider === "lmstudio" && localInstances === undefined) {
+      const prepared = await prepareLmStudioRuntime(config, {
+        ...(options.localFetch ? { fetchImpl: options.localFetch } : {}),
+      });
+      effectiveConfig = prepared.config;
+      localInstances = prepared.instances;
+    }
+    const ready = resolveChatLlmReadiness(effectiveConfig);
     if (!ready.configured || !ready.providerConfig) throw new Error(ready.message);
     return {
       provider: ready.provider,
       modelName: ready.model,
+      ...(localInstances !== undefined ? { localInstances } : {}),
       ...resolveChatLlmCalls(
         ready.provider,
         ready.model,
         ready.providerConfig.apiKey,
         ready.providerConfig.baseUrl,
-        config.runtime.thinkingLevel,
-        config.runtime.compaction.thinkingLevel,
-        config.runtime.compaction.strategy === "summarize",
+        effectiveConfig.runtime.thinkingLevel,
+        effectiveConfig.runtime.compaction.thinkingLevel,
+        effectiveConfig.runtime.compaction.strategy === "summarize",
         options.catalogData ?? readDiskModelCatalogData(),
       ),
     };

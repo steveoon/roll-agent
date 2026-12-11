@@ -97,6 +97,7 @@ export const resolveReasoningPresentation: ResolvePresentation = (model, options
     );
   }
   if (
+    adapter === "lmstudio.chat" ||
     (adapter === "deepseek.chat" &&
       isRecord(options?.deepseek?.thinking) &&
       options.deepseek.thinking.type === "enabled") ||
