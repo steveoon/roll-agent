@@ -1,5 +1,18 @@
 # @roll-agent/core
 
+## 2.7.0
+
+### Minor Changes
+
+- [#351](https://github.com/steveoon/roll-agent/pull/351) [`3c05943`](https://github.com/steveoon/roll-agent/commit/3c05943b3673c3a07d4c562041f08b3bb9c4af69) Thanks [@steveoon](https://github.com/steveoon)! - Connect `roll chat`, scheduled runs, and `roll runtime serve` to loaded LM Studio instances without changing the default model used by `roll ask` and `roll run`. Use `/model` to refresh loaded instances and their context windows. The configuration console can test a loopback connection before saving, with or without an API token; save changes to LAN connections before testing them.
+  
+  Runtime hosts can provide instance context limits through `ModelCatalog.lookupHostWindow`. Local models use their loaded window instead of a cloud model-name estimate, and LM Studio context-limit errors are recognized for automatic compaction.
+
+### Patch Changes
+
+- Updated dependencies [[`3c05943`](https://github.com/steveoon/roll-agent/commit/3c05943b3673c3a07d4c562041f08b3bb9c4af69)]:
+  - @roll-agent/runtime@1.13.0
+
 ## 2.6.1
 
 ### Patch Changes
