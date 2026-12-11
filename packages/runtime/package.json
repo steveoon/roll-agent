@@ -1,6 +1,6 @@
 {
   "name": "@roll-agent/runtime",
-  "version": "1.12.1",
+  "version": "1.13.0",
   "license": "FSL-1.1-ALv2",
   "type": "module",
   "repository": {
