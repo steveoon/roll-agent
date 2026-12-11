@@ -3,6 +3,7 @@ node_modules/
 dist/
 coverage/
 __pycache__/
+.ruff_cache/
 *.pyc
 /outputs/
 /projects/
@@ -13,11 +14,15 @@ __pycache__/
 .env.*
 !.env.example
 
+# 根目录的 Claude Code 本地指导文件可能由 GitNexus 重新生成
+/CLAUDE.md
+
 # 本地 skill symlink / 生成物（不随仓库分发）
 .claude/skills/roll-core
 .claude/skills/gitnexus/
 .claude/skills/generated/
 .claude/scheduled_tasks.lock
+/.claude/worktrees/
 .agents/skills/roll-zhipin-unread-reply
 .agents/skills/benchmark-code-review
 .agents/skills/roll-release-changelog
@@ -34,5 +39,6 @@ roll.config.yaml.bak.*
 # 本地机制说明页（mechanism-explainer 单文件 HTML，不随仓库分发）
 docs/*-explained.html
 
-# Superpowers 过程文档（spec / plan）只留本地，不进仓库
+# Superpowers 本地工作目录及过程文档（spec / plan）不进仓库
+/.superpowers/
 docs/superpowers/
