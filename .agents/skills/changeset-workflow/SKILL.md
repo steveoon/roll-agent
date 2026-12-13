@@ -61,7 +61,7 @@ CLI 懒加载发布校验在改动 `packages/core` CLI、动态 `import()` 或�
 pnpm --filter @roll-agent/core build && node packages/core/dist/cli/index.js agent health
 ```
 
-最后一条命令无已注册 Agent 时输出“暂无已注册 Agent”即通过。失败说明 `dist/` 中存在残留 `.ts` specifier，需在合并前修复。
+最后一条命令无已注册 Agent 时输出“暂无已注册 Agent”即通过。失败时先根据实际错误定位原因，检查 `dist/` 中是否残留 `.ts` specifier，修复后复测。
 
 ## Step 3: PR 合入 `main` 后的自动化流程
 

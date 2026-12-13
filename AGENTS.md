@@ -32,7 +32,7 @@
 | 配置发现/迁移、ask 提参、CLI 交互/懒加载、Agent 启动、workspace 依赖 | [Core 接线](docs/engineering/core-integration.md) |
 | 发布、打包、workflow 权限、依赖供应链策略或 npm 发布清单 | [发布供应链约束](docs/engineering/release.md) |
 
-涉及 Changesets、semver、版本 PR 或发布验证时，使用 [changeset-workflow](.agents/skills/changeset-workflow/SKILL.md)。定义或修改类型时，使用下述 typescript-magician。
+涉及 Changesets、semver、版本 PR 或发布验证时，使用 [changeset-workflow](.agents/skills/changeset-workflow/SKILL.md)。
 
 ## Development Commands
 
@@ -79,17 +79,11 @@ pnpm --filter @roll-agent/smart-reply-agent dev
 - `exactOptionalPropertyTypes`、`noUncheckedIndexedAccess` 均开启
 - 所有 strict 标志启用
 
-### 类型设计规范（遵循 `/typescript-magician`）
+### 类型设计
 
-定义或修改类型时**必须主动使用** `/typescript-magician` skill 审查，确保：
-
-- 用 `as const` + `typeof` 从运行时值派生类型，避免手动维护重复的 string literal union
-- Zod schema 作为单一数据源，接口类型通过 `z.infer<typeof schema>` 或索引访问（如 `Config["ask"]["llmModel"]`）派生
-- 泛型约束恰到好处（`extends` 只约束实际使用的属性），避免过度约束或遗漏约束
-- 异构集合使用类型擦除基础接口（如 `AnyToolDefinition`），具体泛型接口 extends 基础接口
-- 语义性强的值使用 brand type（如 `Confidence`），附带运行时校验工厂函数
-- 用 type predicate（`x is T`）替代 `as` 类型断言做收窄
-- 用 `Record` mapping / handler pattern 替代 `if-else` / `switch`
+- 公共类型、复杂泛型、推断问题和难解编译错误可用 `typescript-magician`。普通改动核对受影响的调用点和包级类型检查。
+- 优先从运行时常量或 Zod schema 派生类型，避免同一契约重复声明。泛型只约束实际使用的属性。异构集合可用基础接口承载各具体泛型实现。
+- 需要区分同形值时考虑品牌类型及校验工厂。优先用类型收窄验证边界输入。按穷尽性和可读性选择 `Record` 映射、`switch` 或条件分支。
 
 ### tsconfig 策略
 
@@ -111,7 +105,7 @@ pnpm --filter @roll-agent/smart-reply-agent dev
 ## Code Style
 
 - ESLint 9 flat config + neostandard（`noStyle: true` 避免与 Prettier 冲突）
-- Prettier：双引号、分号、尾逗号、100 字符行宽
+- 格式以仓库 Prettier 配置和 `pnpm format:check` 为准。
 - ESM Only：`"type": "module"`，使用 `import.meta.dirname` 替代 `__dirname`
 - CLI 参数命名一律使用 `kebab-case`（如 `--input-json`、`--input-file`），citty 内部自动转为 camelCase 访问。`--help` 输出中呈现的参数名必须是 kebab-case
 
@@ -121,47 +115,18 @@ pnpm --filter @roll-agent/smart-reply-agent dev
 - 新增或搬移约定时同步入口与相对链接，核对规则没有遗漏，并检查根文件字节数，为加载预算留余量。
 - 专题是按需读取的完整契约；不要把同一份详细清单复制到多处。可自动检查的规则优先由现有 lint、测试或 CI 执行。
 
+## Vercel AI SDK
+
+Apply [ai-sdk](.agents/skills/ai-sdk/SKILL.md) to work on the Vercel AI SDK. Resolve the package that imports `ai` and check its installed version, documentation, types and source. If local documentation is unavailable, use the matching official version.
+
+Preserve the existing provider, authentication, gateway, model ID and agent loop unless the task calls for changing them. The skill’s setup, model selection, DevTools and migration advice applies only to the corresponding requested work. Questions and reviews require no installs, network model discovery, credentials or dependency edits. Verify provider changes at the final request and run the affected package checks.
+
 <!-- gitnexus:start -->
-# GitNexus — Code Intelligence
+## GitNexus
 
-This project is indexed by GitNexus as **roll-agent**. Check the live index for freshness and statistics.
+Resolve the repository by checkout path before relying on the index (expected name `roll-agent`). Confirm the worktree, target commit and freshness. For public contracts, cross-module refactors and critical state changes, inspect affected callers and execution paths. Use `context` or `impact` when the graph adds evidence. Local edits that preserve contracts need no per-symbol graph pass.
 
-> Index stale? Run `node .gitnexus/run.cjs analyze --index-only` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? Bootstrap with `npx`, `bunx`, or `pnpm dlx` — e.g. `bunx gitnexus@latest analyze` (npm 11 npx crash; #1939).
-
-## Always Do
-
-- **MUST run impact before editing.** Use `impact({target: "symbolName", direction: "upstream"})` or `node .gitnexus/run.cjs impact "symbolName" --direction upstream --repo .`; report callers, processes, and risk. Never substitute grep for graph analysis.
-- **MUST analyze graph changes before committing.** Use `detect_changes({scope: "all"})` (MCP) or `node .gitnexus/run.cjs detect-changes --scope all --repo .` (CLI fallback). `partial: true` or `truncated: true` is not a clean check — a zero means unseen, not unaffected; re-run it. For regression review: `detect_changes({scope: "compare", base_ref: "main"})` or `node .gitnexus/run.cjs detect-changes --scope compare --base-ref "main" --repo .`.
-- MUST warn on HIGH/CRITICAL `risk` pre-edit; never use `riskSharedAxes` to waive a HIGH/CRITICAL `risk` warning. Compare File/symbol: MCP File omits axes; Graph-RAG expands File.
-- **MUST treat `risk: UNKNOWN` as unresolved, not as low.** An empty caller set is not evidence the symbol is unused — it can also mean the callers are not resolvable by the index (plain-object property access, dynamic dispatch, cross-language calls). `impact` pairs `UNKNOWN` with a `riskNote` saying so. Confirm with a text search before treating the symbol as safe to change or delete; do not proceed on the strength of a zero.
-- **MUST use `query({search_query: "concept"})` for concepts/flows, `context({name: "symbolName"})` for a named symbol, or `impact` for blast radius, on read-only callers, dependencies, imports, or execution flow.** Graph first; text search only for empty/`UNKNOWN`/literals.
-- For security review, `explain({target: "fileOrSymbol"})` lists taint findings (source→sink flows; needs `analyze --pdg`).
-
-## Never Do
-
-- NEVER edit a function, class, or method before MCP/CLI impact analysis.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis, and never read `UNKNOWN` as an all-clear — it means the walk could not answer, which is the one verdict that requires confirming by other means.
-- NEVER rename symbols with find-and-replace — use `rename` which understands the call graph.
-- NEVER commit before MCP/CLI graph change analysis.
-
-## Resources
-
-| Resource | Use for |
-| --- | --- |
-| `gitnexus://repo/roll-agent/context` | Codebase overview, check index freshness |
-| `gitnexus://repo/roll-agent/clusters` | All functional areas |
-| `gitnexus://repo/roll-agent/processes` | All execution flows |
-| `gitnexus://repo/roll-agent/process/{name}` | Step-by-step execution trace |
-
-## CLI
-
-| Task | Read this skill file |
-| --- | --- |
-| Understand architecture / "How does X work?" | `.claude/skills/gitnexus-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/gitnexus-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/gitnexus-guide/SKILL.md` |
-| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus-cli/SKILL.md` |
-
+- Warn about HIGH or CRITICAL before editing. Check direct callers against actual contracts. Resolve UNKNOWN, missing, partial or truncated results using current source and focused tests. An empty result cannot establish safety.
+- For renames, prefer a semantic preview and verify references afterward. Before committing, inspect the actual diff and relevant checks. Use `detect_changes` where useful, with the correct worktree and verified PR merge-base.
+- Continue from source if the graph is stale or missing. A read-only review does not authorize reindexing or installing tools. For an authorized refresh use the existing runner or installed CLI with `analyze --index-only` to preserve project guidance.
 <!-- gitnexus:end -->

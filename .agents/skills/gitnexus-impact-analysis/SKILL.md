@@ -1,25 +1,17 @@
 ---
 name: gitnexus-impact-analysis
-description: "Use when the user wants to know what will break if they change something, or needs safety analysis before editing code. Examples: \"Is it safe to change X?\", \"What depends on this?\", \"What will break?\""
+description: "Use for GitNexus impact analysis of a public contract, cross-module change, critical state transition or explicit dependency investigation."
 ---
 
 # Impact Analysis with GitNexus
 
-## When to Use
-
-- "Is it safe to change this function?"
-- "What will break if I modify X?"
-- "Show me the blast radius"
-- "Who uses this code?"
-- Before making non-trivial code changes
-- Before committing — to understand what your changes affect
+Use the index only for the intended repository and checkout. On stale, missing or incomplete results, verify against current source, actual diffs and relevant tests. Report gaps. Read-only work does not authorize installation or reindexing. For an authorized index refresh, use `analyze --index-only` to preserve local instructions and skills.
 
 ## Bind the repository first
 
-Impact analysis is the gate that authorizes an edit, so it must answer for the
-repository you are about to edit.
+Check caller contracts and affected paths before drawing a conclusion. A graph result by itself cannot authorize an edit.
 
-Call `list_repos {}` before the first tool call. With one indexed repository,
+Use `list_repos {}` to identify the target before relying on graph results. With one indexed repository,
 use the examples below as written. With more than one, pass `repo` on every
 call: an omitted `repo` normally errors, but under an MCP policy with a
 configured default it resolves to that default silently. If you cannot tell
@@ -44,6 +36,8 @@ Repository: <name> (<path>)   Worktree: <path>   Index: <commit>, <n> behind HEA
 
 ## Workflow
 
+Select the checks relevant to the change. Keep identity, preview and verification safeguards.
+
 ```
 0. list_repos {}                                           → Bind repo (and worktree)
 1. impact({target: "X", direction: "upstream"}) or `node .gitnexus/run.cjs impact "X" --direction upstream --repo .`
@@ -52,15 +46,13 @@ Repository: <name> (<path>)   Worktree: <path>   Index: <commit>, <n> behind HEA
 4. Assess risk and report to user, echoing repo/worktree/index identity
 ```
 
-> If "Index is stale" → run `node .gitnexus/run.cjs analyze` in terminal.
-> If `.gitnexus/run.cjs` is missing, replace `node .gitnexus/run.cjs` with `npx gitnexus` in the fallback commands.
 
 ## Checklist
 
 ```
 - [ ] list_repos {} — bind repo; explicit repo when >1 indexed, ask if ambiguous
 - [ ] impact({target, direction: "upstream"}) or CLI fallback to find dependents
-- [ ] Review d=1 items first (these WILL BREAK)
+- [ ] Review d=1 items first (check their contracts)
 - [ ] Check high-confidence (>0.8) dependencies
 - [ ] READ processes to check affected execution flows
 - [ ] detect_changes({scope: "all"}) or CLI fallback for pre-commit check
@@ -68,23 +60,9 @@ Repository: <name> (<path>)   Worktree: <path>   Index: <commit>, <n> behind HEA
 - [ ] Assess risk level and report, stating repo/worktree/index identity
 ```
 
-## Understanding Output
+## Interpreting impact
 
-| Depth | Risk Level       | Meaning                  |
-| ----- | ---------------- | ------------------------ |
-| d=1   | **WILL BREAK**   | Direct callers/importers |
-| d=2   | LIKELY AFFECTED  | Indirect dependencies    |
-| d=3   | MAY NEED TESTING | Transitive effects       |
-
-## Risk Assessment
-
-| Affected                       | Risk     |
-| ------------------------------ | -------- |
-| <5 symbols, few processes      | LOW      |
-| 5-15 symbols, 2-5 processes    | MEDIUM   |
-| >15 symbols or many processes  | HIGH     |
-| Critical path (auth, payments) | CRITICAL |
-| **Zero callers found**         | **UNKNOWN** |
+Direct callers deserve early inspection. Follow indirect paths where the changed behavior propagates. Confirm breakage with contracts, reachable examples or tests. Counts and graph distance inform prioritization. Warn about HIGH or CRITICAL before editing and investigate those paths.
 
 `UNKNOWN` is not a low rung on this scale — it means the walk could not answer.
 An empty caller set is equally consistent with "genuinely unused" and "the
@@ -93,12 +71,11 @@ dispatch, cross-language calls), so few-callers ⇒ LOW does **not** apply. The
 result carries a `riskNote` saying so. Confirm with a text search before
 treating the symbol as safe to change or delete.
 
-`risk` is the edit gate: warn on HIGH/CRITICAL and stop on UNKNOWN until the
-uncertainty is resolved. Within single-repo mode, compare File and symbol
+For UNKNOWN, resolve the uncertainty with source and tests before relying on the result. Within single-repo mode, compare File and symbol
 targets with local `riskSharedAxes` (direct/total only). Within group mode,
 compare only group results: their `riskSharedAxes` overlays resolved
 cross-repo crossings on that local value. Never use either field to waive the
-edit gate. Check `riskScale.unusedAxes` before comparing kinds: MCP File walks
+pre-edit risk warning. Check `riskScale.unusedAxes` before comparing kinds: MCP File walks
 omit process/module axes, while web Graph-RAG expands File targets to in-file
 symbols before enrichment.
 
@@ -115,11 +92,11 @@ impact({
   maxDepth: 3
 })
 
-→ d=1 (WILL BREAK):
+→ d=1 (verify direct callers):
   - loginHandler (src/auth/login.ts:42) [CALLS, 100%]
   - apiMiddleware (src/api/middleware.ts:15) [CALLS, 100%]
 
-→ d=2 (LIKELY AFFECTED):
+→ d=2 (inspect if behavior propagates):
   - authRouter (src/routes/auth.ts:22) [CALLS, 95%]
 ```
 
@@ -139,8 +116,7 @@ from.
 
 `partial: true` (a graph query failed) or `truncated: true` (the changed-symbol
 listing was capped) means the result is short of the truth, and reads like
-`UNKNOWN` above: a zero there means unseen, not unaffected. Re-run it rather
-than tick the pre-commit check.
+`UNKNOWN` above: a zero there means unseen, not unaffected. Verify affected changes using the actual diff and tests. Disclose the incomplete graph evidence.
 
 A wrong-worktree zero carries neither flag and is shape-identical to a genuine
 clean result, so confirm the checkout you edited is the one that was diffed
@@ -153,13 +129,13 @@ before treating an empty change set as a passed check.
    → total: 2 (my-app, billing-api) — both define validateUser, so bind explicitly
 
 1. impact({target: "validateUser", repo: "my-app", direction: "upstream"}) or `node .gitnexus/run.cjs impact "validateUser" --direction upstream --repo .`
-   → d=1: loginHandler, apiMiddleware (WILL BREAK)
-   → d=2: authRouter, sessionManager (LIKELY AFFECTED)
+   → d=1: loginHandler, apiMiddleware (verify direct callers)
+   → d=2: authRouter, sessionManager (inspect if behavior propagates)
 
 2. READ gitnexus://repo/my-app/processes
    → LoginFlow and TokenRefresh touch validateUser
 
-3. Risk: 2 direct callers, 2 processes = MEDIUM
+3. Scope: 2 direct callers and 2 processes. Test the changed validation behavior.
    Repository: my-app (/abs/path/my-app)  Worktree: same  Index: current
 ```
 
