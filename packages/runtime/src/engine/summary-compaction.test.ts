@@ -658,3 +658,76 @@ test("optional transcript chunk recall recovers a fact omitted from the task sum
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("public 8K context window compacts and continues with and without a leading short greeting turn", async () => {
+  const publicSettings = {
+    enabled: true,
+    strategy: "summarize",
+    threshold: 0.75,
+    keepRecentTurns: 4,
+    keepRecentTokens: 32_000,
+    maxOutputTokens: 8_192,
+  } satisfies NonNullable<AgentSessionOptions["compaction"]>;
+
+  // Calibrated so the legacy 882-token expanded prompt fails admission on both cases,
+  // while the compact <=465-token prompt compacts cleanly and lets the main turn continue.
+  const baseTurns: ModelMessage[] = [
+    { role: "user", content: "Review the build log" },
+    { role: "assistant", content: "build log entry ".repeat(1125) },
+    { role: "user", content: "Review the packaging log" },
+    { role: "assistant", content: "packaging log ".repeat(500) },
+  ];
+
+  for (const { label, prefix, minRemoved } of [
+    { label: "8K public config", prefix: [] as ModelMessage[], minRemoved: 2 },
+    {
+      label: "8K with leading short greeting turn",
+      prefix: [
+        { role: "user", content: "hello" },
+        { role: "assistant", content: "hi" },
+      ] as ModelMessage[],
+      minRemoved: 4,
+    },
+  ]) {
+    const directory = mkdtempSync(join(tmpdir(), "roll-summary-8k-"));
+    const store = new ThreadStore(directory);
+    const id = store.createThread();
+    store.appendMessages(id, [...prefix, ...baseTurns]);
+    let summaries = 0;
+    let streams = 0;
+    const model = new MockLanguageModelV4({
+      doGenerate: async () => {
+        summaries++;
+        return summaryResult("1. 当前目标：继续推进任务。\n5. 下一步：完成最终回答。");
+      },
+      doStream: async (params) => {
+        streams++;
+        return response(params, `ok:${label}`);
+      },
+    });
+    const session = persistedSession(store, id, {
+      model,
+      sources: [],
+      maxSteps: 1,
+      contextWindow: 8_192,
+      compaction: publicSettings,
+    });
+    try {
+      const events = await collect(session.send("continue"));
+      assertSuccess(events);
+      assert.equal(summaries, 1, `${label}: expected exactly one summary call`);
+      assert.equal(streams, 1, `${label}: expected main turn to continue after compaction`);
+      const compacted = events.find(
+        (event) => event.type === "context-compacted" && event.removed > 0,
+      );
+      assert.ok(
+        compacted?.type === "context-compacted" && compacted.removed >= minRemoved,
+        `${label}: expected at least ${String(minRemoved)} removed messages, got ${JSON.stringify(events)}`,
+      );
+    } finally {
+      await session.close();
+      store.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});

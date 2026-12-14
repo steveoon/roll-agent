@@ -376,7 +376,49 @@ test("summary request forwards output ceiling, reasoning and provider options", 
   assert.deepEqual(call.providerOptions, { test: { cache: "off" } });
 });
 
-test("summary preflight matches SDK accounting at the exact ceiling", async () => {
+test("summary prompt decouples soft target from hard ceiling and only scales down on tight budgets", async () => {
+  const systemText = (call: LanguageModelV4CallOptions): string => {
+    const system = call.prompt.find((message) => message.role === "system");
+    assert.ok(system?.role === "system");
+    return system.content;
+  };
+
+  for (const overrides of [
+    {},
+    { maxOutputTokens: 8_192 },
+    { maxOutputTokens: 12_288, contextWindow: 131_072 },
+    { maxOutputTokens: 32_768, contextWindow: 200_000 },
+  ]) {
+    const model = summaryModel();
+    await compactMessages(input({ model, ...overrides }));
+    const prompt = systemText(model.doGenerateCalls[0]!);
+    assert.ok(prompt.includes("约 4000 字符以内"));
+    assert.ok(!prompt.includes(String(MAX_TASK_SUMMARY_CHARS)));
+    assert.ok(prompt.includes("保留主语来源与边界"));
+  }
+
+  for (const { overrides, expectedTarget } of [
+    { overrides: { maxOutputTokens: 4_096 }, expectedTarget: 3_379 },
+    { overrides: { maxOutputTokens: 2_048 }, expectedTarget: 1_689 },
+    { overrides: { maxOutputTokens: 100 }, expectedTarget: 200 },
+    { overrides: { maxOutputTokens: 8_192, contextWindow: 16_384 }, expectedTarget: 3_379 },
+    { overrides: { maxOutputTokens: 8_192, contextWindow: 8_192 }, expectedTarget: 1_689 },
+  ]) {
+    const model = summaryModel();
+    await compactMessages(input({ model, ...overrides }));
+    const prompt = systemText(model.doGenerateCalls[0]!);
+    assert.ok(
+      prompt.includes(`约 ${String(expectedTarget)} 字符以内`),
+      `expected soft target ${String(expectedTarget)} for ${JSON.stringify(overrides)}`,
+    );
+  }
+
+  const maxAccepted = "s".repeat(MAX_TASK_SUMMARY_CHARS);
+  const result = await compactMessages(input({ model: summaryModel(maxAccepted) }));
+  assert.equal(result.summary, maxAccepted);
+});
+
+test("summary system prompt stays within legacy token budget and preflight matches SDK accounting at the exact ceiling", async () => {
   const messages: ModelMessage[] = [
     { role: "user", content: "turn-1" },
     { role: "assistant", content: "a".repeat(2_000) },
@@ -406,6 +448,17 @@ test("summary preflight matches SDK accounting at the exact ceiling", async () =
     );
     assert.equal(full.removed, 4);
     const actualCall = probeModel.doGenerateCalls[0]!;
+    const systemMsg = actualCall.prompt.find((message) => message.role === "system");
+    assert.ok(systemMsg?.role === "system");
+    const systemOnly = estimatePreparedRequest(
+      { prompt: [systemMsg] },
+      { provider: probeModel.provider, model: probeModel.modelId, window: 100_000 },
+      0,
+    );
+    assert.ok(
+      systemOnly.rawInputEstimate <= 465,
+      `summary system prompt overhead (${String(systemOnly.rawInputEstimate)}) should not exceed legacy 465 tokens`,
+    );
 
     const exact = estimatePreparedRequest(
       actualCall,
