@@ -1,5 +1,11 @@
 # @roll-agent/runtime
 
+## 1.13.1
+
+### Patch Changes
+
+- [#355](https://github.com/steveoon/roll-agent/pull/355) [`12d5a7a`](https://github.com/steveoon/roll-agent/commit/12d5a7a73dfda9df3f4819bcd492dca8e704c02c) Thanks [@steveoon](https://github.com/steveoon)! - 优化长对话上下文压缩摘要提示词与预算准入对齐：将 `MAX_TASK_SUMMARY_CHARS`（24,000 字符）保留为 schema 与历史会话兼容硬上限而不再写入提示词，改为默认 4,000 字符软目标并在小输出预算下自动下压；采用紧凑 5 栏从零重写骨架（控制静态提示词估算低于原版以保小窗口可用性），显式保留用户禁令/授权主语边界与易混工具链精确路径，并对齐 `sourceFits` 预检与 AI SDK 实际请求预算估算，降低多轮压缩后摘要持续膨胀触发 `maxOutputTokens` 截断或超时的风险。
+
 ## 1.13.0
 
 ### Minor Changes
