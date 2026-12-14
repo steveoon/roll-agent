@@ -249,10 +249,12 @@ function sourceFits(prefix: readonly ModelMessage[], input: CompactionInput): bo
         {
           role: "user",
           content: [{ type: "text", text: summaryPrompt(prefix, input) }],
+          // Aligns preflight field accounting with the AI SDK's transformed user message.
+          providerOptions: {},
         },
       ],
       maxOutputTokens: summaryOutputBudget(input),
-      responseFormat: { type: "text" },
+      toolChoice: { type: "auto" },
       ...(input.structuredOutputReasoning ? { reasoning: input.structuredOutputReasoning } : {}),
       ...(input.structuredOutputProviderOptions
         ? { providerOptions: input.structuredOutputProviderOptions }

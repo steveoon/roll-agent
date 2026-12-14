@@ -17,6 +17,7 @@ import {
   SUMMARY_ACK,
   type CompactionInput,
 } from "./compactor.ts";
+import { estimatePreparedRequest } from "./request-budget.ts";
 
 const STOP: LanguageModelV4FinishReason = { unified: "stop", raw: "stop" };
 const usage = {
@@ -373,6 +374,107 @@ test("summary request forwards output ceiling, reasoning and provider options", 
   assert.equal(call.maxOutputTokens, 333);
   assert.equal(call.reasoning, "none");
   assert.deepEqual(call.providerOptions, { test: { cache: "off" } });
+});
+
+test("summary preflight matches SDK accounting at the exact ceiling", async () => {
+  const messages: ModelMessage[] = [
+    { role: "user", content: "turn-1" },
+    { role: "assistant", content: "a".repeat(2_000) },
+    { role: "user", content: "turn-2" },
+    { role: "assistant", content: "b".repeat(2_000) },
+    { role: "user", content: "current" },
+    { role: "assistant", content: "now" },
+  ];
+  const maxOutputTokens = 512;
+
+  for (const extra of [
+    {},
+    {
+      structuredOutputReasoning: "low" as const,
+      structuredOutputProviderOptions: { openai: { reasoningEffort: "low" } },
+    },
+  ]) {
+    const probeModel = summaryModel();
+    const full = await compactMessages(
+      input({
+        messages,
+        model: probeModel,
+        maxOutputTokens,
+        contextWindow: 100_000,
+        ...extra,
+      }),
+    );
+    assert.equal(full.removed, 4);
+    const actualCall = probeModel.doGenerateCalls[0]!;
+
+    const exact = estimatePreparedRequest(
+      actualCall,
+      { provider: probeModel.provider, model: probeModel.modelId, window: 100_000 },
+      0,
+    ).rawInputEstimate;
+
+    // Locate the smallest contextWindow where availableInputCeiling >= exact.
+    const findWindowForCeiling = (targetCeiling: number): number => {
+      let lo = maxOutputTokens + 1;
+      let hi = 100_000;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        const ceiling =
+          estimatePreparedRequest(
+            actualCall,
+            { provider: probeModel.provider, model: probeModel.modelId, window: mid },
+            0,
+          ).availableInputCeiling ?? -1;
+        if (ceiling >= targetCeiling) hi = mid;
+        else lo = mid + 1;
+      }
+      return lo;
+    };
+
+    const exactWindow = findWindowForCeiling(exact);
+    const exactCeiling = estimatePreparedRequest(
+      actualCall,
+      { provider: probeModel.provider, model: probeModel.modelId, window: exactWindow },
+      0,
+    ).availableInputCeiling;
+    assert.equal(exactCeiling, exact);
+
+    // At the exact SDK ceiling, preflight allows the full prefix and SDK middleware must accept it.
+    const exactModel = summaryModel();
+    const exactResult = await compactMessages(
+      input({
+        messages,
+        model: exactModel,
+        maxOutputTokens,
+        contextWindow: exactWindow,
+        ...extra,
+      }),
+    );
+    assert.equal(exactResult.removed, 4);
+    assert.equal(exactModel.doGenerateCalls.length, 1);
+
+    // One token below the exact ceiling, preflight must back off cleanly instead of tripping middleware.
+    const tighterWindow = exactWindow - 1;
+    const tighterCeiling = estimatePreparedRequest(
+      actualCall,
+      { provider: probeModel.provider, model: probeModel.modelId, window: tighterWindow },
+      0,
+    ).availableInputCeiling;
+    assert.ok(tighterCeiling !== undefined && tighterCeiling < exact);
+
+    const backedOffModel = summaryModel();
+    const backedOff = await compactMessages(
+      input({
+        messages,
+        model: backedOffModel,
+        maxOutputTokens,
+        contextWindow: tighterWindow,
+        ...extra,
+      }),
+    );
+    assert.equal(backedOff.removed, 2);
+    assert.equal(backedOffModel.doGenerateCalls.length, 1);
+  }
 });
 
 test("legacy derived summaries remain recognizable without promoting them to new source facts", () => {
