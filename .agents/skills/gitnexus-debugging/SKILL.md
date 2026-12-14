@@ -1,23 +1,17 @@
 ---
 name: gitnexus-debugging
-description: "Use when the user is debugging a bug, tracing an error, or asking why something fails. Examples: \"Why is X failing?\", \"Where does this error come from?\", \"Trace this bug\""
+description: "Use GitNexus to trace a cross-module failure when graph context will help identify the execution path."
 ---
 
 # Debugging with GitNexus
 
-## When to Use
-
-- "Why is this function failing?"
-- "Trace where this error comes from"
-- "Who calls this method?"
-- "This endpoint returns 500"
-- Investigating bugs, errors, or unexpected behavior
+Use the index only for the intended repository and checkout. On stale, missing or incomplete results, verify against current source, actual diffs and relevant tests. Report gaps. Read-only work does not authorize installation or reindexing. For an authorized index refresh, use `analyze --index-only` to preserve local instructions and skills.
 
 ## Bind the repository first
 
 A root cause traced in the wrong repository is a wrong root cause.
 
-Call `list_repos {}` before the first tool call. With one indexed repository,
+Use `list_repos {}` to identify the target before relying on graph results. With one indexed repository,
 use the examples below as written. With more than one, pass `repo` on every
 call: an omitted `repo` normally errors, but under an MCP policy with a
 configured default it resolves to that default silently. If you cannot tell
@@ -33,6 +27,8 @@ diagnosis.
 
 ## Workflow
 
+Select the checks relevant to the change. Keep identity, preview and verification safeguards.
+
 ```
 0. list_repos {}                                          → Bind repo
 1. query({search_query: "<error or symptom>"})            → Find related execution flows
@@ -41,7 +37,6 @@ diagnosis.
 4. cypher({statement: "MATCH path..."})                 → Custom traces if needed
 ```
 
-> If "Index is stale" → run `node .gitnexus/run.cjs analyze` in terminal.
 
 ## Checklist
 

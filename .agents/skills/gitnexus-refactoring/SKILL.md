@@ -1,17 +1,11 @@
 ---
 name: gitnexus-refactoring
-description: "Use when the user wants to rename, extract, split, move, or restructure code safely. Examples: \"Rename this function\", \"Extract this into a module\", \"Refactor this class\", \"Move this to a separate file\""
+description: "Use for GitNexus-assisted cross-file refactoring, especially symbol renames, module extraction and dependency migration."
 ---
 
 # Refactoring with GitNexus
 
-## When to Use
-
-- "Rename this function safely"
-- "Extract this into a module"
-- "Split this service"
-- "Move this to a new file"
-- Any task involving renaming, extracting, splitting, or restructuring code
+Use the index only for the intended repository and checkout. On stale, missing or incomplete results, verify against current source, actual diffs and relevant tests. Report gaps. Read-only work does not authorize installation or reindexing. For an authorized index refresh, use `analyze --index-only` to preserve local instructions and skills.
 
 ## Bind the repository first
 
@@ -19,7 +13,7 @@ Refactoring writes to disk. `rename` with `dry_run: false` edits files in
 whichever repository was resolved, so binding identity here is a safety gate,
 not bookkeeping.
 
-Call `list_repos {}` before the first tool call. With one indexed repository,
+Use `list_repos {}` to identify the target before relying on graph results. With one indexed repository,
 use the examples below as written. With more than one, pass `repo` on every
 call: an omitted `repo` normally errors, but under an MCP policy with a
 configured default it resolves to that default silently. If you cannot tell
@@ -37,6 +31,8 @@ checkout and reports nothing changed, which reads as a verified refactor.
 
 ## Workflow
 
+Select the checks relevant to the change. Keep identity, preview and verification safeguards.
+
 ```
 0. list_repos {}                                  → Bind repo (and worktree)
 1. impact({target: "X", direction: "upstream"})  → Map all dependents
@@ -45,7 +41,6 @@ checkout and reports nothing changed, which reads as a verified refactor.
 4. Plan update order: interfaces → implementations → callers → tests
 ```
 
-> If "Index is stale" → run `node .gitnexus/run.cjs analyze` in terminal.
 
 ## Checklists
 

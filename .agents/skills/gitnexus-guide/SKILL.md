@@ -1,21 +1,15 @@
 ---
 name: gitnexus-guide
-description: "Use when the user asks about GitNexus itself — available tools, how to query the knowledge graph, MCP resources, graph schema, or workflow reference. Examples: \"What GitNexus tools are available?\", \"How do I use GitNexus?\""
+description: "Reference for GitNexus commands, MCP tools, resource addresses, schema and query semantics."
 ---
 
 # GitNexus Guide
 
 Quick reference for all GitNexus MCP tools, resources, and the knowledge graph schema.
 
-## Always Start Here
+## Choosing evidence
 
-For any task involving code understanding, debugging, impact analysis, or refactoring:
-
-1. **Read `gitnexus://repo/{name}/context`** — codebase overview + check index freshness
-2. **Match your task to a skill below** and **read that skill file**
-3. **Follow the skill's workflow and checklist**
-
-> If step 1 warns the index is stale, run `node .gitnexus/run.cjs analyze` in the terminal first.
+Use the index only for the intended repository and checkout. On stale, missing or incomplete results, verify against current source, actual diffs and relevant tests. Report gaps. Read-only work does not authorize installation or reindexing. For an authorized index refresh, use `analyze --index-only` to preserve local instructions and skills.
 
 ## Skills
 

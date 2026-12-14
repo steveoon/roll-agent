@@ -1,17 +1,11 @@
 ---
 name: gitnexus-exploring
-description: "Use when the user asks how code works, wants to understand architecture, trace execution flows, or explore unfamiliar parts of the codebase. Examples: \"How does X work?\", \"What calls this function?\", \"Show me the auth flow\""
+description: "Use GitNexus for architecture exploration and cross-component call paths when the project has a relevant index."
 ---
 
 # Exploring Codebases with GitNexus
 
-## When to Use
-
-- "How does authentication work?"
-- "What's the project structure?"
-- "Show me the main components"
-- "Where is the database logic?"
-- Understanding code you haven't seen before
+Use the index only for the intended repository and checkout. On stale, missing or incomplete results, verify against current source, actual diffs and relevant tests. Report gaps. Read-only work does not authorize installation or reindexing. For an authorized index refresh, use `analyze --index-only` to preserve local instructions and skills.
 
 ## Bind the repository first
 
@@ -27,6 +21,8 @@ the bound repository and index freshness alongside your explanation.
 
 ## Workflow
 
+Select the checks relevant to the change. Keep identity, preview and verification safeguards.
+
 ```
 1. list_repos {} or READ gitnexus://repos                          → Discover indexed repos
 2. READ gitnexus://repo/{name}/context             → Codebase overview, check staleness
@@ -35,7 +31,6 @@ the bound repository and index freshness alongside your explanation.
 5. READ gitnexus://repo/{name}/process/{name}      → Trace full execution flow
 ```
 
-> If step 2 says "Index is stale" → run `node .gitnexus/run.cjs analyze` in terminal.
 
 ## Checklist
 
