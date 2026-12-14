@@ -18,4 +18,5 @@
 
 ## 使用与回查
 
-用户操作、分块参数和旧会话使用方式见 [长对话压缩与历史回查](../how-to-context-compaction.md)。
+- 用户操作、分块参数和旧会话使用方式见 [长对话压缩与历史回查](../how-to-context-compaction.md)。
+- 影响长上下文、摘要、回查或工具上下文裁剪的改动，按 [长任务 Harness 评测标准](../../benchmarks/long-context/README.md) 进行配对 A/B 评估（运行产物统一写入 `.gitignore` 忽略的 `outputs/long-context/`）。

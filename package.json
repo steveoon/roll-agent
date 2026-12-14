@@ -26,6 +26,8 @@
     "perf:chat": "python3 benchmarks/chat-pty/benchmark.py",
     "perf:chat:test": "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s benchmarks/chat-pty -p 'test_*.py'",
     "perf:chat:check": "python3 benchmarks/chat-pty/benchmark.py --samples 1 --check",
+    "eval:long-context": "node --disable-warning=ExperimentalWarning --experimental-strip-types --experimental-sqlite benchmarks/long-context/runner.ts",
+    "eval:long-context:test": "node --experimental-strip-types --experimental-sqlite --test benchmarks/long-context/runner.test.ts",
     "changeset": "changeset",
     "version-packages": "changeset version",
     "release-packages": "node scripts/release-packages.mjs",

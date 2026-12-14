@@ -28,6 +28,7 @@
 | 包职责、宿主边界、Agent 注册/集成、SDK 公开契约 | [架构与宿主集成](docs/engineering/architecture.md) |
 | 调度状态机、claim/lease、重试/超时、进程树、daemon/service、schedule 命令 | [Scheduler 工程约定](docs/engineering/scheduler.md) |
 | 压缩预算、摘要、checkpoint、历史回查、旧会话与协议兼容 | [上下文压缩契约](docs/engineering/context-compaction.md) |
+| 长任务上下文、摘要、提示词或工具裁剪改动的 A/B 效果回归评估 | [长任务 Harness 评测标准](benchmarks/long-context/README.md) |
 | Sampling、Skills、system prompt、工作区指令、Tool Batch、资源锁 | [Chat 与工具执行](docs/engineering/chat-and-tools.md) |
 | 配置发现/迁移、ask 提参、CLI 交互/懒加载、Agent 启动、workspace 依赖 | [Core 接线](docs/engineering/core-integration.md) |
 | 发布、打包、workflow 权限、依赖供应链策略或 npm 发布清单 | [发布供应链约束](docs/engineering/release.md) |
