@@ -334,6 +334,7 @@ test("P0 regression: Track A request budget metrics use authoritative Runtime st
       const a = shortReplyRun.output.trackA[index]!;
       const b = hugeReplyRun.output.trackA[index]!;
       assert.equal(a.outcome, "continued");
+      assert.deepEqual(a.mainFinishReasons, ["stop"]);
       assert.equal(b.outcome, "continued");
       assert.equal(a.preCompactMainEstimate, b.preCompactMainEstimate);
       assert.equal(a.postCompactMainEstimate, b.postCompactMainEstimate);
@@ -1168,5 +1169,42 @@ test("sanitization gate: tracked benchmarks/long-context files contain no local 
         `Tracked file benchmarks/long-context/${rel} violated sanitization rule: ${rule.name}`,
       );
     }
+  }
+});
+
+test("progress cases keep the same archived prefix and deliver distinct active results after SQLite reopen", async () => {
+  const root = mkdtempSync(join(tmpdir(), "roll-eval-progress-"));
+  try {
+    const capture = { streamPrompts: [] as string[], streamTools: [] as string[] };
+    const { output } = await runLongContextBenchmark({
+      label: "progress",
+      provider: "mock",
+      modelId: "mock",
+      model: createDeterministicMockModel({ capture }),
+      profile: "progress",
+      tracks: ["b", "c"],
+      runsPerProbe: 1,
+      includeTempZeroAnchor: false,
+      maxOutputTokens: 4096,
+      contextWindow: 131072,
+      timeoutMs: 30000,
+      outputDir: root,
+    });
+    assert.equal(output.trackB.length, 3);
+    assert.ok(output.trackB.every((item) => item.keptMessagesMatched && item.committedCount === 1));
+    assert.deepEqual(
+      output.trackC.map((item) => item.status),
+      ["executed", "executed", "executed"],
+    );
+    assert.equal(capture.streamPrompts.length, 3);
+    assert.match(
+      capture.streamPrompts[0]!,
+      /job 731 exited 0.*verify src\/codec.ts passed eslint/u,
+    );
+    assert.match(capture.streamPrompts[1]!, /job 731 exited 1 \(failed\)/u);
+    assert.match(capture.streamPrompts[2]!, /wrote src\/codec.ts.*eslint 验证后再次写入/u);
+    assert.doesNotMatch(capture.streamPrompts[2]!, /verify src\/codec.ts passed eslint/u);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

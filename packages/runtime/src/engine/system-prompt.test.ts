@@ -308,6 +308,8 @@ test("提供 fileToolIds 时注入文件工具纪律", () => {
   assert.match(prompt, /先用 roll__read_file/u);
   assert.match(prompt, /edits 数组/u);
   assert.match(prompt, /无需再次读取确认/u);
+  assert.match(prompt, /优先复用已读原文/u);
+  assert.match(prompt, /含 Shell.*复用.*变化或存疑时补验/u);
   assert.match(
     prompt,
     /在文件中搜索内容用 roll__grep（结果行号可直接用作 roll__read_file 的 offset），按文件名找文件用 roll__glob/u,

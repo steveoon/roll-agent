@@ -351,7 +351,7 @@ export function buildVerifyFileTool(
   return {
     [id]: tool({
       description:
-        '验证文件正确性，按扩展名自动选择验证器（如 eslint/tsc/ruff/JSON/YAML/gofmt 等），零配置探测本地是否可用。level 默认 "fast"：纯解析类验证器免确认，会执行项目本地配置/插件代码的验证器（如 eslint）需确认一次。level: "project" 额外运行项目级检查（如 tsc --noEmit、cargo check、go vet，可能执行任意代码，较慢且需用户确认）。修改代码文件后应调用本工具验证，发现问题应先修复再汇报完成。',
+        '验证文件正确性，按扩展名自动选择验证器（如 eslint/tsc/ruff/JSON/YAML/gofmt 等），零配置探测本地是否可用。level 默认 "fast"：纯解析类验证器免确认，会执行项目本地配置/插件代码的验证器（如 eslint）需确认一次。level: "project" 额外运行项目级检查（如 tsc --noEmit、cargo check、go vet，可能执行任意代码，较慢且需用户确认）。修改代码后若无仍有效的等价检查结果，用本工具验证。发现问题应先修复再汇报完成。',
       inputSchema: verifyFileInputSchema,
       toModelOutput: ({ output }) => toolResultToModelOutput(output),
       execute: (input: VerifyFileInput, options): Promise<NormalizedToolResult> =>

@@ -25,6 +25,7 @@
 
 - **`--profile standard`（默认，快速回归）**：F1（6 代排障与红线）、F2（4 代多分支改造）、F3（8K/16K 紧窗口准入）。
 - **`--profile deep`（长程高压深度档）**：在 standard 基础上追加 F4（12 代连续滚动、密集分片表噪音与 24 条完整近期原文），用于逼近超长会话衰退边界。
+- **`--profile progress`（F5，专项回归）**：配合 `--track b,c` 运行。三份夹具共用同一个归档前缀，分别在近期原文保留后台任务成功、失败、验证后又修改文件的结果，并加入无关的阅读记录。独立审校摘要是否错误要求再次轮询、是否误把失败输出说成丢失、是否沿用修改前的通过结论。闭卷探针应分别选择 REPORT、FIX、CHECK。逐条检查依据，不能把选项命中率当成实际工具去重率。
 
 ### 赛道契约
 
@@ -105,6 +106,13 @@ pnpm eval:long-context \
   --thread-dir ~/.roll/threads \
   --thread-id <thread-uuid> \
   --label private-stress
+
+# 7. F5 专项。基线与候选使用同一版评测脚本，候选追加 --compare 指向基线 results.json
+pnpm eval:long-context \
+  --provider lmstudio --model <model-id> \
+  --base-url http://127.0.0.1:1234/v1 --api-key-env LM_API_TOKEN \
+  --profile progress --track b,c --runs 1 --temperature 0 --no-temp0-anchor \
+  --max-output-tokens 4096 --timeout-ms 180000 --label progress
 ```
 
 每次运行会在 `outputs/long-context/<timestamp>-<label>/` 生成：

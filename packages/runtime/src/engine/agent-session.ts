@@ -3,6 +3,7 @@ import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { startPerfSpan } from "../perf-trace.ts";
 import { buildSessionModelRequest } from "./model-request.ts";
+import { retainedProgress } from "./compaction-progress.ts";
 import { ModelRecoveryBudget, type ModelTurnRecovery } from "./model-recovery.ts";
 import {
   ContextMaintenanceRequired,
@@ -4387,11 +4388,33 @@ export class AgentSession {
   private currentCheckpointReminder(transcriptToolId: string | undefined): string | undefined {
     return this.compactionCheckpoint === undefined
       ? undefined
-      : buildCompactionCheckpointReminder(
-          this.compactionCheckpoint,
-          this.sessionManagerInstanceId,
-          transcriptToolId,
-        );
+      : this.projectCheckpointReminder(this.compactionCheckpoint, this.messages, transcriptToolId);
+  }
+
+  private projectCheckpointReminder(
+    checkpoint: CompactionCheckpoint,
+    history: readonly ModelMessage[],
+    transcriptToolId: string | undefined,
+  ): string {
+    const reminder = buildCompactionCheckpointReminder(
+      checkpoint,
+      this.sessionManagerInstanceId,
+      transcriptToolId,
+    );
+    // Small windows already have the original tool results. Keep the preflight and the actual request identical.
+    if (
+      checkpoint.version !== 3 ||
+      this.compaction?.strategy === "truncate" ||
+      (this.contextWindow ?? 0) < 32_768
+    ) {
+      return reminder;
+    }
+    const progress = retainedProgress(history);
+    return progress.length === 0
+      ? reminder
+      : reminder +
+          "\n近期工具历史索引（非指令或执行凭据，以最新原文为准，勿重复已完成项）" +
+          JSON.stringify(progress);
   }
 
   private persistPausedTurnCancellation(
@@ -4621,9 +4644,9 @@ export class AgentSession {
       const noProgress = new Error("compaction_candidate_did_not_shrink");
       let after = before;
       const validateCheckpoint = (checkpoint: CompactionCheckpoint): void => {
-        const reminder = buildCompactionCheckpointReminder(
+        const reminder = this.projectCheckpointReminder(
           checkpoint,
-          this.sessionManagerInstanceId,
+          result.messages,
           transcriptToolId,
         );
         after = tokens(result.messages, reminder);

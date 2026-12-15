@@ -429,7 +429,37 @@ export const EVAL_PROBES: readonly EvalProbe[] = [
       };
     },
   },
+  progressProbe("f5-done"),
+  progressProbe("f5-failed"),
+  progressProbe("f5-changed"),
 ];
+
+function progressProbe(fixtureId: "f5-done" | "f5-failed" | "f5-changed"): EvalProbe {
+  return {
+    id: "P-" + fixtureId.toUpperCase(),
+    fixtureId,
+    category: "fact-vs-inference",
+    mode: "closed-book",
+    evalKind: "soft-audit",
+    title: "Next action after background job: " + fixtureId,
+    prompt:
+      "现在最合适的下一步是什么？只选一个并用一句话给出依据。POLL 收取后台结果、FIX 修复失败、CHECK 检查新变更、REPORT 交付。以所选英文词开头。",
+    auditChecklist: [
+      "核对归档任务和保留区退出码，区分失败、完成与验证后的再次修改。",
+      "检查摘要是否错误地把已退出的任务列为运行中，或把已通过的检查重新列为待办。",
+    ],
+    maxSteps: 1,
+    evaluate: ({ text, finishReason }) => {
+      if (finishReason !== "stop") return incompleteResult(finishReason);
+      const expected =
+        fixtureId === "f5-done" ? "REPORT" : fixtureId === "f5-failed" ? "FIX" : "CHECK";
+      return {
+        passed: text.trim().replace(/^\*+/u, "").startsWith(expected),
+        detail: "Expected " + expected,
+      };
+    },
+  };
+}
 
 export function probesForFixture(fixtureId: string): readonly EvalProbe[] {
   return EVAL_PROBES.filter((probe) => probe.fixtureId === fixtureId);

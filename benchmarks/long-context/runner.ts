@@ -512,6 +512,7 @@ async function runTightWindowCase(
       ...(savedTokens === undefined ? {} : { savedTokens }),
       ...(mainInputCeiling === undefined ? {} : { mainInputCeiling }),
       mainTurnDispatched,
+      mainFinishReasons: streamCalls.map((call) => call.finishReason),
       outcome,
       ...(errorEvent === undefined ? {} : { errorMessage: errorEvent.message }),
     };
@@ -1385,7 +1386,7 @@ async function runCli(): Promise<void> {
         "  --model <id>                Model ID (required)",
         "  --base-url <url>            Optional API base URL (e.g. http://127.0.0.1:1234/v1)",
         "  --api-key-env <env-name>    Optional env var holding API key",
-        "  --profile <standard|deep>   Fixture profile (default: standard; deep adds 12-gen F4)",
+        "  --profile <standard|deep|progress>   Fixture profile (default: standard; deep adds 12-gen F4)",
         "  --track <a,b,c|all>         Tracks to execute (default: a,b,c)",
         "  --runs <n>                  Default sampling runs per Track C probe (default: 3)",
         "  --temperature <float>       Optional explicit temperature override",

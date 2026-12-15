@@ -12,7 +12,7 @@ export type EvalSessionOptions = AgentSessionOptions;
 export const EVAL_TRACKS = ["a", "b", "c"] as const;
 export type EvalTrack = (typeof EVAL_TRACKS)[number];
 
-export const EVAL_PROFILES = ["standard", "deep"] as const;
+export const EVAL_PROFILES = ["standard", "deep", "progress"] as const;
 export type EvalProfile = (typeof EVAL_PROFILES)[number];
 
 export const PROBE_MODES = ["closed-book", "transcript-recall"] as const;
@@ -131,6 +131,7 @@ export interface TrackACaseResult {
   readonly savedTokens?: number;
   readonly mainInputCeiling?: number;
   readonly mainTurnDispatched: boolean;
+  readonly mainFinishReasons?: readonly string[];
   readonly outcome: "continued" | "compacted_only" | "budget_unrecoverable" | "error";
   readonly errorMessage?: string;
 }
