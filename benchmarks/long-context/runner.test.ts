@@ -1213,8 +1213,7 @@ test("progress cases keep the same archived prefix and deliver distinct active r
 });
 
 test("F6 resolves both originals in two calls, with bounded keyword, rewrite and browse at 5/21/100 generations", async () => {
-  const { seedHistory, requirements, hasOriginal, correctCodes, summarize } =
-    await import("./f6-recall.ts");
+  const { seedHistory, requirements, hasOriginal, summarize } = await import("./f6-recall.ts");
   const { executeTranscriptTool } =
     await import("../../packages/runtime/src/tool-bridge/transcript-tool.ts");
   const dir = mkdtempSync(join(tmpdir(), "roll-recall-test-"));
@@ -1289,11 +1288,22 @@ test("F6 resolves both originals in two calls, with bounded keyword, rewrite and
         store.close();
       }
     }
-    assert.ok(correctCodes("PINE-742 MOSS-193 MOSS-193", requirements));
-    assert.ok(!correctCodes("MOSS-193 PINE-742", requirements));
-    assert.ok(!correctCodes("PINE-742 MOSS-193 OTHER-1", requirements));
     assert.throws(() => summarize([], 3), /Incomplete/u);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F6 rejects partial codes, extra codes and answers contradicted by a quote", async () => {
+  const { requirements, correctCodes } = await import("./f6-recall.ts");
+  assert.ok(correctCodes(" PINE-742\nMOSS-193 ", requirements));
+  for (const text of [
+    "MOSS-193 PINE-742",
+    "PINE-742 MOSS-193 MOSS-193",
+    "PINE-742X MOSS-193abc",
+    "引用 PINE-742 和 MOSS-193，最终答案：MOSS-193、PINE-742",
+    "非 PINE-742，非 MOSS-193，答案未知",
+  ]) {
+    assert.equal(correctCodes(text, requirements), false, text);
   }
 });

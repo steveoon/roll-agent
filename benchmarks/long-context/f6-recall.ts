@@ -102,6 +102,13 @@ export function hasOriginal(
   });
 }
 
+function question(probe: (typeof cases)[number]) {
+  return (
+    probe.question +
+    " 必须调用 roll__transcript 核实原文。仅输出编号本身，多个按提问顺序用空格分隔，不加说明、引号或 Markdown。找不到只答未知。"
+  );
+}
+
 async function sample(model: EvalModel, depth: number, probe: (typeof cases)[number]) {
   const dir = mkdtempSync(join(tmpdir(), "roll-f6-"));
   const store = new ThreadStore(dir);
@@ -140,12 +147,7 @@ async function sample(model: EvalModel, depth: number, probe: (typeof cases)[num
     let error = false;
     const start = performance.now();
     try {
-      for await (const e of session.send(
-        probe.question +
-          (probe.id === "synonyms"
-            ? " 必须调用 roll__transcript 核实原文，只答编号；找不到就答未知。"
-            : " 必须调用 roll__transcript 核实原文，只答验收码；找不到就答未知。"),
-      )) {
+      for await (const e of session.send(question(probe))) {
         if (e.type === "tool-call") inputs.push(e.input);
         if (e.type === "tool-result" && e.outcome?.kind === "invalid_input") invalid++;
         if (e.type === "message-finish") text = e.text;
@@ -188,8 +190,7 @@ async function sample(model: EvalModel, depth: number, probe: (typeof cases)[num
 type Sample = Awaited<ReturnType<typeof sample>>;
 
 export function correctCodes(text: string, targets: typeof requirements) {
-  const codes = [...new Set(text.match(/[A-Z]+-\d+/gu))];
-  return codes.join(",") === targets.map((t) => t.code).join(",");
+  return text.trim().replace(/\s+/gu, " ") === targets.map((t) => t.code).join(" ");
 }
 
 // Grade both arms with the same scorer, including the original response and
@@ -278,7 +279,7 @@ async function cli() {
         modelId,
         runs,
         depth,
-        cases: probes,
+        cases: probes.map((probe) => ({ ...probe, question: question(probe) })),
         stages: Array.from({ length: depth }, (_, i) => stageMessages(i + 1)),
         temperature: 0,
         maxSteps: 4,
