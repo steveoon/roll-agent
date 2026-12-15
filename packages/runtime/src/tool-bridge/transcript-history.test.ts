@@ -98,19 +98,26 @@ test("a missing or corrupt parent does not silently redirect a lookup", () => {
     f.commit([user("old")]);
     const middle = f.commit([user("middle")]);
     const head = f.commit([user("latest")]);
-    const lookup = () => f.read(head.id, { checkpointId: head.id, scope: "ancestry", sequence: 0 });
+    const assertRejected = () => {
+      for (const input of [{ sequence: 0 }, { query: "latest" }]) {
+        assert.equal(
+          f.read(head.id, { checkpointId: head.id, scope: "ancestry", ...input }).outcome.kind,
+          "invalid_input",
+        );
+      }
+    };
     f.db
       .prepare(
         "UPDATE compaction_checkpoints SET checkpoint_json = json_set(checkpoint_json,'$.previousCheckpointId',?) WHERE id=?",
       )
       .run(head.id, middle.id);
-    assert.equal(lookup().outcome.kind, "invalid_input");
+    assertRejected();
     f.db
       .prepare("UPDATE compaction_checkpoints SET checkpoint_json = 'broken' WHERE id=?")
       .run(middle.id);
-    assert.equal(lookup().outcome.kind, "invalid_input");
+    assertRejected();
     f.db.prepare("DELETE FROM compaction_checkpoints WHERE id=?").run(middle.id);
-    assert.equal(lookup().outcome.kind, "invalid_input");
+    assertRejected();
   } finally {
     f.close();
   }
@@ -225,18 +232,51 @@ test("only original user text participates in redacted ranking and bounded brows
         .kind,
       "invalid_input",
     );
-    f.db
-      .prepare(
-        "UPDATE transcript_messages SET message_json='private-marker' WHERE thread_id=? AND sequence=0",
-      )
-      .run(f.id);
-    for (const lookup of [
-      options,
-      { checkpointId: head.id, scope: "ancestry" as const, sequence: 0 },
-    ]) {
-      const failed = f.read(head.id, lookup);
-      assert.equal(failed.outcome.kind, "invalid_input");
-      assert.doesNotMatch(JSON.stringify(failed), /private-marker/u);
+  } finally {
+    f.close();
+  }
+});
+
+test("damaged user messages are skipped within the same window, exact reads stay strict", () => {
+  const f = fixture();
+  try {
+    f.commit([user("healthy-old"), user("bad-json"), user("bad-role")]);
+    const head = f.commit([user("healthy-new")]);
+    const update = f.db.prepare(
+      "UPDATE transcript_messages SET message_json=? WHERE thread_id=? AND sequence=?",
+    );
+    update.run("private-marker", f.id, 1);
+    update.run(JSON.stringify({ role: "assistant", content: "private-marker" }), f.id, 2);
+    const base = { checkpointId: head.id, scope: "ancestry" } as const;
+    for (const request of [{ role: "user" as const }, { query: "healthy" }]) {
+      const result = f.read(head.id, { ...base, ...request });
+      assert.equal(result.outcome.kind, "success");
+      const page = searchPage.extend({ skippedInvalid: z.number() }).parse(result.raw);
+      assert.equal(page.skippedInvalid, 2);
+      assert.deepEqual(
+        page.entries.map((e) => e.sequence),
+        [3, 0],
+      );
+      assert.doesNotMatch(JSON.stringify(result), /private-marker/u);
+    }
+    assert.match(JSON.stringify(f.read(head.id, { ...base, sequence: 0 }).raw), /healthy-old/u);
+    const failed = f.read(head.id, { ...base, sequence: 1 });
+    assert.equal(failed.outcome.kind, "invalid_input");
+    assert.doesNotMatch(JSON.stringify(failed), /private-marker/u);
+  } finally {
+    f.close();
+  }
+});
+
+test("Unicode case changes do not displace literal query snippets", () => {
+  const f = fixture();
+  try {
+    const head = f.commit([user("İ".repeat(88) + "地图 Roll.[x]")]);
+    for (const query of ["地图", "ROLL.[X]"]) {
+      const page = searchPage.parse(
+        f.read(head.id, { checkpointId: head.id, scope: "ancestry", query }).raw,
+      );
+      assert.match(page.entries[0]!.snippet, /地图 Roll/u);
     }
   } finally {
     f.close();

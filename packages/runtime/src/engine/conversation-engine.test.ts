@@ -1444,6 +1444,58 @@ test("ConversationEngine 原子提交 checkpoint，并在 resume 时注入受控
   }
 });
 
+test("multipart transcript search redacts each block before matching, delivery and persistence", async () => {
+  const dir = tempDir();
+  const store = new ThreadStore(dir);
+  const id = store.createThread();
+  const messages: ModelMessage[] = [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: '日志 password="unfinished' },
+        { type: "text", text: 'password="private-marker"' },
+      ],
+    },
+  ];
+  store.appendMessages(id, messages);
+  const head = store.commitCompaction(id, {
+    expectedActiveMessages: messages,
+    expectedLatestCheckpointId: undefined,
+    messages: [],
+    summary: "archive",
+  });
+  const model = toolThenDoneModel("roll__transcript", {
+    checkpointId: head.id,
+    scope: "ancestry",
+    query: "日志",
+  });
+  const engine = createEngine({
+    config: runtimeFixtureConfig({}),
+    model,
+    store,
+    sources: [],
+    skillLibrary: null,
+    workspaceInstructions: null,
+  });
+  try {
+    const session = await engine.resumeSession(id);
+    await drain(session.send("查日志"));
+    const delivered = model.doStreamCalls[1]?.prompt.filter((m) => m.role === "tool");
+    const persisted = store
+      .listTranscriptMessages(id, { afterSequence: 0 })
+      .filter((m) => m.message.role === "tool");
+    for (const result of [delivered, persisted]) {
+      assert.match(JSON.stringify(result), /日志 password=\[redacted\]/u);
+      assert.doesNotMatch(JSON.stringify(result), /private-marker|unfinished/u);
+    }
+    await session.close();
+  } finally {
+    await engine.dispose();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("ConversationEngine 连续压缩记录近期 typed Tool state 并保留完整执行账本", async () => {
   const dir = tempDir();
   try {

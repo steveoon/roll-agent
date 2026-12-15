@@ -65,7 +65,7 @@ runtime:
 {"checkpointId":"<checkpoint UUID>","scope":"ancestry","role":"user","query":"地图 配色"}
 ```
 
-每页默认 5 条，`limit` 最大 10。先用不超过 200 字符的原文片段定位，再用候选的 `checkpointId` 和 `sequence` 读原话。保留原查询并把 `nextCursor` 作为 `cursor` 继续，即使本页为空也可能有更早的记录。每窗最多扫描 500 条、2 MiB 用户消息，单条超限会计入 `skippedOversize`。查不到不代表没有提出过该需求。
+每页默认 5 条，`limit` 最大 10。先用不超过 200 字符的原文片段定位，再用候选的 `checkpointId` 和 `sequence` 读原话。保留原查询并把 `nextCursor` 作为 `cursor` 继续，即使本页为空也可能有更早的记录。每窗最多扫描 500 条、2 MiB 用户消息，单条超限会计入 `skippedOversize`。检索时跳过无法解析的用户消息，并在 `skippedInvalid` 中报告条数。检查点链损坏或越界时仍拒绝读取。查不到不代表没有提出过该需求。
 
 ### 单代读取
 

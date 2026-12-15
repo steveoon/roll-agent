@@ -756,12 +756,13 @@ test("SDK exposes ancestry search only to capable sessions and rejects invalid c
         checkpointId: CHECKPOINT_ID,
         completeness: "complete",
         skipped: 0,
+        skippedInvalid: 0,
         candidates: [
           {
             checkpointId: CHECKPOINT_ID,
             generation: 1,
             sequence: 0,
-            text: "地图 color password=private-marker",
+            textParts: ["地图 color password=private-marker"],
           },
         ],
       };

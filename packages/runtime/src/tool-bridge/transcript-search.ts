@@ -1,6 +1,11 @@
 import type { TranscriptHistoryReader } from "../store/transcript-history.ts";
 import type { TranscriptToolInput } from "./transcript-tool.ts";
 
+// Match literals on the original string so case conversion cannot move snippet offsets.
+function literal(value: string) {
+  return new RegExp(value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "iu");
+}
+
 // Rank only the bounded, redacted window. A cursor identifies the same upper
 // sequence and rank, then advances to older windows. Never store search state.
 export function searchUserHistory(
@@ -10,8 +15,9 @@ export function searchUserHistory(
 ) {
   const [upper, rank] = input.cursor?.split(":") ?? ["start", "0"];
   const offset = Number(rank);
-  const query = input.query?.toLowerCase();
-  const terms = [...new Set(query?.split(/[\s,，、|]+/u).filter(Boolean))];
+  const query = input.query;
+  const words = query?.split(/[\s,，、|]+/u).filter(Boolean) ?? [];
+  const terms = [...new Map(words.map((word) => [word.toLowerCase(), word])).values()];
   if (query && (!terms.length || terms.length > 12)) throw new Error("query 需要 1 至 12 个关键词");
   // Partial Chinese overlaps can suggest a rewrite, but never outrank a
   // literal hit. Bound the extra work independently of the query length.
@@ -24,6 +30,8 @@ export function searchUserHistory(
         ),
     ),
   ].slice(0, 24);
+  const phrase = query ? literal(query) : undefined;
+  const patterns = terms.map(literal);
   const page = history({
     kind: "users",
     checkpointId: input.checkpointId,
@@ -37,14 +45,14 @@ export function searchUserHistory(
   // Defer repeats to later ranks without losing a sequence or its exact text.
   const seen = new Set<string>();
   for (const candidate of page.candidates) {
-    const text = redact(candidate.text);
-    const haystack = text.toLowerCase();
-    const exact = query ? haystack.indexOf(query) : -1;
-    const positions = terms.map((term) => haystack.indexOf(term)).filter((pos) => pos >= 0);
+    // A dangling quote in one text part must not affect redaction of the next.
+    const text = candidate.textParts.map(redact).join("\n");
+    const exact = phrase ? text.search(phrase) : -1;
+    const positions = patterns.map((pattern) => text.search(pattern)).filter((pos) => pos >= 0);
     const partial = Boolean(query && !positions.length);
     if (partial) {
       for (const pair of pairs) {
-        const pos = haystack.indexOf(pair);
+        const pos = text.indexOf(pair);
         if (pos >= 0) positions.push(pos);
       }
       if (!positions.length) continue;
@@ -56,7 +64,7 @@ export function searchUserHistory(
         : positions.length;
     let score = relevance;
     if (!query) {
-      const template = haystack.replace(/\d+/gu, "#").replace(/\s+/gu, " ").trim();
+      const template = text.toLowerCase().replace(/\d+/gu, "#").replace(/\s+/gu, " ").trim();
       if (seen.has(template)) score = -1;
       seen.add(template);
     }
@@ -85,5 +93,6 @@ export function searchUserHistory(
     ...(nextCursor ? { nextCursor } : {}),
     completeness: page.completeness,
     skippedOversize: page.skipped,
+    ...(page.skippedInvalid ? { skippedInvalid: page.skippedInvalid } : {}),
   };
 }

@@ -27,7 +27,7 @@ export interface TranscriptOwner {
 
 interface UserCandidate extends TranscriptOwner {
   readonly sequence: number;
-  readonly text: string;
+  readonly textParts: readonly string[];
 }
 
 export interface TranscriptUserWindow {
@@ -35,6 +35,7 @@ export interface TranscriptUserWindow {
   readonly candidates: readonly UserCandidate[];
   readonly nextThrough?: number;
   readonly skipped: number;
+  readonly skippedInvalid: number;
   readonly completeness: ReturnType<ThreadStore["getTranscriptCompleteness"]>;
 }
 export type TranscriptHistoryResult = TranscriptOwner | TranscriptUserWindow;
@@ -168,11 +169,13 @@ function scanUsers(
   let remainingRows = MAX_USER_SCAN_ROWS;
   let remainingBytes = MAX_USER_SCAN_BYTES;
   let skipped = 0;
+  let skippedInvalid = 0;
   let completeness = store.getTranscriptCompleteness(threadId);
   const window = (nextThrough?: number): TranscriptUserWindow => ({
     checkpointId: anchor,
     candidates,
     skipped,
+    skippedInvalid,
     completeness,
     ...(nextThrough === undefined ? {} : { nextThrough }),
   });
@@ -215,28 +218,35 @@ function scanUsers(
       remainingBytes -= bytes;
       const value = fetchMessage.get(threadId, sequence)?.message_json;
       if (typeof value !== "string") throw new Error(unavailable);
+      // Only skip unreadable messages. Checkpoint and database failures must propagate.
       let raw: unknown;
       try {
         raw = JSON.parse(value);
       } catch {
-        throw new Error(unavailable);
+        skippedInvalid++;
+        continue;
       }
       const parsed = modelMessageSchema.safeParse(raw);
-      if (!parsed.success || parsed.data.role !== "user") throw new Error(unavailable);
+      if (!parsed.success || parsed.data.role !== "user") {
+        skippedInvalid++;
+        continue;
+      }
       const content = parsed.data.content;
-      const text =
+      const textParts =
         typeof content === "string"
-          ? content
-          : content
-              .filter((p) => p.type === "text")
-              .map((p) => p.text)
-              .join("\n");
-      if (!text.trim() || readCompactionSummaryPayload(text) !== undefined) continue;
+          ? [content]
+          : content.filter((p) => p.type === "text").map((p) => p.text);
+      if (
+        !textParts.some((part) => part.trim()) ||
+        readCompactionSummaryPayload(textParts[0] ?? "") !== undefined
+      ) {
+        continue;
+      }
       candidates.push({
         checkpointId: segment.checkpointId,
         generation: segment.generation,
         sequence,
-        text,
+        textParts,
       });
     }
   }
