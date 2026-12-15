@@ -120,3 +120,20 @@ pnpm eval:long-context \
 - `results.json`：机器可读指标、指纹与原始调用明细（`schemaVersion: 2`）；
 - `report.md`：硬指标汇总表与可选配对 A/B 差异表（含 Track A / B / C）；
 - `audit.md`：软语义探针与跨代摘要的逐字人工审校清单。
+
+## F6 跨代用户需求回查
+
+F6 单独评估模型能否找到已归档原文。夹具在临时 SQLite 中通过生产 `commitCompaction` 写入 5、21 或 100 个检查点，使用固定摘要，序号 228、303 的合成需求分别落在第 2、4 代。模型通过真实 `AgentSession` 和 `roll__transcript` 回查。这里不测摘要生成质量，紧窗口准入另跑 Track A。
+
+只使用本机 LM Studio 的环回地址。需要认证时由调用环境提供 `LM_API_TOKEN`。在两份工作树运行相同评测脚本，旧 Runtime 缺少跨代 reader 时仅挂载原有工具。各运行使用不同输出标签，最后一个参数可传基线结果文件。
+
+```bash
+node --experimental-strip-types --experimental-sqlite benchmarks/long-context/f6-recall.ts <model-id> baseline-f6 21 3
+node --experimental-strip-types --experimental-sqlite benchmarks/long-context/f6-recall.ts <model-id> candidate-f6 21 3 <baseline-results.json>
+node --experimental-strip-types --experimental-sqlite benchmarks/long-context/f6-recall.ts <model-id> candidate-synonyms 21 3 --synonyms
+```
+
+- 固定温度 0，每题最多 4 个模型步骤。并行调用逐条计数。基线与候选校验模型、夹具、问题、代数、轮数、温度与步骤上限的指纹，并用相同评分函数重算。未完成的结果不能作为基线。
+- 分开报告序号、关键词、改写三类题。必须正常停止、模型下一次请求中包含对应序号和完整用户原话、验收码正确且顺序一致。重复引用同一码只计一次。仅看到候选片段、猜对或超出步数不计通过。另用 `--synonyms` 压测缺少共同关键词时的主动改写和浏览。
+- `results.json` 保留调用参数、实际交付证据、答案、无效输入数和分项汇总。候选命中统计每轮是否有返回页前五条含目标，不能替代最终原文核验。分别记录端到端、模型、存储接口耗时和累计输入 token。存储接口计时包含解析与校验，不能解释为纯 SQL 时间。
+- `pnpm eval:long-context:test` 不需要模型，在 SQLite 重开后验证各深度的两次精确读取、候选排序、改写、翻页不丢不重和评分反例。

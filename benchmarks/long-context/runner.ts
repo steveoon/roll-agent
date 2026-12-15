@@ -344,6 +344,7 @@ function createPersistedSession(
     getToolExecution: (executionId) => store.getToolExecution(id, executionId),
     listTranscriptMessages: (readOptions) => store.listTranscriptMessages(id, readOptions),
     commitCompaction: (input) => store.commitCompaction(id, input),
+    readTranscriptHistory: (headId, request) => store.readTranscriptHistory(id, headId, request),
     readCheckpointTranscript: (readOptions) => store.readCheckpointTranscript(id, readOptions),
   });
 }

@@ -51,7 +51,26 @@ runtime:
 - `"tool_execution"`：查询完整脱敏后的工具执行记录（工具名、输入输出摘要与执行状态）。
 - `"legacy_context"`：查询旧版（V1/V2）检查点与结构化账本条目（`sequence: 0` 为旧检查点与恢复备注，后续序号为该代账本条目）。
 
-**分页列出**与**单条分块**两种调用模式互斥（切换模式时必须直接省略另一组参数，不能混传）：
+### 跨代回查
+
+知道序号时，使用当前检查点一次定位早期记录。消息和工具记录各有独立的序号，工具记录需指定 `kind: "tool_execution"`。返回归属检查点、代数和脱敏原文分块。锚点只能是当前线程可见链上的检查点，不能读到它之后的内容。
+
+```json
+{"checkpointId":"<checkpoint UUID>","scope":"ancestry","sequence":228}
+```
+
+只记得需求时，先搜用户原话。多个短词用空格分开，最多 12 个词、共 160 个字符，大小写不敏感。整句和完整词优先，中文局部匹配会标记 `partial`。可以把线索改写为原需求可能使用的同义词再搜一次，或省略 `query` 并指定 `role: "user"` 浏览候选。浏览时，同一文本仅数字或空白有变化的记录优先显示最新一条，其余仍可翻页查看。
+
+```json
+{"checkpointId":"<checkpoint UUID>","scope":"ancestry","role":"user","query":"地图 配色"}
+```
+
+每页默认 5 条，`limit` 最大 10。先用不超过 200 字符的原文片段定位，再用候选的 `checkpointId` 和 `sequence` 读原话。保留原查询并把 `nextCursor` 作为 `cursor` 继续，即使本页为空也可能有更早的记录。每窗最多扫描 500 条、2 MiB 用户消息，单条超限会计入 `skippedOversize`。查不到不代表没有提出过该需求。
+
+### 单代读取
+
+省略 `scope` 时仍只查询指定检查点。下列两种调用方式互斥，切换时省略另一组参数和所有检索字段。
+
 
 - **普通分页模式**：最小调用 `{"checkpointId": "<checkpoint UUID>"}`，可选 `kind`、`afterSequence`、`limit`（默认 `10`，最大 `20`；省略 `sequence`、`offset`、`maxChars`）。单条记录超长时会在分页结果中截断预览并标记 `entryTruncated: true`。
 - **长记录分块模式**：针对分页中被截断的单条记录，按序号分段读取完整脱敏 JSON 文本。最小调用 `{"checkpointId": "<checkpoint UUID>", "sequence": <序号>}`，可选 `kind`、`offset`（UTF-16 字符偏移，首次为 `0`）、`maxChars`（默认 `4000`，最大 `8000`；省略 `afterSequence`、`limit`），例如：
