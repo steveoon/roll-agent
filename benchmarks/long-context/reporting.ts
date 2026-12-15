@@ -183,7 +183,7 @@ export function renderReportMarkdown(
           ? "n/a"
           : `${item.preCompactMainEstimate === undefined ? "n/a" : String(item.preCompactMainEstimate)} -> ${item.postCompactMainEstimate === undefined ? "n/a" : String(item.postCompactMainEstimate)}`;
       lines.push(
-        `| ${item.caseId} | ${item.mode} | ${String(item.contextWindow)} / ${String(item.effectiveOutputBudget)} | ${String(item.removedMessages)} | ${summaryDesc} | ${item.summaryCommitted ? "yes" : "no"} | ${estTransition} | ${item.mainInputCeiling === undefined ? "n/a" : String(item.mainInputCeiling)} | ${item.mainTurnDispatched ? "dispatched" : "not dispatched"} | ${item.outcome} |`,
+        `| ${item.caseId} | ${item.mode} | ${String(item.contextWindow)} / ${String(item.effectiveOutputBudget)} | ${String(item.removedMessages)} | ${summaryDesc} | ${item.summaryCommitted ? "yes" : "no"} | ${estTransition} | ${item.mainInputCeiling === undefined ? "n/a" : String(item.mainInputCeiling)} | ${item.mainTurnDispatched ? "dispatched" : "not dispatched"}${item.mainFinishReasons?.length ? " (" + item.mainFinishReasons.join(", ") + ")" : ""} | ${item.outcome} |`,
       );
     }
     lines.push("");

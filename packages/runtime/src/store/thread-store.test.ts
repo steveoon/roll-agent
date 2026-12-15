@@ -1619,6 +1619,19 @@ test("ThreadStore checkpoint transcript 受 checkpoint/thread/range 约束并可
     });
     assert.equal(toolPage.entries[0]?.kind, "tool_execution");
     assert.equal(toolPage.entries[0]?.sequence, 0);
+    const head = store.commitCompaction(threadId, {
+      messages: [],
+      ...currentCompactionGuard(store, threadId),
+      summary: "later",
+    });
+    assert.deepEqual(
+      store.readTranscriptHistory(threadId, head.id, {
+        checkpointId: head.id,
+        kind: "tool_execution",
+        sequence: 0,
+      }),
+      { checkpointId: checkpoint.id, generation: checkpoint.generation },
+    );
     assert.throws(
       () =>
         store.readCheckpointTranscript(otherThreadId, {

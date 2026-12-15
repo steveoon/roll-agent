@@ -1,3 +1,4 @@
+import { readHistory, type TranscriptHistoryRequest } from "./transcript-history.ts";
 import {
   SessionClaims,
   SessionOccupiedError,
@@ -374,6 +375,15 @@ interface TranscriptMessageRow {
   readonly provenance: string;
   readonly created_at: string;
   readonly message_json: string;
+}
+
+function parseTranscriptMessageRow(row: TranscriptMessageRow): ArchivedTranscriptMessage {
+  return archivedTranscriptMessageSchema.parse({
+    sequence: row.sequence,
+    provenance: row.provenance,
+    createdAt: row.created_at,
+    message: JSON.parse(row.message_json),
+  });
 }
 
 interface CompactionCheckpointRow {
@@ -3160,6 +3170,13 @@ export class ThreadStore {
     threadId: string,
     options: ListTranscriptMessagesOptions = {},
   ): ArchivedTranscriptMessage[] {
+    return this.transcriptMessageRows(threadId, options).map(parseTranscriptMessageRow);
+  }
+
+  private transcriptMessageRows(
+    threadId: string,
+    options: ListTranscriptMessagesOptions,
+  ): TranscriptMessageRow[] {
     const afterSequence = options.afterSequence ?? -1;
     const throughSequence = options.throughSequence ?? Number.MAX_SAFE_INTEGER;
     const limit = options.limit ?? DEFAULT_TRANSCRIPT_LIMIT;
@@ -3167,7 +3184,7 @@ export class ThreadStore {
     if (throughSequence <= afterSequence) {
       return [];
     }
-    const rows = this.db
+    return this.db
       .prepare(
         `SELECT sequence, provenance, created_at, message_json
            FROM transcript_messages
@@ -3178,14 +3195,6 @@ export class ThreadStore {
           LIMIT ?`,
       )
       .all(threadId, afterSequence, throughSequence, limit) as unknown as TranscriptMessageRow[];
-    return rows.map((row) =>
-      archivedTranscriptMessageSchema.parse({
-        sequence: row.sequence,
-        provenance: row.provenance,
-        createdAt: row.created_at,
-        message: JSON.parse(row.message_json),
-      }),
-    );
   }
 
   listRecentTranscriptMessages(
@@ -3206,17 +3215,7 @@ export class ThreadStore {
       )
       .all(threadId, beforeSequence, limit + 1) as unknown as TranscriptMessageRow[];
     const hasMore = rows.length > limit;
-    const entries = rows
-      .slice(0, limit)
-      .map((row) =>
-        archivedTranscriptMessageSchema.parse({
-          sequence: row.sequence,
-          provenance: row.provenance,
-          createdAt: row.created_at,
-          message: JSON.parse(row.message_json),
-        }),
-      )
-      .reverse();
+    const entries = rows.slice(0, limit).map(parseTranscriptMessageRow).reverse();
     return {
       entries,
       nextBeforeSequence: hasMore ? entries[0]?.sequence : undefined,
@@ -3651,6 +3650,10 @@ export class ThreadStore {
     );
   }
 
+  readTranscriptHistory(threadId: string, headId: string, request: TranscriptHistoryRequest) {
+    return readHistory(this.db, this, threadId, headId, request);
+  }
+
   readCheckpointTranscript(
     threadId: string,
     options: ReadCheckpointTranscriptOptions,
@@ -3680,22 +3683,27 @@ export class ThreadStore {
       MAX_TRANSCRIPT_PAGE_LIMIT,
     );
 
-    const candidates: CheckpointTranscriptEntry[] =
+    const candidates =
       options.kind === "legacy_context"
         ? this.listLegacyContextEntries(threadId, checkpoint, afterSequence, limit + 1)
         : options.kind === "message"
-          ? this.listTranscriptMessages(threadId, {
+          ? this.transcriptMessageRows(threadId, {
               afterSequence,
               throughSequence: range.throughSequence,
               limit: limit + 1,
-            }).map((entry) => ({ kind: "message" as const, ...entry }))
+            })
           : this.listToolExecutions(threadId, {
               afterSequence,
               throughSequence: range.throughSequence,
               limit: Math.min(limit + 1, MAX_TOOL_EXECUTION_LIMIT),
             }).map((entry) => ({ kind: "tool_execution" as const, ...entry }));
     const hasMore = candidates.length > limit;
-    const entries = hasMore ? candidates.slice(0, limit) : candidates;
+    // A malformed lookahead row must not break an otherwise valid page or exact read.
+    const entries: CheckpointTranscriptEntry[] = candidates
+      .slice(0, limit)
+      .map((entry) =>
+        "message_json" in entry ? { kind: "message", ...parseTranscriptMessageRow(entry) } : entry,
+      );
     const lastSequence = entries.at(-1)?.sequence;
     return {
       checkpointId: checkpoint.id,

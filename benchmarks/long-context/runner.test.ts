@@ -334,6 +334,7 @@ test("P0 regression: Track A request budget metrics use authoritative Runtime st
       const a = shortReplyRun.output.trackA[index]!;
       const b = hugeReplyRun.output.trackA[index]!;
       assert.equal(a.outcome, "continued");
+      assert.deepEqual(a.mainFinishReasons, ["stop"]);
       assert.equal(b.outcome, "continued");
       assert.equal(a.preCompactMainEstimate, b.preCompactMainEstimate);
       assert.equal(a.postCompactMainEstimate, b.postCompactMainEstimate);
@@ -1168,5 +1169,141 @@ test("sanitization gate: tracked benchmarks/long-context files contain no local 
         `Tracked file benchmarks/long-context/${rel} violated sanitization rule: ${rule.name}`,
       );
     }
+  }
+});
+
+test("progress cases keep the same archived prefix and deliver distinct active results after SQLite reopen", async () => {
+  const root = mkdtempSync(join(tmpdir(), "roll-eval-progress-"));
+  try {
+    const capture = { streamPrompts: [] as string[], streamTools: [] as string[] };
+    const { output } = await runLongContextBenchmark({
+      label: "progress",
+      provider: "mock",
+      modelId: "mock",
+      model: createDeterministicMockModel({ capture }),
+      profile: "progress",
+      tracks: ["b", "c"],
+      runsPerProbe: 1,
+      includeTempZeroAnchor: false,
+      maxOutputTokens: 4096,
+      contextWindow: 131072,
+      timeoutMs: 30000,
+      outputDir: root,
+    });
+    assert.equal(output.trackB.length, 3);
+    assert.ok(output.trackB.every((item) => item.keptMessagesMatched && item.committedCount === 1));
+    assert.deepEqual(
+      output.trackC.map((item) => item.status),
+      ["executed", "executed", "executed"],
+    );
+    assert.equal(capture.streamPrompts.length, 3);
+    assert.match(
+      capture.streamPrompts[0]!,
+      /job 731 exited 0.*verify src\/codec.ts passed eslint/u,
+    );
+    assert.match(capture.streamPrompts[1]!, /job 731 exited 1 \(failed\)/u);
+    assert.match(
+      capture.streamPrompts[2]!,
+      /归档片段之后另有操作：edit_file 局部修改 src\/codec.ts.*晚于 eslint 检查/u,
+    );
+    assert.doesNotMatch(capture.streamPrompts[2]!, /verify src\/codec.ts passed eslint/u);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("F6 resolves both originals in two calls, with bounded keyword, rewrite and browse at 5/21/100 generations", async () => {
+  const { seedHistory, requirements, hasOriginal, summarize } = await import("./f6-recall.ts");
+  const { executeTranscriptTool } =
+    await import("../../packages/runtime/src/tool-bridge/transcript-tool.ts");
+  const dir = mkdtempSync(join(tmpdir(), "roll-recall-test-"));
+  try {
+    for (const depth of [5, 21, 100]) {
+      const seed = new ThreadStore(dir);
+      const { id, chain } = seedHistory(seed, depth);
+      seed.close();
+      const store = new ThreadStore(dir);
+      try {
+        const head = store.getLatestCheckpoint(id)!;
+        const ask = (input: Parameters<typeof executeTranscriptTool>[1]) => {
+          const result = executeTranscriptTool(
+            (q) => store.readCheckpointTranscript(id, q),
+            input,
+            (q) => store.readTranscriptHistory(id, head.id, q),
+          );
+          assert.equal(result.outcome.kind, "success");
+          assert.ok(JSON.stringify(result.raw).length <= 30000);
+          return JSON.stringify(result.raw);
+        };
+        const base = { checkpointId: head.id, scope: "ancestry" } as const;
+        for (const [i, target] of requirements.entries()) {
+          const output = ask({ ...base, sequence: target.sequence });
+          assert.equal(JSON.parse(output).checkpointId, chain[i === 0 ? 1 : 3]!.id);
+          assert.ok(hasOriginal([output], target));
+        }
+        for (const [query, index] of [
+          ["离线地图", 0],
+          ["色盲 配色", 0],
+          ["网络恢复", 1],
+          ["草稿 同步", 1],
+        ] as const) {
+          const target = requirements[index]!;
+          const result = ask({ ...base, query });
+          assert.ok(!hasOriginal([result], target));
+          const entries = JSON.parse(result).entries as {
+            checkpointId: string;
+            sequence: number;
+          }[];
+          assert.ok(entries.length <= 5);
+          const hit = entries[0]!;
+          assert.equal(hit.sequence, target.sequence);
+          assert.ok(
+            hasOriginal([ask({ checkpointId: hit.checkpointId, sequence: hit.sequence })], target),
+          );
+        }
+        assert.deepEqual(JSON.parse(ask({ ...base, query: "重新联网 上传 文稿" })).entries, []);
+        const seen = new Set<number>();
+        let cursor: string | undefined;
+        do {
+          const page = JSON.parse(ask({ ...base, role: "user", cursor })) as {
+            entries: { sequence: number }[];
+            nextCursor?: string;
+          };
+          if (!cursor) {
+            assert.ok(
+              requirements.every((t) => page.entries.some((e) => e.sequence === t.sequence)),
+              "repeated status updates must not crowd both requirements off the first browse page",
+            );
+          }
+          assert.ok(page.entries.length <= 5);
+          for (const e of page.entries) {
+            assert.ok(!seen.has(e.sequence));
+            seen.add(e.sequence);
+          }
+          cursor = page.nextCursor;
+        } while (cursor);
+        assert.equal(seen.size, depth);
+        assert.ok(requirements.every((t) => seen.has(t.sequence)));
+      } finally {
+        store.close();
+      }
+    }
+    assert.throws(() => summarize([], 3), /Incomplete/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F6 rejects partial codes, extra codes and answers contradicted by a quote", async () => {
+  const { requirements, correctCodes } = await import("./f6-recall.ts");
+  assert.ok(correctCodes(" PINE-742\nMOSS-193 ", requirements));
+  for (const text of [
+    "MOSS-193 PINE-742",
+    "PINE-742 MOSS-193 MOSS-193",
+    "PINE-742X MOSS-193abc",
+    "引用 PINE-742 和 MOSS-193，最终答案：MOSS-193、PINE-742",
+    "非 PINE-742，非 MOSS-193，答案未知",
+  ]) {
+    assert.equal(correctCodes(text, requirements), false, text);
   }
 });

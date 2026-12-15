@@ -250,10 +250,11 @@ function buildFileToolsSection(ids: FileToolPromptIds): string {
     `- 修改文件前必须先用 ${ids.read} 读取；${ids.edit} 的 old_string 必须逐字复制读到的内容（不含行号前缀），包括缩进与标点。`,
     `- old_string 必须能唯一定位目标；同一文件的多处修改放进同一次 ${ids.edit} 调用的 edits 数组，一次提交。`,
     `- 新建文件或整文件重写用 ${ids.write}；浏览目录用 ${ids.listDir}。`,
-    `- ${ids.edit} 与 ${ids.write} 成功的返回已附带修改点最新内容，无需再次读取确认。`,
+    `- ${ids.edit} 与 ${ids.write} 成功的返回已附带修改点最新内容，无需再次读取确认。优先复用已读原文；内容变化、缺少精确片段或用户要求复查时再定点读取。`,
     "- 读取和修改文件优先用文件工具，不要用 shell 的 cat/sed/echo 重定向操作文件。",
     `- 在文件中搜索内容用 ${ids.grep}（结果行号可直接用作 ${ids.read} 的 offset），按文件名找文件用 ${ids.glob}；不要用 shell 的 grep/find 代替。`,
-    `- 修改代码文件后用 ${ids.verify} 验证（默认 fast 级）；验证失败先修复再汇报完成，验证被跳过时如实说明未验证。`,
+    `- 修改代码文件后用 ${ids.verify} 验证（默认 fast 级）。同版本、配置、环境和范围已有明确等价通过结果（含 Shell）则复用；变化或存疑时补验。验证失败先修复再汇报完成，验证被跳过时如实说明未验证。`,
+    "- 按用户目标判断剩余工作。目标和必要检查均已完成时直接汇报，不因无关的工具记录继续浏览文件或目录。",
   ].join("\n");
 }
 
@@ -304,7 +305,7 @@ function buildWorkspaceInstructionsSection(instructions: WorkspaceInstructions):
 function buildTranscriptSection(transcriptToolId: string): string {
   return [
     TRANSCRIPT_SECTION_PREFIX,
-    `- checkpoint 给出 transcript segment 时，可调用 ${transcriptToolId} 只读回查被省略的原始消息；只读取解决当前问题所需的最小范围，不要把整个历史重新塞回上下文。`,
+    `- checkpoint 给出 transcript segment 时，可调用 ${transcriptToolId} 只读回查被省略的原始消息；原文足够就停止。支持跨代时，已知序号直接读取；找用户需求先搜关键词，未中可改写一次，再浏览候选。只查必要范围。`,
   ].join("\n");
 }
 

@@ -699,6 +699,8 @@ export class ConversationEngine {
             listTranscriptMessages: (options) => store.listTranscriptMessages(id, options),
             commitCompaction: (input) => fenced(() => store.commitCompaction(id, input)),
             readCheckpointTranscript: (options) => store.readCheckpointTranscript(id, options),
+            readTranscriptHistory: (headId, request) =>
+              store.readTranscriptHistory(id, headId, request),
           }
         : {}),
       onClose: () => {

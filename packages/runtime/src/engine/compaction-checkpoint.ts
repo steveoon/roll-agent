@@ -806,12 +806,15 @@ export function projectCompactionCheckpointReminder(
   transcriptToolId?: string,
   contextToolId?: string,
   recoveryReminder?: string,
+  supportsHistory = false,
 ) {
   const parsed = parseCompactionCheckpoint(checkpoint);
   if (parsed.version === TASK_SUMMARY_CHECKPOINT_VERSION) {
     const lookup =
       transcriptToolId !== undefined && TOOL_ID_PATTERN.test(transcriptToolId)
-        ? `Use ${transcriptToolId} with checkpointId=${JSON.stringify(parsed.id)} to inspect historical messages or tool executions when needed. Follow previousCheckpointId for earlier history; kind="legacy_context" reads older structured checkpoints and their ledger.`
+        ? supportsHistory
+          ? `${transcriptToolId} 回查早期记录直接用 ${JSON.stringify({ checkpointId: parsed.id, scope: "ancestry" })} 加 sequence（每条一次，勿先查本代或逐代翻页）。找用户需求加 query 代替 sequence，命中后读原文。legacy_context 才逐代回查。`
+          : `Use ${transcriptToolId} with checkpointId=${JSON.stringify(parsed.id)} to inspect historical messages or tool executions when needed. Follow previousCheckpointId for earlier history; kind="legacy_context" reads older structured checkpoints and their ledger.`
         : "Historical transcript pointers are retained; no transcript tool is currently available.";
     return {
       text: [
@@ -965,7 +968,7 @@ export function projectCompactionCheckpointReminder(
       : undefined;
   const transcriptHint =
     usableTranscriptToolId !== undefined
-      ? `如需核对被省略的历史，请调用 ${usableTranscriptToolId}，使用 checkpointId=${JSON.stringify(parsed.id)}：kind="legacy_context" 分页读取旧 checkpoint 和账本，kind="message" 或 kind="tool_execution" 读取原始记录；长条目使用 sequence/offset/maxChars，按 nextOffset 续读，更早历史沿 previousCheckpointId 回查。`
+      ? `如需核对被省略的历史，请调用 ${usableTranscriptToolId}，使用 checkpointId=${JSON.stringify(parsed.id)}：kind="legacy_context" 分页读取旧 checkpoint 和账本，kind="message" 或 kind="tool_execution" 读取原始记录；长条目使用 sequence/offset/maxChars，按 nextOffset 续读，${supportsHistory ? '跨代用 scope="ancestry"，旧账本沿 previousCheckpointId 回查。' : "更早历史沿 previousCheckpointId 回查。"}`
       : "Transcript 历史指针已保留，但当前 effective capability manifest 未提供可用的 transcript tool；不要臆造工具名。";
   const contextHint =
     contextToolId !== undefined && TOOL_ID_PATTERN.test(contextToolId)
@@ -1021,6 +1024,7 @@ export function buildCompactionCheckpointReminder(
   transcriptToolId?: string,
   contextToolId?: string,
   recoveryReminder?: string,
+  supportsHistory = false,
 ): string {
   return projectCompactionCheckpointReminder(
     checkpoint,
@@ -1028,5 +1032,6 @@ export function buildCompactionCheckpointReminder(
     transcriptToolId,
     contextToolId,
     recoveryReminder,
+    supportsHistory,
   ).text;
 }

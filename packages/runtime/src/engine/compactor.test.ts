@@ -547,3 +547,44 @@ test("file attachments keep the existing bounded message estimate", () => {
   ]);
   assert.ok(estimate > 1600 && estimate < 1800);
 });
+
+test("a single-turn cut prefers full original evidence over optional progress at the SDK ceiling", async () => {
+  const call = { toolCallId: "poll-7", toolName: "roll__exec_poll" };
+  const messages: ModelMessage[] = [
+    { role: "user", content: "wait for test results" },
+    ...toolStep("launch", "archived trace ".repeat(500)),
+    { role: "assistant", content: [{ type: "tool-call", ...call, input: { session_id: 7 } }] },
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          ...call,
+          output: { type: "text", value: "Exit code: 0\n\nPRIVATE_TAIL" },
+        },
+      ],
+    },
+  ];
+  const run = async (contextWindow: number) => {
+    const model = summaryModel();
+    const result = await compactMessages(
+      input({ model, messages, contextWindow, targetTokens: 200, maxOutputTokens: 512 }),
+    );
+    assert.equal(result.removed, 2);
+    assert.deepEqual(result.messages, [messages[0], ...messages.slice(3)]);
+    assert.equal(model.doGenerateCalls.length, 1);
+    return model.doGenerateCalls[0]!;
+  };
+  const big = await run(100000);
+  assert.match(JSON.stringify(big.prompt), /job 7 exited 0/u);
+  assert.doesNotMatch(JSON.stringify(big.prompt), /PRIVATE_TAIL/u);
+  const settings = { provider: "mock", model: "mock" };
+  const exact = estimatePreparedRequest(big, settings, 0).rawInputEstimate;
+  // Just below the enriched source's ceiling; plain source still fits.
+  const small = await run(Math.floor((exact + 512 - 1) / 0.98));
+  assert.doesNotMatch(
+    JSON.stringify(small.prompt.filter((part) => part.role === "user")),
+    /retainedProgress/u,
+  );
+  assert.deepEqual(sourcePayload(small), sourcePayload(big));
+});

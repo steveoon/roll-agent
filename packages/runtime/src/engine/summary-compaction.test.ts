@@ -731,3 +731,61 @@ test("public 8K context window compacts and continues with and without a leading
     }
   }
 });
+
+test("retained exits reach summary and resumed main request while original tool messages stay intact", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "roll-progress-reopen-"));
+  let store = new ThreadStore(dir);
+  const id = store.createThread();
+  const call = { toolCallId: "poll", toolName: "roll__exec_poll" };
+  const history: ModelMessage[] = [
+    { role: "user", content: "check the decoder" },
+    { role: "assistant", content: "job 731 still pending. " + "old trace ".repeat(1000) },
+    { role: "user", content: "continue" },
+    { role: "assistant", content: [{ type: "tool-call", ...call, input: { session_id: 731 } }] },
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          ...call,
+          output: { type: "text", value: "Exit code: 0\n\nRAW_OUTPUT_SENTINEL" },
+        },
+      ],
+    },
+  ];
+  store.appendMessages(id, history);
+  const model = new MockLanguageModelV4({
+    doGenerate: async (params) => {
+      const prompt = JSON.stringify(params.prompt);
+      assert.match(prompt, /job 731 exited 0/u);
+      assert.doesNotMatch(prompt, /RAW_OUTPUT_SENTINEL/u);
+      return summaryResult("Stale plan: poll 731.");
+    },
+    doStream: async (params) => {
+      const prompt = JSON.stringify(params.prompt);
+      assert.match(prompt, /Stale plan: poll 731/u);
+      assert.match(prompt, /job 731 exited 0/u);
+      assert.equal(prompt.split("RAW_OUTPUT_SENTINEL").length, 2);
+      return response(params, "done");
+    },
+  });
+  const options = { model, sources: [], maxSteps: 1, contextWindow: 131072, compaction: settings };
+  let session = persistedSession(store, id, options);
+  try {
+    const events = await collect(session.compact());
+    assert.ok(events.some((e) => e.type === "context-compacted" && e.removed === 2));
+    await session.close();
+    store.close();
+    store = new ThreadStore(dir);
+    assert.deepEqual(store.getMessages(id), history.slice(2));
+    session = persistedSession(store, id, options);
+    assertSuccess(await collect(session.send("report")));
+    assert.equal(model.doGenerateCalls.length, 1);
+    assert.equal(model.doStreamCalls.length, 1);
+    assert.doesNotMatch(JSON.stringify(store.getMessages(id)), /job 731 exited 0/u);
+  } finally {
+    await session.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

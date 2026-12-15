@@ -740,3 +740,65 @@ test("Transcript 经真实 AI SDK 校验：分页与分块成功，互斥冲突�
     }
   }
 });
+
+test("SDK exposes ancestry search only to capable sessions and rejects invalid combinations before reading", async () => {
+  const search = { checkpointId: CHECKPOINT_ID, scope: "ancestry", query: "地图" };
+  let reads = 0;
+  const tools = buildTranscriptToolset(
+    () => assert.fail("should not read a chunk"),
+    new ToolRegistry(),
+    undefined,
+    undefined,
+    (query) => {
+      reads++;
+      assert.equal(query.kind, "users");
+      return {
+        checkpointId: CHECKPOINT_ID,
+        completeness: "complete",
+        skipped: 0,
+        skippedInvalid: 0,
+        candidates: [
+          {
+            checkpointId: CHECKPOINT_ID,
+            generation: 1,
+            sequence: 0,
+            textParts: ["地图 color password=private-marker"],
+          },
+        ],
+      };
+    },
+  );
+  for (const invalid of [
+    { limit: 11 },
+    { sequence: 0 },
+    { scope: undefined },
+    { afterSequence: 0 },
+    { kind: "tool_execution" },
+    { offset: 0 },
+    { role: "assistant" },
+    { query: null },
+    { cursor: "x" },
+    { query: undefined },
+  ]) {
+    const result = await generateText({
+      model: createSingleToolCallModel({ ...search, ...invalid }, []),
+      tools,
+      prompt: "inspect history",
+      stopWhen: stepCountIs(2),
+    });
+    const call = result.steps[0]?.toolCalls[0];
+    assert.ok(call && "invalid" in call && call.invalid);
+    assert.equal(reads, 0);
+  }
+  const prompts: LanguageModelV4CallOptions["prompt"][] = [];
+  const result = streamText({
+    model: createSingleToolCallModel(search, prompts),
+    tools,
+    prompt: "inspect history",
+    stopWhen: stepCountIs(2),
+  });
+  await result.consumeStream();
+  assert.equal(reads, 1);
+  assert.match(JSON.stringify(prompts[1]), /地图 color/u);
+  assert.doesNotMatch(JSON.stringify(prompts[1]), /private-marker/u);
+});
