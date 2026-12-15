@@ -55,7 +55,9 @@ test("only matched Roll results contribute, with no command lines, tool content 
     ]),
     [],
   );
-  assert.deepEqual(retainedProgress(valid), ["job 73 exited 0（保留原文有输出）"]);
+  assert.deepEqual(retainedProgress(valid), [
+    "job 73 exited 0（输出在当前上下文的保留原文，无需回查归档）",
+  ]);
   assert.deepEqual(
     retainedProgress(
       pair(
@@ -85,10 +87,18 @@ test("a skipped verifier is not a pass and later writes retire prior checks", ()
     { type: "text", value: renderVerifyReport(path, [], []) },
   );
   assert.deepEqual(retainedProgress([...verify("./" + path), ...edit, ...edit]), [
-    "wrote " + path + "（eslint 验证后再次写入，先前检查不覆盖此版本）",
+    "edit_file 局部修改 " + path + "（eslint 验证后再次写入，先前检查不覆盖此版本）",
+  ]);
+  const write = pair(
+    "roll__write_file",
+    { file_path: path },
+    { type: "text", value: "已写入 /example/x.ts：\nprivate" },
+  );
+  assert.deepEqual(retainedProgress([...verify(path), ...edit, ...write]), [
+    "write_file 写入 " + path + "（eslint 验证后再次写入，先前检查不覆盖此版本）",
   ]);
   assert.deepEqual(retainedProgress([...edit, ...verify(path)]), [
-    "wrote " + path,
+    "edit_file 局部修改 " + path,
     "verify " + path + " passed eslint",
   ]);
   assert.deepEqual(retainedProgress([...verify(path), ...skipped]), [

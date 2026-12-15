@@ -32,7 +32,10 @@ function progressEntry(
       if (typeof id !== "number" || !Number.isSafeInteger(id)) return;
       if (exit !== undefined) {
         const separator = text.indexOf("\n\n");
-        const body = separator >= 0 && text.slice(separator + 2).trim() ? "（保留原文有输出）" : "";
+        const body =
+          separator >= 0 && text.slice(separator + 2).trim()
+            ? "（输出在当前上下文的保留原文，无需回查归档）"
+            : "";
         return {
           key: "job:" + String(id),
           hint: `job ${id} exited ${exit}${failed ? " (failed)" : ""}${body}`,
@@ -65,7 +68,8 @@ function progressEntry(
   if (!path) return;
   if (write) {
     if (failed || !/^(?:已完成 \d+ 处修改并写入 |已写入 )/u.test(text)) return;
-    return { key: "write:" + path, hint: "wrote " + path, priority: 2 };
+    const action = tool === "roll__edit_file" ? "edit_file 局部修改 " : "write_file 写入 ";
+    return { key: "write:" + path, hint: action + path, priority: 2 };
   }
   if (!text.startsWith("验证 ")) return;
   const passed = /\n\n验证通过（([\w, -]{1,80})）$/u.exec(text)?.[1];
@@ -114,15 +118,15 @@ export function retainedProgress(messages: readonly ModelMessage[]): string[] {
         // relative order explicit even if the intervening check is evicted.
         const verification = entries.get("verify:" + path);
         entries.delete("verify:" + path);
-        const previous = entries.get(entry.key);
-        if (verification) {
-          const checks = verification.checkNames ?? "文件检查";
+        const checks = verification
+          ? (verification.checkNames ?? "文件检查")
+          : entries.get(entry.key)?.checkNames;
+        if (checks) {
           entry = {
             ...entry,
+            checkNames: checks,
             hint: entry.hint + `（${checks} 验证后再次写入，先前检查不覆盖此版本）`,
           };
-        } else if (previous) {
-          entry = previous;
         }
       }
       entries.delete(entry.key);
