@@ -1204,7 +1204,7 @@ test("progress cases keep the same archived prefix and deliver distinct active r
     assert.match(capture.streamPrompts[1]!, /job 731 exited 1 \(failed\)/u);
     assert.match(
       capture.streamPrompts[2]!,
-      /edit_file 局部修改 src\/codec.ts.*eslint 验证后再次写入/u,
+      /归档片段之后另有操作：edit_file 局部修改 src\/codec.ts.*晚于 eslint 检查/u,
     );
     assert.doesNotMatch(capture.streamPrompts[2]!, /verify src\/codec.ts passed eslint/u);
   } finally {

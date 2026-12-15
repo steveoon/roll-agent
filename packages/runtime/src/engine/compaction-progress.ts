@@ -125,7 +125,7 @@ export function retainedProgress(messages: readonly ModelMessage[]): string[] {
           entry = {
             ...entry,
             checkNames: checks,
-            hint: entry.hint + `（${checks} 验证后再次写入，先前检查不覆盖此版本）`,
+            hint: `归档片段之后另有操作：${entry.hint}（晚于 ${checks} 检查，之前的测试与检查均不能证明新版本通过）`,
           };
         }
       }

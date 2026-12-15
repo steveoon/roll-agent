@@ -254,6 +254,7 @@ function buildFileToolsSection(ids: FileToolPromptIds): string {
     "- 读取和修改文件优先用文件工具，不要用 shell 的 cat/sed/echo 重定向操作文件。",
     `- 在文件中搜索内容用 ${ids.grep}（结果行号可直接用作 ${ids.read} 的 offset），按文件名找文件用 ${ids.glob}；不要用 shell 的 grep/find 代替。`,
     `- 修改代码文件后用 ${ids.verify} 验证（默认 fast 级）。同版本、配置、环境和范围已有明确等价通过结果（含 Shell）则复用；变化或存疑时补验。验证失败先修复再汇报完成，验证被跳过时如实说明未验证。`,
+    "- 按用户目标判断剩余工作。目标和必要检查均已完成时直接汇报，不因无关的工具记录继续浏览文件或目录。",
   ].join("\n");
 }
 

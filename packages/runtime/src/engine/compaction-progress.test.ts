@@ -87,7 +87,7 @@ test("a skipped verifier is not a pass and later writes retire prior checks", ()
     { type: "text", value: renderVerifyReport(path, [], []) },
   );
   assert.deepEqual(retainedProgress([...verify("./" + path), ...edit, ...edit]), [
-    "edit_file 局部修改 " + path + "（eslint 验证后再次写入，先前检查不覆盖此版本）",
+    `归档片段之后另有操作：edit_file 局部修改 ${path}（晚于 eslint 检查，之前的测试与检查均不能证明新版本通过）`,
   ]);
   const write = pair(
     "roll__write_file",
@@ -95,7 +95,7 @@ test("a skipped verifier is not a pass and later writes retire prior checks", ()
     { type: "text", value: "已写入 /example/x.ts：\nprivate" },
   );
   assert.deepEqual(retainedProgress([...verify(path), ...edit, ...write]), [
-    "write_file 写入 " + path + "（eslint 验证后再次写入，先前检查不覆盖此版本）",
+    `归档片段之后另有操作：write_file 写入 ${path}（晚于 eslint 检查，之前的测试与检查均不能证明新版本通过）`,
   ]);
   assert.deepEqual(retainedProgress([...edit, ...verify(path)]), [
     "edit_file 局部修改 " + path,
