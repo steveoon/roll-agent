@@ -371,6 +371,14 @@ for (const version of [1, 2] as const) {
       const converted = f.store.getLatestCheckpoint(f.threadId);
       assert.equal(converted?.version, 3);
       assert.equal(converted.previousCheckpointId, legacy.id);
+      assert.equal(
+        f.store.readTranscriptHistory(f.threadId, converted.id, {
+          checkpointId: converted.id,
+          kind: "message",
+          sequence: 1,
+        }).checkpointId,
+        legacy.id,
+      );
       assert.deepEqual(f.store.getMessages(f.threadId), initial.slice(-1));
       await service.close();
       service = undefined;

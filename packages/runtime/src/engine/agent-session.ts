@@ -1,3 +1,4 @@
+import type { TranscriptHistoryRequest, TranscriptOwner } from "../store/transcript-history.ts";
 import { describeAppOutput } from "@roll-agent/protocol";
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -326,6 +327,11 @@ export interface AgentSessionOptions {
   ) => readonly ArchivedTranscriptMessage[];
   readonly commitCompaction?: (input: CommitCompactionInput) => CompactionCheckpoint;
   readonly readCheckpointTranscript?: TranscriptReader;
+  /** Optional ancestry lookup, always pinned to the live session checkpoint. */
+  readonly readTranscriptHistory?: (
+    headId: string,
+    request: TranscriptHistoryRequest,
+  ) => TranscriptOwner;
   readonly contextWindow?: number;
   readonly contextWindowSource?: ContextWindowSource;
   readonly compaction?: SessionCompactionSettings;
@@ -1417,12 +1423,18 @@ export class AgentSession {
     this.clientUiToolset = clientUiToolset;
     markToolRole(toolRoles, clientUiToolset.inspectTools, CAPABILITY_TOOL_ROLES.clientUiInspect);
     markToolRole(toolRoles, clientUiToolset.updateTools, CAPABILITY_TOOL_ROLES.clientUiUpdate);
+    const readHistory = options.readTranscriptHistory;
     const transcriptTools = options.readCheckpointTranscript
       ? buildTranscriptToolset(
           options.readCheckpointTranscript,
           registry,
           this.toolCoordinator,
           `thread:${this.id}:transcript`,
+          readHistory &&
+            ((request) => {
+              if (!this.compactionCheckpoint) throw new Error("当前会话没有可回查的 checkpoint");
+              return readHistory(this.compactionCheckpoint.id, request);
+            }),
         )
       : {};
     markToolRole(toolRoles, transcriptTools, CAPABILITY_TOOL_ROLES.transcriptRead);

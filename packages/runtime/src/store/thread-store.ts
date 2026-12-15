@@ -1,3 +1,4 @@
+import { readHistory, type TranscriptHistoryRequest } from "./transcript-history.ts";
 import {
   SessionClaims,
   SessionOccupiedError,
@@ -3649,6 +3650,10 @@ export class ThreadStore {
       threadId,
       this.getLatestCheckpoint(threadId)?.generation ?? 0,
     );
+  }
+
+  readTranscriptHistory(threadId: string, headId: string, request: TranscriptHistoryRequest) {
+    return readHistory(this.db, this, threadId, headId, request);
   }
 
   readCheckpointTranscript(
