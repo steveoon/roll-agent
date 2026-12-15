@@ -1,5 +1,15 @@
 # @roll-agent/runtime
 
+## 1.14.0
+
+### Minor Changes
+
+- [#357](https://github.com/steveoon/roll-agent/pull/357) [`6ecab74`](https://github.com/steveoon/roll-agent/commit/6ecab74cab7f447ed92ea526af9fa5a00a25f7be) Thanks [@steveoon](https://github.com/steveoon)! - 压缩后的长对话可按消息或工具记录序号直接回查更早的原文，也可按关键词查找用户需求、翻看脱敏候选并核对原话。保留原有单代分页、长记录分块及旧会话读取方式。
+
+### Patch Changes
+
+- [#357](https://github.com/steveoon/roll-agent/pull/357) [`0bbcb86`](https://github.com/steveoon/roll-agent/commit/0bbcb864145f0e215976da28548bf76539c205ad) Thanks [@steveoon](https://github.com/steveoon)! - 让长任务摘要跟进后台任务的退出结果、文件验证与后续修改，减少压缩后重复读取和重复检查。文件或验证条件变化时仍需重新确认。
+
 ## 1.13.1
 
 ### Patch Changes

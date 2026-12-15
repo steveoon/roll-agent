@@ -1,5 +1,12 @@
 # @roll-agent/core
 
+## 2.7.2
+
+### Patch Changes
+
+- Updated dependencies [[`0bbcb86`](https://github.com/steveoon/roll-agent/commit/0bbcb864145f0e215976da28548bf76539c205ad), [`6ecab74`](https://github.com/steveoon/roll-agent/commit/6ecab74cab7f447ed92ea526af9fa5a00a25f7be)]:
+  - @roll-agent/runtime@1.14.0
+
 ## 2.7.1
 
 ### Patch Changes
