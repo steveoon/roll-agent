@@ -305,7 +305,7 @@ function buildWorkspaceInstructionsSection(instructions: WorkspaceInstructions):
 function buildTranscriptSection(transcriptToolId: string): string {
   return [
     TRANSCRIPT_SECTION_PREFIX,
-    `- checkpoint 给出 transcript segment 时，可调用 ${transcriptToolId} 只读回查被省略的原始消息；只读取解决当前问题所需的最小范围，不要把整个历史重新塞回上下文。`,
+    `- checkpoint 给出 transcript segment 时，可调用 ${transcriptToolId} 只读回查被省略的原始消息；原文足够就停止。支持跨代时，已知序号直接读取；找用户需求先搜关键词，未中可改写一次，再浏览候选。只查必要范围。`,
   ].join("\n");
 }
 

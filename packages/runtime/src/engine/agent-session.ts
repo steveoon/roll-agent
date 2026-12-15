@@ -1,4 +1,7 @@
-import type { TranscriptHistoryRequest, TranscriptOwner } from "../store/transcript-history.ts";
+import type {
+  TranscriptHistoryRequest,
+  TranscriptHistoryResult,
+} from "../store/transcript-history.ts";
 import { describeAppOutput } from "@roll-agent/protocol";
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -331,7 +334,7 @@ export interface AgentSessionOptions {
   readonly readTranscriptHistory?: (
     headId: string,
     request: TranscriptHistoryRequest,
-  ) => TranscriptOwner;
+  ) => TranscriptHistoryResult;
   readonly contextWindow?: number;
   readonly contextWindowSource?: ContextWindowSource;
   readonly compaction?: SessionCompactionSettings;
@@ -1313,6 +1316,7 @@ export class AgentSession {
   private activeTurnUnattended = false;
   private readonly sessionManager: SessionManager | undefined;
   private readonly sessionManagerInstanceId = randomUUID();
+  private readonly supportsTranscriptHistory: boolean;
   private compactionCheckpoint: CompactionCheckpoint | undefined;
   private emit: ((event: SessionEvent) => void) | undefined;
   private activeTurn: ActiveTurn | undefined;
@@ -1424,6 +1428,7 @@ export class AgentSession {
     markToolRole(toolRoles, clientUiToolset.inspectTools, CAPABILITY_TOOL_ROLES.clientUiInspect);
     markToolRole(toolRoles, clientUiToolset.updateTools, CAPABILITY_TOOL_ROLES.clientUiUpdate);
     const readHistory = options.readTranscriptHistory;
+    this.supportsTranscriptHistory = readHistory !== undefined;
     const transcriptTools = options.readCheckpointTranscript
       ? buildTranscriptToolset(
           options.readCheckpointTranscript,
@@ -4412,6 +4417,9 @@ export class AgentSession {
       checkpoint,
       this.sessionManagerInstanceId,
       transcriptToolId,
+      undefined,
+      undefined,
+      this.supportsTranscriptHistory,
     );
     // Small windows already have the original tool results. Keep the preflight and the actual request identical.
     if (
