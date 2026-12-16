@@ -3,11 +3,29 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { PUBLISHED_PACKAGES } from "./published-packages.mjs";
-import { assertLicenseTextMatches, SUSPICIOUS_FILE_NAMES } from "./verify-published-packages.mjs";
+import {
+  assertLicenseTextMatches,
+  assertRuyiFiles,
+  SUSPICIOUS_FILE_NAMES,
+} from "./verify-published-packages.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 
 describe("published-package tarball IoCs", () => {
+  it("requires the Ruyi binary and blocks source, archives and debug artifacts", () => {
+    const files = ["package/native/ruyi-helper", "package/dist/tools/status.d.ts"];
+    assertRuyiFiles(files);
+    assert.throws(() => assertRuyiFiles([]), /Missing bundled/u);
+    for (const extra of [
+      "native/worker.swift",
+      "dist/worker.swift",
+      "native/src.zip",
+      "dist/index.js.map",
+    ]) {
+      assert.throws(() => assertRuyiFiles([...files, `package/${extra}`]), /Unexpected Ruyi/u);
+    }
+  });
+
   it("rejects the Shai-Hulud payload filenames in packed tarballs", () => {
     assert.equal(SUSPICIOUS_FILE_NAMES.has("setup.mjs"), true);
     assert.equal(SUSPICIOUS_FILE_NAMES.has("Math_Symbol.js"), true);

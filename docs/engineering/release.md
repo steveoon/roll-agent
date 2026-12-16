@@ -17,6 +17,13 @@ pnpm release-github-releases
 
 工作流：功能 PR 附带 `.changeset/*.md` → 合入 `main` → GitHub Action 自动创建 release PR（通常标题为 `chore: version packages`）→ 合并该 PR → 自动 publish → 自动创建 GitHub Releases。
 
+## 如意 macOS 原生助手
+
+- 私有构建环境以 macOS 13 为最低目标，分别编译 arm64 和 x86_64，再用 `lipo` 合并。发布前验证两种架构、Developer ID 签名、公证和干净机器首次启动；本地临时签名仅用于开发验收。
+- 仅将最终可执行文件 `agents/ruyi/native/ruyi-helper` 带入公开分支。推送前检查整个待推送历史，不能只检查最终文件树；含私有 Swift 源码的提交不得推送。Ubuntu 发布任务不编译 Swift。
+- 核对最终签名产物的 SHA-256 后更新 `scripts/verify-published-packages.mjs` 的 `RUYI_SHA256`。审计实际 tarball，拒绝源码、调试文件及摘要不匹配的助手。
+- 使用新用户目录、无编译缓存的 macOS 环境，分别在默认 npm 配置及禁用安装脚本时测试 `roll agent install ruyi`、`roll run ruyi-agent desktop_status`，确认 `binarySource` 为 `bundled`、`visionOcrReady` 为 `true`，再用已授权的测试窗口核对 OCR 与操作效果。
+
 ## 发布供应链防护检查清单
 
 每个新的 package version 被 publish 前，都必须按以下链路检查：

@@ -11,6 +11,14 @@ import {
 import { discoverAgent } from "./discovery.ts";
 
 describe("findCatalogEntry", () => {
+  it("ruyi 使用内置 npm 条目，无需额外环境变量", () => {
+    const match = findCatalogEntry(getAgentCatalog(), "ruyi");
+    assert.ok(match);
+    assert.equal(catalogPackageSpec(match.entry), "@roll-agent/ruyi-agent");
+    assert.equal(match.entry.skillName, "ruyi-agent");
+    assert.deepEqual(match.entry.requiredEnv, []);
+  });
+
   it("短名命中官方条目", () => {
     const match = findCatalogEntry(OFFICIAL_AGENT_CATALOG, "browser-use");
     assert.equal(match?.entry.packageName, "@roll-agent/browser-use-agent");
@@ -93,7 +101,7 @@ describe("OFFICIAL_AGENT_CATALOG 自检", () => {
   it("requiredEnv 不重复且专用 Agent 非空", () => {
     for (const entry of OFFICIAL_AGENT_CATALOG) {
       assert.equal(new Set(entry.requiredEnv).size, entry.requiredEnv.length);
-      if (entry.shortName !== "browser-use") {
+      if (entry.shortName !== "browser-use" && entry.shortName !== "ruyi") {
         assert.ok(entry.requiredEnv.length > 0);
       }
     }
@@ -107,7 +115,9 @@ describe("OFFICIAL_AGENT_CATALOG 自检", () => {
 describe("OFFICIAL_AGENT_CATALOG 与 SKILL.md env 声明一致性", () => {
   const agentsDir = resolve(import.meta.dirname, "../../../../agents");
   const agentDirs = existsSync(agentsDir)
-    ? readdirSync(agentsDir, { withFileTypes: true }).filter((item) => item.isDirectory())
+    ? readdirSync(agentsDir, { withFileTypes: true }).filter(
+        (item) => item.isDirectory() && existsSync(resolve(agentsDir, item.name, "package.json")),
+      )
     : [];
 
   it(

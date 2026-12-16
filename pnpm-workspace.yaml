@@ -54,6 +54,7 @@ savePrefix: ""
 strictDepBuilds: true
 
 allowBuilds:
+  agent-desktop: false
   esbuild: false
   unrs-resolver: false
 

@@ -1,0 +1,60 @@
+{
+  "name": "@roll-agent/ruyi-agent",
+  "version": "0.0.0",
+  "description": "如意 (Ruyi) — 通用桌面操控 Agent，融合 OS 无障碍树、本地 Vision OCR 与多模态视觉闭环",
+  "license": "FSL-1.1-ALv2",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/steveoon/roll-agent"
+  },
+  "homepage": "https://github.com/steveoon/roll-agent",
+  "bugs": {
+    "url": "https://github.com/steveoon/roll-agent/issues"
+  },
+  "files": [
+    "dist",
+    "native/ruyi-helper",
+    "SKILL.md"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "prepublishOnly": "node ../../scripts/require-pnpm-publish.mjs",
+    "dev": "node --experimental-strip-types src/index.ts",
+    "test": "node --experimental-strip-types --test \"src/**/*.test.ts\"",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json --emitDeclarationOnly && node ../../scripts/bundle.mjs && node ../../scripts/obfuscate.mjs",
+    "typecheck": "tsc --noEmit",
+    "clean": "rm -rf dist"
+  },
+  "rollAgent": {
+    "runtime": {
+      "ownership": "on-demand",
+      "transport": "stdio"
+    },
+    "start": {
+      "command": "node",
+      "args": [
+        "dist/index.js"
+      ]
+    }
+  },
+  "dependencies": {
+    "@roll-agent/sdk": "workspace:*",
+    "agent-desktop": "1.4.0",
+    "zod": "4.6.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0"
+  }
+}
