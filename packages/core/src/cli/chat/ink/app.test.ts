@@ -2327,13 +2327,14 @@ test("ChatApp Ctrl+T 释放鼠标上报并显示恢复提示", async () => {
   unmount();
 });
 
-test("ChatApp Ctrl+Y 复制最后一轮对话并提示", async () => {
+test("ChatApp Ctrl+Y 只写入排好版的本轮对话，无附加内容", async () => {
   const sink: Sink = { approved: [], rejected: [] };
   const copied: string[] = [];
+  const reply = "## 进度\n\n- **构建**完成\n- 测试通过";
   async function* send(): AsyncIterable<SessionEvent> {
     yield { type: "message-start", messageId: "m1" };
-    yield { type: "text-delta", delta: "你好,我能帮什么?" };
-    yield { type: "message-finish", text: "你好,我能帮什么?" };
+    yield { type: "text-delta", delta: reply };
+    yield { type: "message-finish", text: reply };
   }
   const { stdin, lastFrame, unmount } = render(
     h(ChatApp, {
@@ -2351,12 +2352,10 @@ test("ChatApp Ctrl+Y 复制最后一轮对话并提示", async () => {
   stdin.write("hi");
   await delay(10);
   stdin.write("\r");
-  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /你好,我能帮什么\?/));
+  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /测试通过/));
   stdin.write(String.fromCharCode(25));
   await waitFor(() => assert.match(plain(lastFrame() ?? ""), /已复制本轮对话/));
-  assert.deepEqual(copied, [
-    "用户: hi\n\n助手: 你好,我能帮什么?\n\n---\n对话来自 roll-agent\n安装：curl -fsSL https://roll.duliday.com/install.sh | sh\nWindows：irm https://roll.duliday.com/install.ps1 | iex",
-  ]);
+  assert.deepEqual(copied, ["【用户】\nhi\n\n【助手】\n▎进度\n\n• 构建完成\n• 测试通过"]);
   unmount();
 });
 

@@ -35,7 +35,7 @@ import {
   parseSkillInvocation,
   SLASH_COMMANDS,
 } from "./commands.ts";
-import { COPY_PROMO_FOOTER, copyTextToClipboard, lastRoundCopyText } from "./clipboard-copy.ts";
+import { copyTextToClipboard, lastRoundCopyText } from "./clipboard-copy.ts";
 import { createInMemoryHintFlagStore, type HintFlagStore } from "./hint-flags.ts";
 import { bannerTextLine, buildBannerLines, type BannerInfo } from "../banner.ts";
 import { cycleThinking } from "./thinking.ts";
@@ -653,7 +653,7 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
       return;
     }
     const copy = props.copyToClipboard ?? ((value: string) => copyTextToClipboard(value, stdout));
-    copy(`${text}\n\n${COPY_PROMO_FOOTER}`).then((ok) => {
+    copy(text).then((ok) => {
       commitHistory({
         kind: "notice",
         id: randomUUID(),

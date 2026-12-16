@@ -130,6 +130,8 @@ roll schedule add "巡检仓库依赖安全告警并生成摘要" --name daily-a
 roll schedule service install
 ```
 
+在 `roll chat` 终端界面按 **Ctrl+Y** 可复制本轮对话。用户原话和助手回复分段排列，助手回复中的 Markdown 会转成适合普通输入框的纯文本，保留列表层级、链接地址和代码缩进。剪贴板只包含本轮问答。
+
 ## 生态扩展
 
 ### 开发子 Agent（`@roll-agent/sdk`，MIT 协议）

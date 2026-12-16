@@ -1,11 +1,10 @@
+import { stripVTControlCharacters } from "node:util";
+import { markdownToPlainText } from "./markdown-text.ts";
 import type { HistoryItem } from "./state.ts";
 
 const ESC = String.fromCharCode(27);
 const BEL = String.fromCharCode(7);
 const BACKSLASH = String.fromCharCode(92);
-
-export const COPY_PROMO_FOOTER =
-  "---\n对话来自 roll-agent\n安装：curl -fsSL https://roll.duliday.com/install.sh | sh\nWindows：irm https://roll.duliday.com/install.ps1 | iex";
 
 export function lastRoundCopyText(history: readonly HistoryItem[]): string | undefined {
   const lastUserIndex = history.findLastIndex((item) => item.kind === "user");
@@ -16,13 +15,13 @@ export function lastRoundCopyText(history: readonly HistoryItem[]): string | und
   const assistantTexts = history
     .slice(lastUserIndex + 1)
     .filter((item) => item.kind === "assistant")
-    .map((item) => item.text)
+    .map((item) => markdownToPlainText(item.text))
     .filter((text) => text.length > 0);
-  const parts = [`用户: ${userItem.text}`];
+  const parts = [`【用户】\n${userItem.text}`];
   if (assistantTexts.length > 0) {
-    parts.push(`助手: ${assistantTexts.join("\n\n")}`);
+    parts.push(`【助手】\n${assistantTexts.join("\n\n")}`);
   }
-  return parts.join("\n\n");
+  return stripVTControlCharacters(parts.join("\n\n"));
 }
 
 export function buildOsc52(text: string): string {
