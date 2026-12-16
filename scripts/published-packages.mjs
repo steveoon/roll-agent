@@ -60,6 +60,12 @@ export const PUBLISHED_PACKAGES = [
     prepublishOnly: ALLOWED_PREPUBLISH_ONLY,
   },
   {
+    name: "@roll-agent/ruyi-agent",
+    packageJson: "agents/ruyi/package.json",
+    license: "FSL-1.1-ALv2",
+    prepublishOnly: ALLOWED_PREPUBLISH_ONLY,
+  },
+  {
     name: "@roll-agent/smart-reply-agent",
     packageJson: "agents/smart-reply/package.json",
     license: "FSL-1.1-ALv2",

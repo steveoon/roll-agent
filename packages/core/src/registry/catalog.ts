@@ -43,6 +43,13 @@ export const OFFICIAL_AGENT_CATALOG = [
       "丸子 Agent（Octopus）。把自然语言问题转换为只读 SQL，并通过 Sponge MCP Server 校验和执行。",
     requiredEnv: ["SPONGE_MCP_BASE_URL", "SPONGE_MCP_ACCESS_TOKEN"],
   },
+  {
+    shortName: "ruyi",
+    packageName: "@roll-agent/ruyi-agent",
+    skillName: "ruyi-agent",
+    description: "如意桌面操控 Agent。支持窗口观察、键鼠操作、批量执行及 macOS 本地 Vision OCR。",
+    requiredEnv: [],
+  },
 ] as const satisfies readonly AgentCatalogEntry[];
 
 export type OfficialAgentShortName = (typeof OFFICIAL_AGENT_CATALOG)[number]["shortName"];
