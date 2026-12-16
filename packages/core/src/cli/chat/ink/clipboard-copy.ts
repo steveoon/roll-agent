@@ -6,22 +6,34 @@ const ESC = String.fromCharCode(27);
 const BEL = String.fromCharCode(7);
 const BACKSLASH = String.fromCharCode(92);
 
-export function lastRoundCopyText(history: readonly HistoryItem[]): string | undefined {
+export interface ChatRound {
+  readonly question: string;
+  readonly replies: readonly string[];
+}
+
+export function lastRound(history: readonly HistoryItem[]): ChatRound | undefined {
   const lastUserIndex = history.findLastIndex((item) => item.kind === "user");
   const userItem = history[lastUserIndex];
   if (userItem?.kind !== "user") {
     return undefined;
   }
-  const assistantTexts = history
+  const replies = history
     .slice(lastUserIndex + 1)
     .filter((item) => item.kind === "assistant")
-    .map((item) => markdownToPlainText(item.text))
-    .filter((text) => text.length > 0);
-  const parts = [`【用户】\n${userItem.text}`];
+    .map((item) => stripVTControlCharacters(item.text))
+    .filter((text) => text.trim().length > 0);
+  return { question: stripVTControlCharacters(userItem.text), replies };
+}
+
+export function lastRoundCopyText(history: readonly HistoryItem[]): string | undefined {
+  const round = lastRound(history);
+  if (!round) return undefined;
+  const assistantTexts = round.replies.map(markdownToPlainText).filter(Boolean);
+  const parts = [`【用户】\n${round.question}`];
   if (assistantTexts.length > 0) {
     parts.push(`【助手】\n${assistantTexts.join("\n\n")}`);
   }
-  return stripVTControlCharacters(parts.join("\n\n"));
+  return parts.join("\n\n");
 }
 
 export function buildOsc52(text: string): string {

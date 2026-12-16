@@ -35,7 +35,13 @@ import {
   parseSkillInvocation,
   SLASH_COMMANDS,
 } from "./commands.ts";
-import { copyTextToClipboard, lastRoundCopyText } from "./clipboard-copy.ts";
+import {
+  copyTextToClipboard,
+  lastRoundCopyText,
+  lastRound,
+  type ChatRound,
+} from "./clipboard-copy.ts";
+import { openSharePreview } from "./share.ts";
 import { createInMemoryHintFlagStore, type HintFlagStore } from "./hint-flags.ts";
 import { bannerTextLine, buildBannerLines, type BannerInfo } from "../banner.ts";
 import { cycleThinking } from "./thinking.ts";
@@ -127,6 +133,7 @@ export interface ChatAppProps {
   readonly onUserSubmit: (text: string) => void;
   readonly onExit: () => void;
   readonly copyToClipboard?: (text: string) => Promise<boolean>;
+  readonly sharePreview?: (round: ChatRound) => Promise<void>;
   readonly hintFlags?: HintFlagStore;
   readonly sessionSwitching?: ChatSessionSwitching;
   readonly modelSwitching?: ChatModelSwitching;
@@ -378,6 +385,7 @@ export function ChatApp(props: ChatAppProps): ReactElement {
     ...(props.getThinkingLevels !== undefined
       ? { getThinkingLevels: props.getThinkingLevels }
       : {}),
+    ...(props.sharePreview ? { sharePreview: props.sharePreview } : {}),
     ...(props.copyToClipboard !== undefined ? { copyToClipboard: props.copyToClipboard } : {}),
     ...(props.hintFlags !== undefined ? { hintFlags: props.hintFlags } : {}),
     ...(props.modelSwitching !== undefined ? { modelSwitching: props.modelSwitching } : {}),
@@ -681,7 +689,7 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
       state.history.some((item) => item.kind === "assistant")
     ) {
       hintFlags.markShown("copy-round");
-      setTip("Ctrl+Y 复制本轮对话");
+      setTip("Ctrl+Y 复制本轮对话 · /share 生成分享图片");
     }
   }, [state.phase, state.history, hintFlags]);
 
@@ -971,6 +979,23 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
           ...rows.map((row) => bannerTextLine(row, { dim: true })),
         ],
       });
+      return;
+    }
+    if (name === "/share") {
+      if (parts.length !== 1) {
+        notice("用法: /share");
+        return;
+      }
+      const round = lastRound(displayHistory);
+      if (!round?.replies.length) {
+        notice("暂无可分享的问答", "info");
+        return;
+      }
+      const preview = props.sharePreview ?? openSharePreview;
+      preview(round).then(
+        () => notice("已在本机浏览器打开分享预览，请核对内容后再分享。", "info"),
+        () => notice("无法打开分享预览，请检查本机浏览器后重试。"),
+      );
       return;
     }
     if (name === "/status") {

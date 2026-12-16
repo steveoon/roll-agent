@@ -94,6 +94,29 @@ function render(token: Token): string {
   }
 }
 
+/** Keep block boundaries so the image can wrap code and headings independently. */
+export function shareBlocks(text: string) {
+  try {
+    return marked
+      .lexer(text)
+      .map((token) => {
+        switch (token.type) {
+          case "heading":
+            return { kind: "heading", text: inline(token.tokens) };
+          case "code":
+            return { kind: token.lang === "diff" ? "diff" : "code", text: String(token.text) };
+          case "blockquote":
+            return { kind: "quote", text: blocks(token.tokens ?? []) };
+          default:
+            return { kind: "body", text: render(token) };
+        }
+      })
+      .filter((block) => block.text.trim().length > 0);
+  } catch {
+    return [{ kind: "body", text }];
+  }
+}
+
 export function markdownToPlainText(text: string): string {
   try {
     return blocks(marked.lexer(text));

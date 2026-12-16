@@ -2327,6 +2327,70 @@ test("ChatApp Ctrl+T 释放鼠标上报并显示恢复提示", async () => {
   unmount();
 });
 
+test("ChatApp /share 在本机预览最后一轮，不发送请求或改写剪贴板", async () => {
+  const sink: Sink = { approved: [], rejected: [] };
+  const previews: unknown[] = [];
+  const copies: string[] = [];
+  const { stdin, lastFrame } = render(
+    h(ChatApp, {
+      session: makeSession(async function* () {
+        yield { type: "message-finish", text: "unexpected" };
+      }, sink),
+      initialHistory: [
+        { kind: "user", id: "old", text: "之前的消息" },
+        { kind: "user", id: "q", text: "这一轮" },
+        { kind: "assistant", id: "a", text: "**第一段**" },
+        { kind: "notice", id: "n", text: "本机提示" },
+        { kind: "assistant", id: "b", text: "第二段" },
+      ],
+      model: "qwen",
+      onUserSubmit: () => {},
+      onExit: () => {},
+      copyToClipboard: async (text) => {
+        copies.push(text);
+        return true;
+      },
+      sharePreview: async (round) => {
+        previews.push(round);
+      },
+    }),
+  );
+  await delay(20);
+  stdin.write("/share");
+  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /在本机浏览器预览/));
+  stdin.write("\r");
+  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /已在本机浏览器打开/));
+  assert.deepEqual(previews, [{ question: "这一轮", replies: ["**第一段**", "第二段"] }]);
+  assert.deepEqual(copies, []);
+  assert.equal(sink.sentInputs, undefined);
+});
+
+test("ChatApp /share 未收到回答时不打开预览", async () => {
+  const sink: Sink = { approved: [], rejected: [] };
+  let opened = false;
+  const { stdin, lastFrame } = render(
+    h(ChatApp, {
+      session: makeSession(async function* () {
+        yield { type: "message-finish", text: "unexpected" };
+      }, sink),
+      initialHistory: [{ kind: "user", id: "q", text: "还没回答" }],
+      model: "qwen",
+      onUserSubmit: () => {},
+      onExit: () => {},
+      sharePreview: async () => {
+        opened = true;
+      },
+    }),
+  );
+  await delay(20);
+  stdin.write("/share");
+  await delay(20);
+  stdin.write("\r");
+  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /暂无可分享的问答/));
+  assert.equal(opened, false);
+  assert.equal(sink.sentInputs, undefined);
+});
+
 test("ChatApp Ctrl+Y 只写入排好版的本轮对话，无附加内容", async () => {
   const sink: Sink = { approved: [], rejected: [] };
   const copied: string[] = [];

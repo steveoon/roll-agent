@@ -112,6 +112,7 @@
   "files": [
     "dist",
     "bin",
+    "share.html",
     "THIRD_PARTY_NOTICES.txt"
   ],
   "engines": {

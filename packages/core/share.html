@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Roll · 分享对话</title>
+    <link rel="icon" href="data:," />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f5f5f7;
+        color: #1d1d1f;
+        font:
+          15px/1.55 -apple-system,
+          BlinkMacSystemFont,
+          "PingFang SC",
+          "Microsoft YaHei",
+          sans-serif;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 324px minmax(0, 1fr);
+        gap: 7%;
+        max-width: 1100px;
+        min-height: 100svh;
+        margin: auto;
+        padding: 40px 5%;
+        align-items: center;
+      }
+      header,
+      nav,
+      footer,
+      label {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      header {
+        font-size: 26px;
+        font-weight: 700;
+        letter-spacing: -1px;
+      }
+      header img {
+        width: 36px;
+        margin-left: -2px;
+      }
+      h1 {
+        font-size: 26px;
+        letter-spacing: -0.6px;
+        margin: 30px 0 6px;
+      }
+      p,
+      output {
+        font-size: 13px;
+        color: #68686d;
+        display: block;
+        margin: 0 0 20px;
+      }
+      button,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+      }
+      button,
+      select {
+        border: 1px solid #0001;
+        cursor: pointer;
+        background: white;
+        border-radius: 12px;
+        padding: 12px 14px;
+      }
+      button:hover,
+      select:hover {
+        border-color: #aaa;
+      }
+      button:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      select {
+        width: 100%;
+        margin-bottom: 13px;
+      }
+      label {
+        cursor: pointer;
+        padding: 7px 0;
+      }
+      input {
+        width: 17px;
+        height: 17px;
+        accent-color: #1d1d1f;
+        margin: 0;
+      }
+      details {
+        margin: 12px 0 24px;
+      }
+      summary {
+        cursor: pointer;
+      }
+      #fields {
+        max-height: 32vh;
+        overflow: auto;
+        margin-top: 12px;
+      }
+      textarea {
+        display: block;
+        resize: vertical;
+        width: 100%;
+        border: 1px solid #d7d7d8;
+        border-radius: 9px;
+        padding: 10px;
+        margin-bottom: 8px;
+        font-size: 14px;
+      }
+      nav button {
+        flex: 1;
+      }
+      #save {
+        background: #1d1d1f;
+        color: #fff;
+      }
+      output {
+        min-height: 22px;
+        margin: 10px 0;
+      }
+      canvas {
+        display: block;
+        max-width: 100%;
+        width: auto;
+        max-height: 78svh;
+        margin: auto;
+        border-radius: 15px;
+        box-shadow: 0 25px 60px -15px #15224032;
+      }
+      footer {
+        justify-content: center;
+        margin-top: 22px;
+        font-variant-numeric: tabular-nums;
+        color: #5e6069;
+      }
+      footer[hidden] {
+        display: none;
+      }
+      footer button {
+        padding: 5px 15px;
+        font-size: 14px;
+      }
+      @media (max-width: 750px) {
+        main {
+          grid-template-columns: 1fr;
+          gap: 14px;
+          padding: 25px 6%;
+          max-width: 550px;
+        }
+        header {
+          font-size: 21px;
+        }
+        h1 {
+          margin-top: 15px;
+          font-size: 23px;
+        }
+        canvas {
+          width: 100%;
+          max-height: none;
+        }
+        output {
+          margin-bottom: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section>
+        <!-- Desktop's packaging/icons/roll.svg, embedded so previewing never fetches a remote asset. -->
+        <header>
+          <img
+            id="logo"
+            alt=""
+            src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201024%201024%22%3E%3Crect%20x%3D%2264%22%20y%3D%2264%22%20width%3D%22896%22%20height%3D%22896%22%20rx%3D%22224%22%20fill%3D%22%23ff5e00%22%2F%3E%3Cpath%20fill%3D%22%23000%22%20fill-rule%3D%22evenodd%22%20d%3D%22M330%20268h210c118%200%20190%2063%20190%20163%200%2072-37%20125-101%20148l121%20177H617L511%20595h-69v161H330V268zm112%2096v137h89c55%200%2085-24%2085-69%200-44-30-68-85-68h-89z%22%2F%3E%3C%2Fsvg%3E"
+          />Roll
+        </header>
+        <h1>分享本轮问答</h1>
+        <p>图片在本机生成。请核对预览，删去不想分享的内容。</p>
+        <select id="theme" aria-label="卡片样式">
+          <option value="chat">桌面对话</option>
+          <option value="night">暗色光轨</option>
+        </select>
+        <label><input id="question" type="checkbox" checked />包含我的提问</label>
+        <label><input id="branding" type="checkbox" checked />显示 Roll 标识</label>
+        <details>
+          <summary>编辑图片文字</summary>
+          <div id="fields"></div>
+        </details>
+        <nav><button id="copy">复制图片</button><button id="save">保存 PNG</button></nav>
+        <output id="status" aria-live="polite"></output>
+      </section>
+      <section>
+        <canvas width="1080" height="1350" aria-label="分享图片预览"></canvas>
+        <footer hidden>
+          <button id="prev">上一张</button><span id="counter"></span
+          ><button id="next">下一张</button>
+        </footer>
+      </section>
+    </main>
+    <script id="turn" type="application/json" nonce="ROLL_NONCE">
+      ROLL_SHARE_DATA
+    </script>
+    <script nonce="ROLL_NONCE">
+      const $ = (selector) => document.querySelector(selector);
+      const { question, blocks } = JSON.parse($("#turn").textContent);
+      const content = [{ kind: "question", text: question }, ...blocks];
+      const logo = $("#logo"),
+        branding = $("#branding"),
+        canvas = $("canvas"),
+        c = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+      const sans = '-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif',
+        mono = 'Menlo,Consolas,"PingFang SC",monospace';
+      let pages = [],
+        index = 0,
+        dark = false;
+      const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      const words = new Intl.Segmenter(undefined, { granularity: "word" });
+
+      function wrap(text, width) {
+        const lines = [];
+        for (const paragraph of text.replaceAll("\t", "    ").split(/\r?\n/)) {
+          let line = "";
+          function add(part) {
+            if (line && c.measureText(line + part).width > width) {
+              lines.push(line);
+              line = "";
+            }
+            line += part;
+          }
+          for (const { segment } of words.segment(paragraph)) {
+            if (c.measureText(segment).width <= width) add(segment);
+            else for (const part of graphemes.segment(segment)) add(part.segment);
+          }
+          lines.push(line);
+        }
+        return lines;
+      }
+
+      function style(kind) {
+        const body = dark ? "#dedee3" : "#27282e";
+        const base = {
+          size: 42,
+          weight: 400,
+          color: body,
+          step: 68,
+          width: dark ? 910 : 804,
+          pad: 0,
+          space: 0,
+          font: sans,
+        };
+        if (kind === "question")
+          return dark
+            ? { ...base, size: 47, step: 71, weight: 510 }
+            : { ...base, pad: 42, space: 25, width: 744 };
+        if (kind === "heading")
+          return {
+            ...base,
+            size: dark ? 78 : 54,
+            step: dark ? 103 : 77,
+            weight: 650,
+            color: dark ? "#ff9050" : "#151517",
+          };
+        if (kind === "code" || kind === "diff")
+          return { ...base, size: 35, font: mono, pad: 32, space: 24, step: 56 };
+        if (kind === "quote")
+          return { ...base, pad: 26, size: 39, color: dark ? "#babac4" : "#56565d" };
+        return base;
+      }
+      function font(s) {
+        return s.weight + " " + s.size + "px " + s.font;
+      }
+      function layout() {
+        const result = [];
+        let page;
+        const limit = 1190;
+        function start() {
+          page = { items: [], height: 0, answer: false };
+          result.push(page);
+        }
+        start();
+        for (const block of content) {
+          const kind = block.kind;
+          if (!block.text.trim() || (kind === "question" && !$("#question").checked)) continue;
+          const s = style(kind);
+          c.font = font(s);
+          const width = s.width - 2 * s.pad;
+          // A short two-part headline reads better as two balanced lines on dark cards.
+          const clauses = dark && kind === "heading" ? block.text.split(/(?<=[，；,;])/) : [];
+          const lines =
+            clauses.length === 2 &&
+            clauses.every(
+              (part) => part.trim() && !part.includes("\n") && c.measureText(part).width <= width,
+            )
+              ? clauses
+              : wrap(block.text, width);
+          let offset = 0;
+          while (offset < lines.length) {
+            const gap = page.items.length ? 43 : 0;
+            const logoSpace =
+              kind !== "question" && !page.answer && branding.checked && !dark ? 114 : 0;
+            const top = page.height + gap + logoSpace;
+            const capacity = Math.floor((limit - top - 2 * s.space) / s.step);
+            if (
+              page.items.length &&
+              (capacity <= 0 || (kind === "heading" && capacity < lines.length + 1))
+            ) {
+              start();
+              continue;
+            }
+            const rows = lines.slice(offset, offset + capacity);
+            const h = rows.length * s.step + 2 * s.space;
+            page.items.push({ kind, s, rows, top, h, showLogo: logoSpace > 0 });
+            if (kind !== "question") page.answer = true;
+            page.height = top + h;
+            offset += rows.length;
+            if (offset < lines.length) start();
+          }
+        }
+        return result;
+      }
+      function stops(g, a) {
+        a.forEach((s, i) => {
+          if (typeof s === "string") g.addColorStop(i / (a.length - 1), s);
+          else g.addColorStop(...s);
+        });
+        return g;
+      }
+      function linear(x, y, u, v, ...a) {
+        return stops(c.createLinearGradient(x, y, u, v), a);
+      }
+      function rect(x, y, w, h, r, f, stroke = "", lw = 1) {
+        c.beginPath();
+        c.roundRect(x, y, w, h, r);
+        if (f) {
+          c.fillStyle = f;
+          c.fill();
+        }
+        if (stroke) {
+          c.strokeStyle = stroke;
+          c.lineWidth = lw;
+          c.stroke();
+        }
+      }
+      function dot(x, y, r, f) {
+        c.fillStyle = f;
+        c.beginPath();
+        c.arc(x, y, r, 0, Math.PI * 2);
+        c.fill();
+      }
+      function glow(x, y, w, h, f, z) {
+        c.save();
+        c.translate(x, y);
+        c.scale(w, h);
+        dot(
+          0,
+          0,
+          1,
+          stops(c.createRadialGradient(0, 0, 0, 0, 0, 1), [f, z || f.slice(0, 7) + "00"]),
+        );
+        c.restore();
+      }
+      function line(points, color, width = 1) {
+        c.beginPath();
+        c.moveTo(...points[0]);
+        for (const p of points.slice(1)) {
+          if (p.length === 2) c.lineTo(...p);
+          else c.bezierCurveTo(...p);
+        }
+        c.lineWidth = width;
+        c.strokeStyle = color;
+        c.stroke();
+      }
+      function write(str, x, y, size, weight, fill, font = sans, spacing = 0, align = "left") {
+        c.save();
+        c.font = weight + " " + size + "px " + font;
+        c.fillStyle = fill;
+        c.textAlign = align;
+        c.letterSpacing = spacing + "px";
+        c.fillText(str, x, y);
+        c.restore();
+      }
+      function roll(x, y, size, color) {
+        if (!branding.checked) return;
+        c.drawImage(logo, x - size * 0.07143, y - size * 0.07143, size / 0.875, size / 0.875);
+        write(
+          "Roll",
+          x + 1.26 * size,
+          y + size * 0.827,
+          0.93 * size,
+          710,
+          color,
+          sans,
+          -0.024 * size,
+        );
+      }
+      function grain(amount) {
+        let n = 71,
+          im = c.getImageData(0, 0, 1080, canvas.height),
+          d = im.data;
+        for (let i = 0; i < d.length; i += 4) {
+          n = (Math.imul(1664525, n) + 1013904223) >>> 0;
+          const v = (n / 4294967296 - 0.5) * amount;
+          d[i] += v;
+          d[i + 1] += v;
+          d[i + 2] += v;
+        }
+        c.putImageData(im, 0, 0);
+      }
+      function chat() {
+        c.save();
+        c.scale(1, canvas.height / 1350);
+        rect(
+          0,
+          0,
+          1080,
+          1350,
+          0,
+          linear(860, 0, 212, 1350, "#51548c", "#998bc1", "#f0b4ac", "#f68750", "#ef4500"),
+        );
+        glow(10, 61, 882, 885, "#ffbba2");
+        glow(1040, 499, 836, 700, "#94bef9");
+        glow(4, 688, 695, 790, "#fff6cf");
+        glow(1020, 1383, 841, 794, "#a72317");
+        c.beginPath();
+        c.moveTo(0, 738);
+        c.bezierCurveTo(520, 709, 853, 268, 1080, 216);
+        c.lineTo(1080, 1350);
+        c.lineTo(0, 1350);
+        c.closePath();
+        c.fillStyle = linear(312, 380, 755, 1010, "#ffecd0", "#ffa554", "#f54e15", "#821b39");
+        c.fill();
+        c.beginPath();
+        c.moveTo(0, 1220);
+        c.bezierCurveTo(538, 1282, 862, 768, 1080, 745);
+        c.lineTo(1080, 1350);
+        c.lineTo(0, 1350);
+        c.closePath();
+        c.fillStyle = linear(736, 867, 960, 1350, "#ff6634", "#ed3b13", "#94002a");
+        c.fill();
+        glow(317, 1354, 640, 410, "#ffac37b3");
+        c.restore();
+        grain(6);
+        c.save();
+        c.shadowColor = "#38102838";
+        c.shadowBlur = 65;
+        c.shadowOffsetY = 36;
+        rect(63, 87, 954, canvas.height - 174, 53, "#fff");
+        c.restore();
+        rect(
+          64,
+          88,
+          952,
+          canvas.height - 176,
+          52,
+          linear(62, 118, 813, 1160, "#ffffff", "#fdfdfe", "#fffaf6"),
+          "#ffffffef",
+          3,
+        );
+      }
+      function nocturne() {
+        rect(
+          0,
+          0,
+          1080,
+          canvas.height,
+          0,
+          linear(0, 0, 580, 1222, "#101013", "#15151a", "#101012"),
+        );
+        glow(862, 150, 588, 427, "#a9390a61");
+        for (let i = 0; i < 48; i++)
+          for (let j = 0; j < 13; j++) dot(13 + i * 23, 10 + j * 24, 1.4, "#efeee920");
+        for (let i = 0; i < 29; i++) {
+          const y = 98 + i * 5.7;
+          line(
+            [
+              [370, 265 + i * 1.8],
+              [650, 265 + i * 1.8, 599, y, 803, y],
+              [948, y, 1009, y - 102, 1140, y - 117],
+            ],
+            linear(
+              415,
+              0,
+              1090,
+              0,
+              [0, "#ff460000"],
+              [0.16, "#ff460007"],
+              [0.43, "#fc5f0196"],
+              [0.7, "#ff9556dc"],
+              [1, "#ff380062"],
+            ),
+            1.35,
+          );
+        }
+        glow(804, 101, 160, 131, "#ff560080");
+        line(
+          [
+            [410, 265],
+            [650, 265, 599, 98, 803, 98],
+            [948, 98, 1009, -4, 1140, -19],
+          ],
+          linear(445, 0, 1000, 0, "#ff690000", "#ff792b", "#ffc496", "#ff7228"),
+          3.4,
+        );
+        dot(804, 98, 20, "#ff78153b");
+        dot(804, 98, 11, "#ff7a22");
+        dot(804, 98, 5, "#fff5d5");
+        grain(7);
+        roll(81, 82, 67, "#fff");
+      }
+
+      function paint() {
+        const page = pages[index];
+        const top = dark ? 300 : 163;
+        canvas.height = page.height + top + (dark ? 112 : 163);
+        if (dark) nocturne();
+        else chat();
+        const left = dark ? 85 : 138;
+        for (const { kind, s, rows, top: y, h, showLogo } of page.items) {
+          const start = top + y;
+          if (showLogo) roll(left, start - 111, 62, "#16161a");
+          c.font = font(s);
+          let x = left;
+          if (kind === "question" && !dark) {
+            const width = Math.max(...rows.map((row) => c.measureText(row).width)) + 2 * s.pad;
+            x = 942 - width;
+            rect(x, start, width, h, Math.min(51, h / 2), "#efeff2");
+          } else if (kind === "code" || kind === "diff") {
+            rect(
+              x,
+              start,
+              s.width,
+              h,
+              22,
+              dark ? "#242429" : "#f4f5f7",
+              dark ? "#34343c" : "#ececf0",
+              2,
+            );
+          } else if (kind === "quote") {
+            rect(x, start + 10, 6, h - 18, 3, "#ff5e00");
+          }
+          rows.forEach((row, i) => {
+            let color = s.color;
+            if (dark && kind === "heading" && i < rows.length - 1) color = "#fff";
+            if (kind === "diff") {
+              if (row.startsWith("+")) color = dark ? "#83dfb8" : "#046844";
+              if (row.startsWith("-")) color = dark ? "#ffaba4" : "#a83434";
+            }
+            c.fillStyle = color;
+            c.fillText(row, x + s.pad, start + s.space + (i + 0.5) * s.step + s.size * 0.345);
+          });
+        }
+        if (pages.length > 1) {
+          const label = index + 1 + " / " + pages.length;
+          write(
+            label,
+            984,
+            canvas.height - (dark ? 41 : 34),
+            26,
+            500,
+            dark ? "#b1b2bb" : "#fff",
+            mono,
+            0,
+            "right",
+          );
+          $("#counter").textContent = label;
+        }
+        $("footer").hidden = pages.length < 2;
+        $("#prev").disabled = index === 0;
+        $("#next").disabled = index === pages.length - 1;
+        $("#status").textContent = "";
+      }
+      function refresh() {
+        dark = $("#theme").value === "night";
+        pages = layout();
+        index = Math.min(index, pages.length - 1);
+        const empty = pages[0].items.length === 0;
+        $("#save").disabled = empty;
+        $("#copy").disabled = empty;
+        if (empty) {
+          c.fillStyle = "#fff";
+          c.fillRect(0, 0, canvas.width, canvas.height);
+          $("footer").hidden = true;
+          $("#status").textContent = "请保留一些文字再导出。";
+        } else paint();
+      }
+      function editFields() {
+        for (const [i, block] of content.entries()) {
+          const field = document.createElement("textarea");
+          field.setAttribute("aria-label", i ? "回答第 " + i + " 段" : "我的提问");
+          field.spellcheck = false;
+          field.value = block.text;
+          field.rows = Math.min(7, Math.ceil(field.value.length / 18) + 1);
+          field.oninput = () => {
+            block.text = field.value;
+            refresh();
+          };
+          $("#fields").append(field);
+        }
+      }
+      function png() {
+        return new Promise((resolve, reject) =>
+          canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("PNG"))), "image/png"),
+        );
+      }
+      async function init() {
+        await logo.decode();
+        $("#prev").onclick = () => {
+          index--;
+          paint();
+        };
+        $("#next").onclick = () => {
+          index++;
+          paint();
+        };
+        $("details").ontoggle = () => {
+          if ($("details").open && !$("#fields").childElementCount) editFields();
+        };
+        for (const el of document.querySelectorAll("select,input"))
+          el.onchange = () => {
+            index = 0;
+            refresh();
+          };
+        $("#copy").onclick = async () => {
+          try {
+            await navigator.clipboard.write([new ClipboardItem({ "image/png": png() })]);
+            $("#status").textContent = "已复制当前图片";
+          } catch {
+            $("#status").textContent = "浏览器无法复制图片，请保存 PNG。";
+          }
+        };
+        $("#save").onclick = async () => {
+          try {
+            const a = document.createElement("a");
+            a.download = "conversation-" + (index + 1) + ".png";
+            a.href = URL.createObjectURL(await png());
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+          } catch {
+            $("#status").textContent = "图片生成失败，请重试。";
+          }
+        };
+        refresh();
+      }
+      init().catch(() => {
+        $("#status").textContent = "无法显示预览，请在新版浏览器里重试。";
+      });
+    </script>
+  </body>
+</html>

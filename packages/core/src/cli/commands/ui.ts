@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
@@ -28,7 +27,10 @@ import {
   type RollUiServerHandle,
 } from "../../ui/index.ts";
 import { createDefaultScheduleController } from "./ui-schedule-controller.ts";
+import { openExternalUrl } from "../utils/open-url.ts";
 import { log } from "../utils/output.ts";
+
+export { getExternalOpenCommand } from "../utils/open-url.ts";
 
 interface RunRollUiOptions {
   readonly configPath?: string;
@@ -39,11 +41,6 @@ interface RunRollUiDependencies {
   readonly assetsDirectory?: string;
   readonly openExternalUrl?: (url: string) => Promise<void>;
   readonly waitForShutdown?: () => Promise<NodeJS.Signals>;
-}
-
-interface ExternalOpenCommand {
-  readonly command: string;
-  readonly args: readonly string[];
 }
 
 export default defineCommand({
@@ -221,17 +218,6 @@ export function resolveRollUiAssetsDirectory(moduleUrl = import.meta.url): strin
     : resolve(commandDirectory, "../../ui-assets");
 }
 
-export function getExternalOpenCommand(
-  url: string,
-  platform: NodeJS.Platform = process.platform,
-): ExternalOpenCommand {
-  if (platform === "darwin") return { command: "open", args: [url] };
-  if (platform === "win32") {
-    return { command: "cmd.exe", args: ["/d", "/s", "/c", "start", "", url] };
-  }
-  return { command: "xdg-open", args: [url] };
-}
-
 async function presentLaunchUrl(
   server: RollUiServerHandle,
   shouldOpen: boolean,
@@ -258,21 +244,6 @@ function assertRollUiAssetsAvailable(assetsDirectory: string): void {
   throw new Error(
     `Roll UI 静态资源不存在：${assetsDirectory}。请先运行 \`pnpm --filter @roll-agent/core build\`。`,
   );
-}
-
-function openExternalUrl(url: string): Promise<void> {
-  const command = getExternalOpenCommand(url);
-  return new Promise((resolve, reject) => {
-    const child = spawn(command.command, [...command.args], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    child.once("error", reject);
-    child.once("close", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`${command.command} 退出码：${String(code)}`));
-    });
-  });
 }
 
 function waitForShutdownSignal(): Promise<NodeJS.Signals> {
