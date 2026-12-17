@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { PUBLISHED_PACKAGES } from "./published-packages.mjs";
+import { ALLOWED_PREPUBLISH_ONLY, PUBLISHED_PACKAGES } from "./published-packages.mjs";
 
 const execFileAsync = promisify(execFile);
 const repoRoot = resolve(import.meta.dirname, "..");
@@ -22,6 +23,7 @@ const BLOCKED_LIFECYCLE_SCRIPTS = [
   "postpublish",
 ];
 const ALLOWED_LIFECYCLE_SCRIPTS = new Map([
+  ["@roll-agent/ruyi-agent", new Map([["prepublishOnly", ALLOWED_PREPUBLISH_ONLY]])],
   [
     "@roll-agent/browser",
     new Map([["prepublishOnly", "node ../../scripts/require-pnpm-publish.mjs"]]),
@@ -71,7 +73,54 @@ const RELAY_CLIENT_FORBIDDEN_IMPORTS = [
   "react",
 ];
 
+const RUYI_HELPER = "package/native/ruyi-helper";
+// Reviewed universal Mach-O. Update only after verifying both slices and the final signature.
+const RUYI_SHA256 = "c38ce94066afbfaa6ae8faf6f98568b7d51fad6f7f20dcaee3e62499576e29cb";
+
+export function assertRuyiFiles(entries) {
+  assert.ok(entries.includes(RUYI_HELPER), "Missing bundled Ruyi helper");
+  for (const entry of entries) {
+    if (entry === RUYI_HELPER) continue;
+    assert.match(
+      entry,
+      /^package\/(?:package\.json|LICENSE|README\.md|SKILL\.md|dist\/(?:index\.js|[\w/-]+\.d\.ts))$/u,
+      `Unexpected Ruyi file: ${entry}`,
+    );
+  }
+}
+
 const PACKAGE_CHECKS = [
+  {
+    name: "@roll-agent/ruyi-agent",
+    cwd: resolve(repoRoot, "agents/ruyi"),
+    expectedFiles: [
+      "package/dist/index.js",
+      "package/dist/index.d.ts",
+      "package/SKILL.md",
+      "package/README.md",
+      RUYI_HELPER,
+    ],
+    expectedJavaScriptFiles: ["package/dist/index.js"],
+    verifyManifest(manifest) {
+      assert.equal(manifest.exports?.["."].default, "./dist/index.js");
+      assert.equal(manifest.exports?.["."].types, "./dist/index.d.ts");
+      assert.deepEqual(manifest.rollAgent?.start, { command: "node", args: ["dist/index.js"] });
+      assert.deepEqual(manifest.rollAgent?.runtime, { ownership: "on-demand", transport: "stdio" });
+      assert.match(manifest.dependencies?.["@roll-agent/sdk"], /^\d+\.\d+\.\d+/u);
+    },
+    async verifyArchive(tarballPath, entries) {
+      assertRuyiFiles(entries);
+      const { stdout } = await execFileAsync("tar", ["-xOf", tarballPath, RUYI_HELPER], {
+        encoding: "buffer",
+        maxBuffer: 8 * 1024 * 1024,
+      });
+      assert.equal(
+        createHash("sha256").update(stdout).digest("hex"),
+        RUYI_SHA256,
+        "Unexpected Ruyi helper",
+      );
+    },
+  },
   {
     name: "@roll-agent/core",
     cwd: resolve(repoRoot, "packages/core"),
@@ -359,6 +408,7 @@ async function main() {
       const manifest = await readPackedJson(tarballPath, "package/package.json");
 
       pkg.verifyManifest(manifest);
+      await pkg.verifyArchive?.(tarballPath, tarEntries);
       await assertExpectedPackageLicense(
         pkg.name,
         manifest,

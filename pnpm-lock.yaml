@@ -91,6 +91,22 @@ importers:
         specifier: ^22.0.0
         version: 22.19.15
 
+  agents/ruyi:
+    dependencies:
+      '@roll-agent/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      agent-desktop:
+        specifier: 1.4.0
+        version: 1.4.0
+      zod:
+        specifier: 4.6.6
+        version: 4.6.6
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.19.15
+
   agents/smart-reply:
     dependencies:
       '@roll-agent/reply-authority-client':
@@ -1625,6 +1641,13 @@ packages:
   acorn@8.16.0:
     resolution: {integrity: sha512-UVJyE9MttOsBQIDKw1skb9nAwQuR5wuGD3+82K6JgJlm/Y+KI92oNsMNGZCYdDsVtRHSak0pcV5Dno5+4jh9sw==}
     engines: {node: '>=0.4.0'}
+    hasBin: true
+
+  agent-desktop@1.4.0:
+    resolution: {integrity: sha512-Etg1Djy8Ii+oSebkFtuGPi4IQpgpuI/KJYffl/un4pMJVo79NqEZ+wIzYudQGHyzUjLfzkSUbl/LSnbQpmYKlg==}
+    engines: {node: '>=18'}
+    cpu: [arm64, x64]
+    os: [darwin, win32, linux]
     hasBin: true
 
   ai@7.0.179:
@@ -4569,6 +4592,8 @@ snapshots:
       acorn: 8.16.0
 
   acorn@8.16.0: {}
+
+  agent-desktop@1.4.0: {}
 
   ai@7.0.179(zod@4.6.6):
     dependencies:

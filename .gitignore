@@ -27,6 +27,11 @@ __pycache__/
 .agents/skills/benchmark-code-review
 .agents/skills/roll-release-changelog
 
+# Ruyi: only the signed universal executable belongs in this repository.
+/agents/ruyi/native/*
+!/agents/ruyi/native/ruyi-helper
+/agents/ruyi/**/*.swift
+
 # Smart Reply Agent 业务数据（含敏感信息）
 agents/smart-reply/data/brand-config.json
 agents/smart-reply/data/reply-policy.json
