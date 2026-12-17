@@ -1,1 +1,7 @@
 # @roll-agent/ruyi-agent
+
+## 0.1.0
+
+### Minor Changes
+
+- [#359](https://github.com/steveoon/roll-agent/pull/359) [`74a9767`](https://github.com/steveoon/roll-agent/commit/74a9767438054267839e083c513c75935597a5ee) Thanks [@steveoon](https://github.com/steveoon)! - 新增如意桌面操控 Agent，可用 `roll agent install ruyi` 安装。macOS 内置双架构原生助手，无需现场编译即可使用本地 OCR 和操作提示。

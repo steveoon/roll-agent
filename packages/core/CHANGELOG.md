@@ -1,5 +1,17 @@
 # @roll-agent/core
 
+## 2.8.0
+
+### Minor Changes
+
+- [#361](https://github.com/steveoon/roll-agent/pull/361) [`d4330f4`](https://github.com/steveoon/roll-agent/commit/d4330f4d94605c11bee359e283dffb8657f1a67a) Thanks [@steveoon](https://github.com/steveoon)! - 在全屏 `roll chat` 中新增 `/share` 本机分享工作台，支持将单轮或多轮对话导出为 2x 高清完整长图。提供 Paper、Studio、Amber Mist、Terminal 四套风格与三档画布宽度，完整渲染 Markdown 富文本、表格、语法高亮代码与 diff，支持段落显隐/精修编辑、外框/品牌/模型开关以及复制图片、保存 PNG 与复制 Markdown。
+
+- [#359](https://github.com/steveoon/roll-agent/pull/359) [`74a9767`](https://github.com/steveoon/roll-agent/commit/74a9767438054267839e083c513c75935597a5ee) Thanks [@steveoon](https://github.com/steveoon)! - 新增如意桌面操控 Agent，可用 `roll agent install ruyi` 安装。macOS 内置双架构原生助手，无需现场编译即可使用本地 OCR 和操作提示。
+
+### Patch Changes
+
+- [#361](https://github.com/steveoon/roll-agent/pull/361) [`c3d5852`](https://github.com/steveoon/roll-agent/commit/c3d5852da1d49a2cb509b2d4c0ac065c65b70723) Thanks [@steveoon](https://github.com/steveoon)! - 修复 `roll chat` 按 Ctrl+Y 复制对话时附加推广署名和安装命令的问题。现在只复制本轮问答，并将助手回复中的 Markdown 排成易读的纯文本。
+
 ## 2.7.2
 
 ### Patch Changes
