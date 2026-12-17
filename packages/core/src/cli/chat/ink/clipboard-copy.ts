@@ -11,6 +11,25 @@ export interface ChatRound {
   readonly replies: readonly string[];
 }
 
+export function chatRounds(history: readonly HistoryItem[]): readonly ChatRound[] {
+  const rounds: { question: string; replies: string[] }[] = [];
+  for (const item of history) {
+    if (item.kind === "user") {
+      rounds.push({ question: stripVTControlCharacters(item.text), replies: [] });
+      continue;
+    }
+    if (item.kind === "assistant") {
+      const current = rounds.at(-1);
+      if (!current) continue;
+      const text = stripVTControlCharacters(item.text);
+      if (text.trim().length > 0) {
+        current.replies.push(text);
+      }
+    }
+  }
+  return rounds.filter((round) => round.replies.length > 0);
+}
+
 export function lastRound(history: readonly HistoryItem[]): ChatRound | undefined {
   const lastUserIndex = history.findLastIndex((item) => item.kind === "user");
   const userItem = history[lastUserIndex];

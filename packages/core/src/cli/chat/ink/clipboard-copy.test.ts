@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildOsc52, lastRoundCopyText, wrapTmuxPassthrough } from "./clipboard-copy.ts";
+import {
+  buildOsc52,
+  chatRounds,
+  lastRoundCopyText,
+  wrapTmuxPassthrough,
+} from "./clipboard-copy.ts";
 import type { HistoryItem } from "./state.ts";
 
 const ESC = String.fromCharCode(27);
@@ -41,6 +46,23 @@ test("lastRoundCopyText 在助手尚未回复时只复制用户消息", () => {
 test("lastRoundCopyText 无用户消息时返回 undefined", () => {
   assert.equal(lastRoundCopyText([]), undefined);
   assert.equal(lastRoundCopyText([{ kind: "notice", id: "n", text: "x" }]), undefined);
+});
+
+test("chatRounds 按顺序收集所有已完成问答轮次并忽略无回复轮次", () => {
+  const history: HistoryItem[] = [
+    user("孤立问题"),
+    user("第一轮"),
+    assistant("答 1A"),
+    { kind: "notice", id: "n1", text: "跳过通知" },
+    assistant("答 1B"),
+    user("第二轮"),
+    assistant(`${ESC}[32m答 2${ESC}[0m`),
+    user("等待回复的问题"),
+  ];
+  assert.deepEqual(chatRounds(history), [
+    { question: "第一轮", replies: ["答 1A", "答 1B"] },
+    { question: "第二轮", replies: ["答 2"] },
+  ]);
 });
 
 test("复制为分层纯文本，保留编号、待办状态、引用和链接目标", () => {

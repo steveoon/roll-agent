@@ -2,4 +2,4 @@
 "@roll-agent/core": minor
 ---
 
-在全屏 `roll chat` 中用 `/share` 将本轮问答制作成图片。可在本机浏览器预览两种样式、编辑文字、隐藏提问或品牌标识，按页复制图片或保存 PNG。
+在全屏 `roll chat` 中新增 `/share` 本机分享工作台，支持将单轮或多轮对话导出为 2x 高清完整长图。提供 Paper、Studio、Amber Mist、Terminal 四套风格与三档画布宽度，完整渲染 Markdown 富文本、表格、语法高亮代码与 diff，支持段落显隐/精修编辑、外框/品牌/模型开关以及复制图片、保存 PNG 与复制 Markdown。

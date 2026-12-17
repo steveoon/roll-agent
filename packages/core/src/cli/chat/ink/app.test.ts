@@ -2327,7 +2327,7 @@ test("ChatApp Ctrl+T 释放鼠标上报并显示恢复提示", async () => {
   unmount();
 });
 
-test("ChatApp /share 在本机预览最后一轮，不发送请求或改写剪贴板", async () => {
+test("ChatApp /share 在本机打开分享工作台并传入多轮问答与模型名，不发送请求或改写剪贴板", async () => {
   const sink: Sink = { approved: [], rejected: [] };
   const previews: unknown[] = [];
   const copies: string[] = [];
@@ -2337,8 +2337,10 @@ test("ChatApp /share 在本机预览最后一轮，不发送请求或改写剪�
         yield { type: "message-finish", text: "unexpected" };
       }, sink),
       initialHistory: [
-        { kind: "user", id: "old", text: "之前的消息" },
-        { kind: "user", id: "q", text: "这一轮" },
+        { kind: "user", id: "old", text: "未回复的问题" },
+        { kind: "user", id: "q1", text: "第一轮" },
+        { kind: "assistant", id: "a1", text: "第一轮回答" },
+        { kind: "user", id: "q2", text: "这一轮" },
         { kind: "assistant", id: "a", text: "**第一段**" },
         { kind: "notice", id: "n", text: "本机提示" },
         { kind: "assistant", id: "b", text: "第二段" },
@@ -2350,17 +2352,25 @@ test("ChatApp /share 在本机预览最后一轮，不发送请求或改写剪�
         copies.push(text);
         return true;
       },
-      sharePreview: async (round) => {
-        previews.push(round);
+      sharePreview: async (payload) => {
+        previews.push(payload);
       },
     }),
   );
   await delay(20);
   stdin.write("/share");
-  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /在本机浏览器预览/));
+  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /打开分享工作台/));
   stdin.write("\r");
-  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /已在本机浏览器打开/));
-  assert.deepEqual(previews, [{ question: "这一轮", replies: ["**第一段**", "第二段"] }]);
+  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /已在本机浏览器打开分享工作台/));
+  assert.deepEqual(previews, [
+    {
+      model: "qwen",
+      rounds: [
+        { question: "第一轮", replies: ["第一轮回答"] },
+        { question: "这一轮", replies: ["**第一段**", "第二段"] },
+      ],
+    },
+  ]);
   assert.deepEqual(copies, []);
   assert.equal(sink.sentInputs, undefined);
 });

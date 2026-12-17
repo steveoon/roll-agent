@@ -35,13 +35,8 @@ import {
   parseSkillInvocation,
   SLASH_COMMANDS,
 } from "./commands.ts";
-import {
-  copyTextToClipboard,
-  lastRoundCopyText,
-  lastRound,
-  type ChatRound,
-} from "./clipboard-copy.ts";
-import { openSharePreview } from "./share.ts";
+import { chatRounds, copyTextToClipboard, lastRoundCopyText } from "./clipboard-copy.ts";
+import { openSharePreview, type ShareSessionPayload } from "./share.ts";
 import { createInMemoryHintFlagStore, type HintFlagStore } from "./hint-flags.ts";
 import { bannerTextLine, buildBannerLines, type BannerInfo } from "../banner.ts";
 import { cycleThinking } from "./thinking.ts";
@@ -133,7 +128,7 @@ export interface ChatAppProps {
   readonly onUserSubmit: (text: string) => void;
   readonly onExit: () => void;
   readonly copyToClipboard?: (text: string) => Promise<boolean>;
-  readonly sharePreview?: (round: ChatRound) => Promise<void>;
+  readonly sharePreview?: (payload: ShareSessionPayload) => Promise<void>;
   readonly hintFlags?: HintFlagStore;
   readonly sessionSwitching?: ChatSessionSwitching;
   readonly modelSwitching?: ChatModelSwitching;
@@ -986,14 +981,14 @@ function ChatSessionView(props: ChatSessionViewProps): ReactElement {
         notice("用法: /share");
         return;
       }
-      const round = lastRound(displayHistory);
-      if (!round?.replies.length) {
+      const rounds = chatRounds(displayHistory);
+      if (rounds.length === 0) {
         notice("暂无可分享的问答", "info");
         return;
       }
       const preview = props.sharePreview ?? openSharePreview;
-      preview(round).then(
-        () => notice("已在本机浏览器打开分享预览，请核对内容后再分享。", "info"),
+      preview({ rounds, model: state.status.model }).then(
+        () => notice("已在本机浏览器打开分享工作台，请核对内容后再导出。", "info"),
         () => notice("无法打开分享预览，请检查本机浏览器后重试。"),
       );
       return;
