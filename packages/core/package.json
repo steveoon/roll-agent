@@ -112,6 +112,7 @@
   "files": [
     "dist",
     "bin",
+    "share.html",
     "THIRD_PARTY_NOTICES.txt"
   ],
   "engines": {
@@ -169,6 +170,6 @@
     "ink-testing-library": "4.0.0",
     "react-dom": "19.2.7",
     "tailwindcss": "4.3.2",
-    "vite": "6.4.4"
+    "vite": "6.4.6"
   }
 }

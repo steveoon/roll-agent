@@ -2327,13 +2327,88 @@ test("ChatApp Ctrl+T 释放鼠标上报并显示恢复提示", async () => {
   unmount();
 });
 
-test("ChatApp Ctrl+Y 复制最后一轮对话并提示", async () => {
+test("ChatApp /share 在本机打开分享工作台并传入多轮问答与模型名，不发送请求或改写剪贴板", async () => {
+  const sink: Sink = { approved: [], rejected: [] };
+  const previews: unknown[] = [];
+  const copies: string[] = [];
+  const { stdin, lastFrame } = render(
+    h(ChatApp, {
+      session: makeSession(async function* () {
+        yield { type: "message-finish", text: "unexpected" };
+      }, sink),
+      initialHistory: [
+        { kind: "user", id: "old", text: "未回复的问题" },
+        { kind: "user", id: "q1", text: "第一轮" },
+        { kind: "assistant", id: "a1", text: "第一轮回答" },
+        { kind: "user", id: "q2", text: "这一轮" },
+        { kind: "assistant", id: "a", text: "**第一段**" },
+        { kind: "notice", id: "n", text: "本机提示" },
+        { kind: "assistant", id: "b", text: "第二段" },
+      ],
+      model: "qwen",
+      onUserSubmit: () => {},
+      onExit: () => {},
+      copyToClipboard: async (text) => {
+        copies.push(text);
+        return true;
+      },
+      sharePreview: async (payload) => {
+        previews.push(payload);
+      },
+    }),
+  );
+  await delay(20);
+  stdin.write("/share");
+  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /打开分享工作台/));
+  stdin.write("\r");
+  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /已在本机浏览器打开分享工作台/));
+  assert.deepEqual(previews, [
+    {
+      model: "qwen",
+      rounds: [
+        { question: "第一轮", replies: ["第一轮回答"] },
+        { question: "这一轮", replies: ["**第一段**", "第二段"] },
+      ],
+    },
+  ]);
+  assert.deepEqual(copies, []);
+  assert.equal(sink.sentInputs, undefined);
+});
+
+test("ChatApp /share 未收到回答时不打开预览", async () => {
+  const sink: Sink = { approved: [], rejected: [] };
+  let opened = false;
+  const { stdin, lastFrame } = render(
+    h(ChatApp, {
+      session: makeSession(async function* () {
+        yield { type: "message-finish", text: "unexpected" };
+      }, sink),
+      initialHistory: [{ kind: "user", id: "q", text: "还没回答" }],
+      model: "qwen",
+      onUserSubmit: () => {},
+      onExit: () => {},
+      sharePreview: async () => {
+        opened = true;
+      },
+    }),
+  );
+  await delay(20);
+  stdin.write("/share");
+  await delay(20);
+  stdin.write("\r");
+  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /暂无可分享的问答/));
+  assert.equal(opened, false);
+  assert.equal(sink.sentInputs, undefined);
+});
+
+test("ChatApp Ctrl+Y 只写入排好版的本轮对话，无附加内容", async () => {
   const sink: Sink = { approved: [], rejected: [] };
   const copied: string[] = [];
+  const reply = "## 进度\n\n- **构建**完成\n- 测试通过";
   async function* send(): AsyncIterable<SessionEvent> {
     yield { type: "message-start", messageId: "m1" };
-    yield { type: "text-delta", delta: "你好,我能帮什么?" };
-    yield { type: "message-finish", text: "你好,我能帮什么?" };
+    yield { type: "text-delta", delta: reply };
+    yield { type: "message-finish", text: reply };
   }
   const { stdin, lastFrame, unmount } = render(
     h(ChatApp, {
@@ -2351,12 +2426,10 @@ test("ChatApp Ctrl+Y 复制最后一轮对话并提示", async () => {
   stdin.write("hi");
   await delay(10);
   stdin.write("\r");
-  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /你好,我能帮什么\?/));
+  await waitFor(() => assert.match(plain(lastFrame() ?? ""), /测试通过/));
   stdin.write(String.fromCharCode(25));
   await waitFor(() => assert.match(plain(lastFrame() ?? ""), /已复制本轮对话/));
-  assert.deepEqual(copied, [
-    "用户: hi\n\n助手: 你好,我能帮什么?\n\n---\n对话来自 roll-agent\n安装：curl -fsSL https://roll.duliday.com/install.sh | sh\nWindows：irm https://roll.duliday.com/install.ps1 | iex",
-  ]);
+  assert.deepEqual(copied, ["【用户】\nhi\n\n【助手】\n▎进度\n\n• 构建完成\n• 测试通过"]);
   unmount();
 });
 

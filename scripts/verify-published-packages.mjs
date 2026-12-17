@@ -131,6 +131,7 @@ const PACKAGE_CHECKS = [
       "package/dist/native/win32-arm64/process-identity.node",
       "package/dist/runtime-serve/entry.mjs",
       "package/dist/runtime-serve/THIRD_PARTY_NOTICES.txt",
+      "package/share.html",
       "package/dist/ui-assets/index.html",
       "package/dist/ui-assets/assets/app.js",
       "package/dist/ui-assets/assets/app.css",

@@ -1,0 +1,3611 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Roll · 分享工作台</title>
+    <link rel="icon" href="data:," />
+    <style>
+      :root {
+        --bg-app: #0c0c0e;
+        --bg-panel: #131316;
+        --bg-surface: #1b1b20;
+        --bg-surface-hover: #23232a;
+        --border: rgba(255, 255, 255, 0.08);
+        --border-strong: rgba(255, 255, 255, 0.16);
+        --fg: #f4f4f5;
+        --fg-muted: #a1a1aa;
+        --fg-dim: #71717a;
+        --accent: #ff5e00;
+        --accent-hover: #ff7524;
+        --accent-soft: rgba(255, 94, 0, 0.14);
+        --success: #22c55e;
+        --success-soft: rgba(34, 197, 94, 0.14);
+        --font-sans:
+          "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+          "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        --font-mono:
+          "Berkeley Mono", "Berkeley Mono Trial", "Berkeley Mono Variable", "TX-02",
+          "Ioskeley Mono", "Maple Mono", "JetBrains Mono", "SF Mono", "Fira Code", Menlo, Consolas,
+          "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg-app);
+        color: var(--fg);
+        font: 13.5px/1.5 var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+      }
+
+      button,
+      textarea,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+
+      button {
+        cursor: pointer;
+        border: none;
+        background: none;
+        padding: 0;
+      }
+
+      button:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+
+      button:focus-visible,
+      textarea:focus-visible,
+      input:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      .studio {
+        display: grid;
+        grid-template-columns: 344px minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+        height: 100vh;
+        height: 100dvh;
+        overflow: hidden;
+      }
+
+      /* Left Inspector */
+      .inspector {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        min-height: 0;
+        background: var(--bg-panel);
+        border-right: 1px solid var(--border);
+        overflow: hidden;
+      }
+
+      .inspector-head {
+        padding: 18px 20px 14px;
+        border-bottom: 1px solid var(--border);
+        flex-shrink: 0;
+      }
+
+      .brand-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .brand-row img {
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        display: block;
+      }
+
+      .brand-name {
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      .brand-tag {
+        margin-left: auto;
+        font: 500 11px/1 var(--font-mono);
+        color: var(--fg-muted);
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        padding: 4px 8px;
+        border-radius: 999px;
+      }
+
+      .privacy-note {
+        margin: 10px 0 0;
+        font-size: 12px;
+        color: var(--fg-dim);
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+
+      .shield-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        color: #86efac;
+        background: var(--success-soft);
+        border: 1px solid rgba(34, 197, 94, 0.25);
+        border-radius: 999px;
+        padding: 2px 8px;
+        font-size: 11px;
+        font-weight: 500;
+      }
+
+      .inspector-body {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 18px 20px 28px;
+        display: flex;
+        flex-direction: column;
+        gap: 22px;
+      }
+
+      .inspector-body::-webkit-scrollbar,
+      .stage-scroll::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+
+      .inspector-body::-webkit-scrollbar-thumb,
+      .stage-scroll::-webkit-scrollbar-thumb {
+        background: rgba(255, 255, 255, 0.12);
+        border-radius: 999px;
+        border: 2px solid transparent;
+        background-clip: padding-box;
+      }
+
+      .group {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .group-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .group-title {
+        font-size: 11.5px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--fg-dim);
+      }
+
+      .group-actions {
+        display: flex;
+        gap: 6px;
+      }
+
+      .mini-link {
+        font-size: 11.5px;
+        color: var(--fg-muted);
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        transition:
+          background 0.15s ease,
+          color 0.15s ease;
+      }
+
+      .mini-link:hover {
+        color: var(--fg);
+        background: var(--bg-surface-hover);
+      }
+
+      /* Theme cards */
+      .theme-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 9px;
+      }
+
+      .theme-card {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        padding: 8px;
+        border-radius: 12px;
+        background: var(--bg-surface);
+        border: 1.5px solid var(--border);
+        text-align: left;
+        transition:
+          border-color 0.15s ease,
+          background 0.15s ease,
+          transform 0.12s ease;
+      }
+
+      .theme-card:hover {
+        border-color: var(--border-strong);
+        background: var(--bg-surface-hover);
+      }
+
+      .theme-card[aria-pressed="true"] {
+        border-color: var(--accent);
+        background: rgba(255, 94, 0, 0.08);
+        box-shadow: 0 0 0 1px rgba(255, 94, 0, 0.25);
+      }
+
+      .theme-swatch {
+        height: 46px;
+        border-radius: 7px;
+        padding: 7px;
+        display: flex;
+        align-items: stretch;
+        position: relative;
+        overflow: hidden;
+      }
+
+      .swatch-inner {
+        flex: 1;
+        border-radius: 5px;
+        padding: 5px 6px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .swatch-bar {
+        height: 4px;
+        border-radius: 99px;
+      }
+
+      .swatch-paper {
+        background: linear-gradient(160deg, #f5f4ef, #e8e6de);
+      }
+      .swatch-paper .swatch-inner {
+        background: #ffffff;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+      }
+      .swatch-studio {
+        background: radial-gradient(circle at 80% 0%, rgba(255, 94, 0, 0.3), #09090b 65%);
+      }
+      .swatch-studio .swatch-inner {
+        background: #131317;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+      }
+      .swatch-mist {
+        background: linear-gradient(135deg, #f8e5d8 0%, #ede9f2 52%, #dce7f5 100%);
+      }
+      .swatch-mist .swatch-inner {
+        background: rgba(255, 255, 255, 0.94);
+        box-shadow: 0 2px 6px rgba(30, 30, 60, 0.1);
+      }
+      .swatch-terminal {
+        background: #141418;
+      }
+      .swatch-terminal .swatch-inner {
+        background: #0a0a0c;
+        border: 1px solid #2b2b33;
+      }
+      .swatch-dots {
+        display: flex;
+        gap: 3px;
+        margin-bottom: 1px;
+      }
+      .swatch-dots i {
+        width: 4px;
+        height: 4px;
+        border-radius: 99px;
+        display: block;
+      }
+
+      .theme-meta {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        padding: 0 2px;
+      }
+
+      .theme-name {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--fg);
+      }
+
+      .theme-sub {
+        font-size: 11px;
+        color: var(--fg-dim);
+      }
+
+      /* Segmented Control */
+      .segmented {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 4px;
+        padding: 4px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+      }
+
+      .segmented.segmented-flex {
+        display: flex;
+      }
+
+      .segmented.segmented-flex button {
+        flex: 1 1 auto;
+        white-space: nowrap;
+        padding: 7px 8px;
+      }
+
+      .segmented button {
+        padding: 7px 6px;
+        border-radius: 7px;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--fg-muted);
+        transition:
+          background 0.15s ease,
+          color 0.15s ease;
+      }
+
+      .segmented button:hover {
+        color: var(--fg);
+      }
+
+      .segmented button[aria-pressed="true"] {
+        background: #27272e;
+        color: var(--fg);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+      }
+
+      /* Toggle Switches */
+      .toggle-list {
+        display: flex;
+        flex-direction: column;
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        overflow: hidden;
+      }
+
+      .toggle-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 13px;
+        cursor: pointer;
+        user-select: none;
+        transition: background 0.12s ease;
+      }
+
+      .toggle-row + .toggle-row {
+        border-top: 1px solid var(--border);
+      }
+
+      .toggle-row:hover {
+        background: rgba(255, 255, 255, 0.025);
+      }
+
+      .toggle-row[hidden] {
+        display: none;
+      }
+
+      .toggle-label {
+        display: flex;
+        flex-direction: column;
+      }
+
+      .toggle-label strong {
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--fg);
+      }
+
+      .toggle-label small {
+        font-size: 11px;
+        color: var(--fg-dim);
+      }
+
+      .switch {
+        position: relative;
+        width: 34px;
+        height: 20px;
+        flex-shrink: 0;
+      }
+
+      .switch input {
+        position: absolute;
+        inset: 0;
+        opacity: 0;
+        margin: 0;
+        cursor: pointer;
+      }
+
+      .switch-track {
+        position: absolute;
+        inset: 0;
+        border-radius: 999px;
+        background: #2d2d36;
+        transition: background 0.18s ease;
+      }
+
+      .switch-track::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 999px;
+        background: #f4f4f5;
+        transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .switch input:checked + .switch-track {
+        background: var(--accent);
+      }
+
+      .switch input:checked + .switch-track::after {
+        transform: translateX(14px);
+      }
+
+      /* Rounds & Content Editor */
+      .round-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .round-item {
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        border-radius: 11px;
+        overflow: hidden;
+        transition: border-color 0.15s ease;
+      }
+
+      .round-item.is-selected {
+        border-color: rgba(255, 255, 255, 0.15);
+      }
+
+      .round-head {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 9px 11px;
+      }
+
+      .round-check {
+        width: 16px;
+        height: 16px;
+        accent-color: var(--accent);
+        cursor: pointer;
+        flex-shrink: 0;
+        margin: 0;
+      }
+
+      .round-summary {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        cursor: pointer;
+      }
+
+      .round-title-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .round-badge {
+        font: 600 10.5px/1 var(--font-mono);
+        color: var(--accent);
+        background: var(--accent-soft);
+        padding: 2px 5px;
+        border-radius: 4px;
+        flex-shrink: 0;
+      }
+
+      .round-snippet {
+        font-size: 12.5px;
+        color: var(--fg);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .round-expand {
+        font-size: 11.5px;
+        color: var(--fg-muted);
+        padding: 4px 8px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.04);
+        flex-shrink: 0;
+        transition:
+          background 0.12s ease,
+          color 0.12s ease;
+      }
+
+      .round-expand:hover {
+        color: var(--fg);
+        background: rgba(255, 255, 255, 0.09);
+      }
+
+      .block-editor-list {
+        border-top: 1px solid var(--border);
+        padding: 8px 10px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        background: rgba(0, 0, 0, 0.18);
+      }
+
+      .block-editor-list[hidden] {
+        display: none;
+      }
+
+      .block-row {
+        background: var(--bg-panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 7px 9px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .block-row.is-hidden {
+        opacity: 0.5;
+      }
+
+      .block-row.is-hidden .block-preview {
+        text-decoration: line-through;
+      }
+
+      .block-bar {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+
+      .block-kind {
+        font: 500 10.5px/1 var(--font-mono);
+        color: var(--fg-muted);
+        background: var(--bg-surface);
+        padding: 3px 6px;
+        border-radius: 4px;
+        flex-shrink: 0;
+      }
+
+      .block-preview {
+        flex: 1;
+        min-width: 0;
+        font-size: 12px;
+        color: var(--fg-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .block-btn {
+        font-size: 11px;
+        color: var(--fg-muted);
+        padding: 2px 6px;
+        border-radius: 5px;
+        transition:
+          color 0.12s ease,
+          background 0.12s ease;
+      }
+
+      .block-btn:hover {
+        color: var(--fg);
+        background: rgba(255, 255, 255, 0.08);
+      }
+
+      .block-textarea {
+        width: 100%;
+        min-height: 58px;
+        resize: vertical;
+        background: #0b0b0d;
+        border: 1px solid var(--border-strong);
+        border-radius: 6px;
+        padding: 7px 9px;
+        font: 12.5px/1.5 var(--font-mono);
+        color: var(--fg);
+      }
+
+      .block-edit-foot {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 11px;
+        color: var(--fg-dim);
+      }
+
+      .edit-hint {
+        font-size: 11.5px;
+        color: var(--fg-dim);
+        margin: 0;
+      }
+
+      /* Right Stage */
+      .stage {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        min-width: 0;
+        min-height: 0;
+        overflow: hidden;
+        background:
+          radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.05) 1px, transparent 0) 0 0 /
+            22px 22px,
+          var(--bg-app);
+      }
+
+      .topbar {
+        height: 56px;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 0 22px;
+        background: rgba(12, 12, 14, 0.84);
+        backdrop-filter: blur(12px);
+        border-bottom: 1px solid var(--border);
+        z-index: 10;
+      }
+
+      .topbar-left,
+      .topbar-center,
+      .topbar-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .spec-pill {
+        font: 500 12px/1 var(--font-mono);
+        color: var(--fg-muted);
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        padding: 6px 10px;
+        border-radius: 8px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .status-toast {
+        font-size: 12px;
+        color: var(--fg-muted);
+        min-height: 16px;
+        transition: color 0.15s ease;
+      }
+
+      .status-toast.is-ok {
+        color: #86efac;
+      }
+
+      .status-toast.is-warn {
+        color: #fdba74;
+      }
+
+      .zoom-switch {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        padding: 3px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+      }
+
+      .zoom-switch button {
+        padding: 4px 9px;
+        font-size: 12px;
+        color: var(--fg-muted);
+        border-radius: 6px;
+        font-variant-numeric: tabular-nums;
+        transition:
+          background 0.12s ease,
+          color 0.12s ease;
+      }
+
+      .zoom-switch button:hover:not(:disabled) {
+        color: var(--fg);
+        background: rgba(255, 255, 255, 0.06);
+      }
+
+      .zoom-switch button[aria-pressed="true"] {
+        background: #27272e;
+        color: var(--fg);
+      }
+
+      .zoom-divider {
+        width: 1px;
+        height: 14px;
+        background: var(--border);
+        margin: 0 3px;
+      }
+
+      .action-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 13px;
+        border-radius: 8px;
+        font-size: 12.5px;
+        font-weight: 500;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-strong);
+        color: var(--fg);
+        transition:
+          background 0.15s ease,
+          border-color 0.15s ease,
+          transform 0.1s ease;
+      }
+
+      .action-btn:hover:not(:disabled) {
+        background: var(--bg-surface-hover);
+      }
+
+      .action-btn:active:not(:disabled) {
+        transform: translateY(0.5px);
+      }
+
+      .action-btn.primary {
+        background: var(--accent);
+        border-color: transparent;
+        color: #fff;
+        font-weight: 600;
+      }
+
+      .action-btn.primary:hover:not(:disabled) {
+        background: var(--accent-hover);
+      }
+
+      .kbd {
+        font: 500 10.5px/1 var(--font-mono);
+        opacity: 0.65;
+        padding: 2px 4px;
+        border-radius: 4px;
+        background: rgba(0, 0, 0, 0.22);
+      }
+
+      .stage-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        overscroll-behavior: contain;
+        padding: 36px 32px 72px;
+      }
+
+      .canvas-shell {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+        width: max-content;
+        min-width: 100%;
+        margin: 0 auto;
+        flex-shrink: 0;
+      }
+
+      canvas {
+        display: block;
+        border-radius: 14px;
+        box-shadow:
+          0 24px 70px rgba(0, 0, 0, 0.55),
+          0 0 0 1px rgba(255, 255, 255, 0.08);
+        background: transparent;
+        width: var(--display-width, 768px);
+        max-width: none;
+        height: auto;
+        transition: width 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .overflow-bar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 14px;
+        border-radius: 10px;
+        background: rgba(255, 94, 0, 0.1);
+        border: 1px solid rgba(255, 94, 0, 0.28);
+        color: #fed7aa;
+        font-size: 12.5px;
+      }
+
+      .overflow-bar[hidden] {
+        display: none;
+      }
+
+      .overflow-bar button {
+        padding: 4px 10px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.08);
+        color: var(--fg);
+        font-size: 12px;
+      }
+
+      .empty-state {
+        margin-top: 12vh;
+        padding: 36px 42px;
+        border-radius: 16px;
+        background: var(--bg-panel);
+        border: 1px dashed var(--border-strong);
+        text-align: center;
+        max-width: 400px;
+      }
+
+      .empty-state[hidden] {
+        display: none;
+      }
+
+      .empty-state h2 {
+        margin: 0 0 8px;
+        font-size: 16px;
+      }
+
+      .empty-state p {
+        margin: 0;
+        color: var(--fg-muted);
+        font-size: 13px;
+      }
+
+      @media (max-width: 920px) {
+        .studio {
+          grid-template-columns: 1fr;
+          height: auto;
+          min-height: 100vh;
+          overflow: visible;
+        }
+        .inspector {
+          height: auto;
+          border-right: none;
+          border-bottom: 1px solid var(--border);
+        }
+        .inspector-body {
+          overflow: visible;
+        }
+        .stage {
+          height: auto;
+        }
+        .topbar {
+          position: sticky;
+          top: 0;
+          flex-wrap: wrap;
+          height: auto;
+          padding: 10px 14px;
+        }
+        .topbar-center {
+          display: none;
+        }
+        .stage-scroll {
+          padding: 20px 14px 48px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="studio">
+      <aside class="inspector" aria-label="分享设置">
+        <div class="inspector-head">
+          <div class="brand-row">
+            <!-- Desktop's packaging/icons/roll.svg, embedded so previewing never fetches a remote asset. -->
+            <img
+              id="logo"
+              alt=""
+              src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201024%201024%22%3E%3Crect%20x%3D%2264%22%20y%3D%2264%22%20width%3D%22896%22%20height%3D%22896%22%20rx%3D%22224%22%20fill%3D%22%23ff5e00%22%2F%3E%3Cpath%20fill%3D%22%23000%22%20fill-rule%3D%22evenodd%22%20d%3D%22M330%20268h210c118%200%20190%2063%20190%20163%200%2072-37%20125-101%20148l121%20177H617L511%20595h-69v161H330V268zm112%2096v137h89c55%200%2085-24%2085-69%200-44-30-68-85-68h-89z%22%2F%3E%3C%2Fsvg%3E"
+            />
+            <span class="brand-name">Roll</span>
+            <span class="brand-tag">Share Studio</span>
+          </div>
+          <p class="privacy-note">
+            <span>本机生成 · 不上传对话</span>
+            <span id="shield" class="shield-pill" hidden></span>
+          </p>
+        </div>
+
+        <div class="inspector-body">
+          <section class="group">
+            <div class="group-head"><span class="group-title">风格主题</span></div>
+            <div class="theme-grid" id="theme-grid">
+              <button type="button" class="theme-card" data-theme="paper" aria-pressed="true">
+                <div class="theme-swatch swatch-paper">
+                  <div class="swatch-inner">
+                    <div class="swatch-bar" style="width: 48%; background: #ff5e00"></div>
+                    <div class="swatch-bar" style="width: 82%; background: #27272a"></div>
+                    <div class="swatch-bar" style="width: 64%; background: #d4d4d8"></div>
+                  </div>
+                </div>
+                <div class="theme-meta">
+                  <span class="theme-name">Paper</span>
+                  <span class="theme-sub">温润纸感</span>
+                </div>
+              </button>
+              <button type="button" class="theme-card" data-theme="studio" aria-pressed="false">
+                <div class="theme-swatch swatch-studio">
+                  <div class="swatch-inner">
+                    <div class="swatch-bar" style="width: 46%; background: #ff5e00"></div>
+                    <div class="swatch-bar" style="width: 84%; background: #e4e4e7"></div>
+                    <div class="swatch-bar" style="width: 62%; background: #3f3f46"></div>
+                  </div>
+                </div>
+                <div class="theme-meta">
+                  <span class="theme-name">Studio</span>
+                  <span class="theme-sub">品牌曜黑</span>
+                </div>
+              </button>
+              <button type="button" class="theme-card" data-theme="mist" aria-pressed="false">
+                <div class="theme-swatch swatch-mist">
+                  <div class="swatch-inner">
+                    <div class="swatch-bar" style="width: 50%; background: #ea580c"></div>
+                    <div class="swatch-bar" style="width: 80%; background: #334155"></div>
+                    <div class="swatch-bar" style="width: 58%; background: #cbd5e1"></div>
+                  </div>
+                </div>
+                <div class="theme-meta">
+                  <span class="theme-name">Amber Mist</span>
+                  <span class="theme-sub">柔雾微光</span>
+                </div>
+              </button>
+              <button type="button" class="theme-card" data-theme="terminal" aria-pressed="false">
+                <div class="theme-swatch swatch-terminal">
+                  <div class="swatch-inner">
+                    <div class="swatch-dots">
+                      <i style="background: #ef4444"></i>
+                      <i style="background: #f59e0b"></i>
+                      <i style="background: #22c55e"></i>
+                    </div>
+                    <div class="swatch-bar" style="width: 72%; background: #ff5e00"></div>
+                    <div class="swatch-bar" style="width: 86%; background: #86efac"></div>
+                  </div>
+                </div>
+                <div class="theme-meta">
+                  <span class="theme-name">Terminal</span>
+                  <span class="theme-sub">极客终端</span>
+                </div>
+              </button>
+            </div>
+          </section>
+
+          <section class="group">
+            <div class="group-head"><span class="group-title">排印字体</span></div>
+            <div
+              class="segmented segmented-flex"
+              id="font-control"
+              role="group"
+              aria-label="排印字体"
+            >
+              <button type="button" data-font="sans" aria-pressed="true">无衬线</button>
+              <button type="button" data-font="mono" aria-pressed="false">Berkeley Mono</button>
+              <button type="button" data-font="serif" aria-pressed="false">刊物衬线</button>
+            </div>
+          </section>
+
+          <section class="group">
+            <div class="group-head"><span class="group-title">画布宽度</span></div>
+            <div class="segmented" id="width-control" role="group" aria-label="画布宽度">
+              <button type="button" data-width="480" aria-pressed="false">紧凑 480</button>
+              <button type="button" data-width="680" aria-pressed="true">标准 680</button>
+              <button type="button" data-width="860" aria-pressed="false">宽屏 860</button>
+            </div>
+          </section>
+
+          <section class="group">
+            <div class="group-head"><span class="group-title">外观选项</span></div>
+            <div class="toggle-list">
+              <label class="toggle-row">
+                <span class="toggle-label">
+                  <strong>外框背景</strong>
+                  <small>关闭可导出无边框纯净长图</small>
+                </span>
+                <span class="switch">
+                  <input id="opt-frame" type="checkbox" checked />
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+              <label class="toggle-row">
+                <span class="toggle-label">
+                  <strong>包含我的提问</strong>
+                  <small>显示每轮的提问内容</small>
+                </span>
+                <span class="switch">
+                  <input id="opt-question" type="checkbox" checked />
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+              <label class="toggle-row">
+                <span class="toggle-label">
+                  <strong>Roll 品牌标识</strong>
+                  <small>在头部与页脚展示 Roll 落款</small>
+                </span>
+                <span class="switch">
+                  <input id="opt-branding" type="checkbox" checked />
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+              <label class="toggle-row" id="row-model">
+                <span class="toggle-label">
+                  <strong>显示模型徽章</strong>
+                  <small id="model-caption"></small>
+                </span>
+                <span class="switch">
+                  <input id="opt-model" type="checkbox" checked />
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+            </div>
+          </section>
+
+          <section class="group">
+            <div class="group-head">
+              <span class="group-title" id="rounds-title">对话内容</span>
+              <div class="group-actions" id="round-quick-actions" hidden>
+                <button type="button" class="mini-link" id="btn-last-round">仅最后轮</button>
+                <button type="button" class="mini-link" id="btn-all-rounds">全选</button>
+              </div>
+            </div>
+            <div class="round-list" id="round-list"></div>
+            <p class="edit-hint">勾选轮次或展开隐藏/编辑任意段落，仅影响本次导出。</p>
+          </section>
+        </div>
+      </aside>
+
+      <main class="stage">
+        <header class="topbar">
+          <div class="topbar-left">
+            <span class="spec-pill" id="spec">—</span>
+            <output id="status" class="status-toast" aria-live="polite"></output>
+          </div>
+          <div class="topbar-center">
+            <div class="zoom-switch" role="group" aria-label="预览缩放">
+              <button type="button" id="zoom-out" aria-label="缩小" title="缩小">−</button>
+              <button
+                type="button"
+                id="zoom-reset"
+                aria-pressed="true"
+                title="重置为 100% 阅读比例"
+              >
+                100%
+              </button>
+              <button type="button" id="zoom-in" aria-label="放大" title="放大">+</button>
+              <span class="zoom-divider" aria-hidden="true"></span>
+              <button
+                type="button"
+                id="zoom-overview"
+                aria-pressed="false"
+                title="缩放以在一屏内查看整张长图"
+              >
+                全览
+              </button>
+            </div>
+          </div>
+          <div class="topbar-right">
+            <button type="button" class="action-btn" id="copy-md">复制 MD</button>
+            <button type="button" class="action-btn" id="copy-img">
+              复制图片 <span class="kbd">⌘C</span>
+            </button>
+            <button type="button" class="action-btn primary" id="save-png">
+              保存 PNG <span class="kbd">⌘S</span>
+            </button>
+          </div>
+        </header>
+
+        <div class="stage-scroll">
+          <div class="canvas-shell" id="canvas-shell">
+            <div class="overflow-bar" id="overflow-bar" hidden>
+              <span id="overflow-note"></span>
+              <button type="button" id="slice-prev">上一段</button>
+              <span id="slice-counter"></span>
+              <button type="button" id="slice-next">下一段</button>
+            </div>
+            <canvas id="canvas" aria-label="分享长图预览"></canvas>
+            <div class="empty-state" id="empty-state" hidden>
+              <h2>没有可导出的内容</h2>
+              <p>请在左侧至少勾选一轮对话，或恢复已隐藏的段落。</p>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <script id="share-data" type="application/json" nonce="ROLL_NONCE">
+      ROLL_SHARE_DATA
+    </script>
+
+    <script nonce="ROLL_NONCE">
+      (() => {
+        const $ = (selector) => document.querySelector(selector);
+        const doc = JSON.parse($("#share-data").textContent);
+
+        const FONT_SANS =
+          '"Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", "Segoe UI", sans-serif';
+        const FONT_CJK_SANS =
+          '"PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
+        const FONT_MONO_LATIN =
+          '"Berkeley Mono", "Berkeley Mono Trial", "Berkeley Mono Variable", "TX-02", "Ioskeley Mono", "Maple Mono", "JetBrains Mono", "SF Mono", "Fira Code", Menlo, Consolas, monospace';
+        const FONT_MONO =
+          '"Berkeley Mono", "Berkeley Mono Trial", "Berkeley Mono Variable", "TX-02", "Ioskeley Mono", "Maple Mono", "JetBrains Mono", "SF Mono", "Fira Code", Menlo, Consolas, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace';
+        const FONT_SERIF_LATIN =
+          '"Newsreader", "New York", "Iowan Old Style", Georgia, Cambria, serif';
+        const FONT_SERIF_CJK =
+          '"Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", "STSong", serif';
+        const FONT_PROFILES = {
+          sans: {
+            latin: FONT_SANS,
+            cjk: FONT_CJK_SANS,
+            latinScale: 1,
+            cjkScale: 1,
+            headingTrack: -0.35,
+          },
+          mono: {
+            latin: FONT_MONO_LATIN,
+            cjk: FONT_CJK_SANS,
+            // Berkeley Mono has a tall x-height; 0.94x harmonizes optically with CJK glyphs.
+            latinScale: 0.94,
+            cjkScale: 1,
+            headingTrack: -0.2,
+          },
+          serif: {
+            latin: FONT_SERIF_LATIN,
+            cjk: FONT_SERIF_CJK,
+            latinScale: 1.03,
+            cjkScale: 1.02,
+            headingTrack: -0.15,
+          },
+        };
+        const THEME_DEFAULT_FONT = {
+          paper: "sans",
+          studio: "mono",
+          mist: "sans",
+          terminal: "mono",
+        };
+        const CJK_CHAR_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\u3000-\u303F\uFF00-\uFFEF]/;
+        const LATIN_NUM_RE = /[A-Za-z0-9]/;
+        const NO_LINE_START = new Set([
+          "，",
+          "。",
+          "！",
+          "？",
+          "；",
+          "：",
+          "、",
+          "）",
+          "》",
+          "」",
+          "』",
+          "】",
+          "”",
+          "’",
+          ".",
+          ",",
+          "!",
+          "?",
+          ";",
+          ":",
+          ")",
+          "]",
+          "}",
+        ]);
+        const MAX_CANVAS_PX = 16000;
+
+        const THEMES = {
+          paper: {
+            id: "paper",
+            dark: false,
+            terminal: false,
+            frameBgTop: "#f5f4f0",
+            frameBgBottom: "#eae8e1",
+            grain: 2.2,
+            cardBg: "#ffffff",
+            cardBorder: "rgba(24, 24, 27, 0.085)",
+            cardRadius: 20,
+            cardShadowColor: "rgba(24, 24, 27, 0.10)",
+            cardShadowBlur: 44,
+            cardShadowOffsetY: 18,
+            accent: "#ff5e00",
+            text: "#1f1f23",
+            heading: "#0f0f12",
+            muted: "#52525b",
+            dim: "#71717a",
+            divider: "#ebebee",
+            questionBg: "#f6f5f1",
+            questionBorder: "#e7e5df",
+            questionLabel: "#78716c",
+            questionText: "#18181b",
+            modelBg: "#f4f4f5",
+            modelBorder: "#e4e4e7",
+            modelText: "#52525b",
+            inlineCodeBg: "#f4f4f5",
+            inlineCodeBorder: "#e4e4e7",
+            inlineCodeText: "#c2410c",
+            link: "#c2410c",
+            quoteBg: "#faf9f6",
+            quoteText: "#4b4b53",
+            codeBg: "#f8f8fa",
+            codeHeaderBg: "#f1f1f4",
+            codeBorder: "#e5e5ea",
+            codeLang: "#71717a",
+            codeText: "#24292f",
+            tableHeaderBg: "#f5f5f4",
+            tableStripeBg: "#fafaf9",
+            tableBorder: "#e4e4e7",
+            diffAddBg: "rgba(34, 197, 94, 0.11)",
+            diffAddText: "#15803d",
+            diffDelBg: "rgba(239, 68, 68, 0.10)",
+            diffDelText: "#b91c1c",
+            diffHunkBg: "rgba(59, 130, 246, 0.09)",
+            diffHunkText: "#1d4ed8",
+            syntax: {
+              keyword: "#8250df",
+              string: "#0a3069",
+              comment: "#6e7781",
+              number: "#bc4c00",
+              prop: "#0550ae",
+            },
+          },
+          studio: {
+            id: "studio",
+            dark: true,
+            terminal: false,
+            frameBgTop: "#09090b",
+            frameBgBottom: "#0c0c0f",
+            grain: 3.0,
+            cardBg: "#121215",
+            cardBorder: "rgba(255, 255, 255, 0.09)",
+            cardRadius: 20,
+            cardShadowColor: "rgba(0, 0, 0, 0.65)",
+            cardShadowBlur: 52,
+            cardShadowOffsetY: 22,
+            accent: "#ff5e00",
+            text: "#e4e4e7",
+            heading: "#fafafa",
+            muted: "#a1a1aa",
+            dim: "#71717a",
+            divider: "rgba(255, 255, 255, 0.08)",
+            questionBg: "#19191f",
+            questionBorder: "rgba(255, 255, 255, 0.08)",
+            questionLabel: "#a1a1aa",
+            questionText: "#f4f4f5",
+            modelBg: "rgba(255, 94, 0, 0.12)",
+            modelBorder: "rgba(255, 94, 0, 0.28)",
+            modelText: "#ff9a5c",
+            inlineCodeBg: "#1f1f26",
+            inlineCodeBorder: "#2f2f39",
+            inlineCodeText: "#ff9d5c",
+            link: "#ff8c42",
+            quoteBg: "rgba(255, 255, 255, 0.03)",
+            quoteText: "#b4b4be",
+            codeBg: "#0a0a0d",
+            codeHeaderBg: "#141419",
+            codeBorder: "#23232b",
+            codeLang: "#8e8e98",
+            codeText: "#e4e4e7",
+            tableHeaderBg: "#1a1a20",
+            tableStripeBg: "rgba(255, 255, 255, 0.018)",
+            tableBorder: "#26262f",
+            diffAddBg: "rgba(34, 197, 94, 0.14)",
+            diffAddText: "#86efac",
+            diffDelBg: "rgba(239, 68, 68, 0.15)",
+            diffDelText: "#fca5a5",
+            diffHunkBg: "rgba(56, 189, 248, 0.12)",
+            diffHunkText: "#7dd3fc",
+            syntax: {
+              keyword: "#c084fc",
+              string: "#86efac",
+              comment: "#71717a",
+              number: "#fdba74",
+              prop: "#7dd3fc",
+            },
+          },
+          mist: {
+            id: "mist",
+            dark: false,
+            terminal: false,
+            frameBgTop: "#f3eae4",
+            frameBgBottom: "#e5ecf5",
+            grain: 3.2,
+            cardBg: "rgba(255, 255, 255, 0.96)",
+            cardBorder: "rgba(255, 255, 255, 0.92)",
+            cardRadius: 22,
+            cardShadowColor: "rgba(38, 32, 62, 0.13)",
+            cardShadowBlur: 48,
+            cardShadowOffsetY: 20,
+            accent: "#ff5e00",
+            text: "#1e2028",
+            heading: "#0f1117",
+            muted: "#525866",
+            dim: "#757c8c",
+            divider: "#ebedf2",
+            questionBg: "#faf5f1",
+            questionBorder: "#f0e3d9",
+            questionLabel: "#9a6646",
+            questionText: "#1c1917",
+            modelBg: "#fff3eb",
+            modelBorder: "#fed7be",
+            modelText: "#c2410c",
+            inlineCodeBg: "#f3f4f8",
+            inlineCodeBorder: "#e2e5ee",
+            inlineCodeText: "#c2410c",
+            link: "#ea580c",
+            quoteBg: "#fbf7f4",
+            quoteText: "#4b5160",
+            codeBg: "#f6f7fb",
+            codeHeaderBg: "#eef0f6",
+            codeBorder: "#e1e5ef",
+            codeLang: "#697082",
+            codeText: "#232732",
+            tableHeaderBg: "#f4f5f9",
+            tableStripeBg: "#fafbfe",
+            tableBorder: "#e2e5ef",
+            diffAddBg: "rgba(34, 197, 94, 0.11)",
+            diffAddText: "#15803d",
+            diffDelBg: "rgba(239, 68, 68, 0.10)",
+            diffDelText: "#b91c1c",
+            diffHunkBg: "rgba(59, 130, 246, 0.09)",
+            diffHunkText: "#1d4ed8",
+            syntax: {
+              keyword: "#7c3aed",
+              string: "#0f5132",
+              comment: "#64748b",
+              number: "#c2410c",
+              prop: "#0369a1",
+            },
+          },
+          terminal: {
+            id: "terminal",
+            dark: true,
+            terminal: true,
+            frameBgTop: "#131317",
+            frameBgBottom: "#0e0e11",
+            grain: 2.0,
+            cardBg: "#0a0a0c",
+            cardBorder: "#27272e",
+            cardRadius: 14,
+            cardShadowColor: "rgba(0, 0, 0, 0.72)",
+            cardShadowBlur: 48,
+            cardShadowOffsetY: 22,
+            accent: "#ff5e00",
+            text: "#dcdce0",
+            heading: "#ffffff",
+            muted: "#9a9aa4",
+            dim: "#6e6e78",
+            divider: "#1f1f26",
+            questionBg: "#121216",
+            questionBorder: "#23232b",
+            questionLabel: "#ff5e00",
+            questionText: "#fafafa",
+            modelBg: "#17171d",
+            modelBorder: "#2a2a33",
+            modelText: "#a1a1aa",
+            inlineCodeBg: "#1a1a21",
+            inlineCodeBorder: "#2b2b36",
+            inlineCodeText: "#fb923c",
+            link: "#38bdf8",
+            quoteBg: "#111116",
+            quoteText: "#a1a1aa",
+            codeBg: "#111115",
+            codeHeaderBg: "#17171d",
+            codeBorder: "#24242d",
+            codeLang: "#8e8e99",
+            codeText: "#e4e4e7",
+            tableHeaderBg: "#15151b",
+            tableStripeBg: "#0f0f13",
+            tableBorder: "#24242d",
+            diffAddBg: "rgba(34, 197, 94, 0.16)",
+            diffAddText: "#4ade80",
+            diffDelBg: "rgba(239, 68, 68, 0.16)",
+            diffDelText: "#f87171",
+            diffHunkBg: "rgba(56, 189, 248, 0.14)",
+            diffHunkText: "#38bdf8",
+            syntax: {
+              keyword: "#c084fc",
+              string: "#4ade80",
+              comment: "#6b7280",
+              number: "#fb923c",
+              prop: "#38bdf8",
+            },
+          },
+        };
+
+        // Mutable studio state (deep copy of incoming document so edits can be reset cleanly)
+        const rounds = doc.rounds.map((round, i) => ({
+          id: round.id,
+          selected: i === doc.rounds.length - 1,
+          expanded: false,
+          maskedSecrets: round.maskedSecrets || 0,
+          question: round.question,
+          originalQuestion: round.question,
+          questionHidden: false,
+          editingQuestion: false,
+          blocks: round.blocks.map((block, j) => ({
+            uid: `${round.id}-${j}`,
+            hidden: false,
+            editing: false,
+            data: structuredClone(block),
+            original: structuredClone(block),
+          })),
+        }));
+
+        const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+        const state = {
+          theme: "paper",
+          fontProfile: "sans",
+          fontLocked: false,
+          cardWidth: 680,
+          frame: true,
+          showQuestion: true,
+          showBranding: true,
+          showModel: Boolean(doc.model),
+          zoomMode: "scale", // "scale" | "overview"
+          zoomScale: 1,
+          effectiveScale: 1,
+          logicalW: 768,
+          logicalH: 1000,
+          slices: [],
+          sliceIndex: 0,
+        };
+
+        const logo = $("#logo");
+        const canvas = $("#canvas");
+        const ctx = canvas.getContext("2d", { alpha: true, willReadFrequently: true });
+        const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
+        const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+        // Lightweight inline Markdown parser used when the user edits a block in the studio.
+        function parseInlineMarkdown(input) {
+          const runs = [];
+          const push = (run) => {
+            if (!run.text) return;
+            const prev = runs[runs.length - 1];
+            if (prev && prev.type === run.type && prev.type !== "code" && prev.type !== "link") {
+              prev.text += run.text;
+            } else {
+              runs.push(run);
+            }
+          };
+          const pattern =
+            /(`[^`\n]+`|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|\[([^\]\n]+)\]\(([^)\s]+)\))/g;
+          let last = 0;
+          let match;
+          while ((match = pattern.exec(input)) !== null) {
+            if (match.index > last) {
+              push({ type: "text", text: input.slice(last, match.index) });
+            }
+            const token = match[0];
+            if (token.startsWith("`")) {
+              push({ type: "code", text: token.slice(1, -1) });
+            } else if (token.startsWith("***")) {
+              push({ type: "strong-em", text: token.slice(3, -3) });
+            } else if (token.startsWith("**")) {
+              push({ type: "strong", text: token.slice(2, -2) });
+            } else if (token.startsWith("~~")) {
+              push({ type: "del", text: token.slice(2, -2) });
+            } else if (token.startsWith("*")) {
+              push({ type: "em", text: token.slice(1, -1) });
+            } else if (token.startsWith("[")) {
+              push({ type: "link", text: match[2], href: match[3] });
+            }
+            last = match.index + token.length;
+          }
+          if (last < input.length) {
+            push({ type: "text", text: input.slice(last) });
+          }
+          return runs.length ? runs : [{ type: "text", text: input }];
+        }
+
+        function applyBlockEdit(block, rawText) {
+          const data = block.data;
+          data.text = rawText;
+          if (data.kind === "heading" || data.kind === "paragraph" || data.kind === "quote") {
+            data.runs = parseInlineMarkdown(rawText);
+          } else if (data.kind === "list") {
+            const lines = rawText.split(/\r?\n/).filter((l) => l.trim().length > 0);
+            data.items = lines.map((line) => {
+              const indentMatch = line.match(/^(\s*)/);
+              const spaces = indentMatch ? indentMatch[1].length : 0;
+              const depth = Math.min(4, Math.floor(spaces / 2));
+              const trimmed = line.trim();
+              const taskMatch = trimmed.match(/^(?:[-*+]|\d+\.)\s+\[([ xX])\]\s+(.*)$/);
+              if (taskMatch) {
+                const checked = taskMatch[1].toLowerCase() === "x";
+                return {
+                  marker: checked ? "☑" : "☐",
+                  depth,
+                  checked,
+                  runs: parseInlineMarkdown(taskMatch[2]),
+                  text: taskMatch[2],
+                };
+              }
+              const orderedMatch = trimmed.match(/^(\d+\.)\s+(.*)$/);
+              if (orderedMatch) {
+                return {
+                  marker: orderedMatch[1],
+                  depth,
+                  runs: parseInlineMarkdown(orderedMatch[2]),
+                  text: orderedMatch[2],
+                };
+              }
+              const bulletMatch = trimmed.match(/^[-*+•]\s+(.*)$/);
+              const content = bulletMatch ? bulletMatch[1] : trimmed;
+              return {
+                marker: "•",
+                depth,
+                runs: parseInlineMarkdown(content),
+                text: content,
+              };
+            });
+          } else if (data.kind === "table") {
+            const lines = rawText
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter(Boolean);
+            const splitRow = (line) =>
+              line
+                .replace(/^\|/, "")
+                .replace(/\|$/, "")
+                .split("|")
+                .map((cell) => parseInlineMarkdown(cell.trim()));
+            if (lines.length >= 1) {
+              data.headers = splitRow(lines[0]);
+              const bodyLines = lines
+                .slice(1)
+                .filter((line) => !/^\|?[\s:-]+(?:\|[\s:-]+)*\|?$/.test(line));
+              data.rows = bodyLines.map(splitRow);
+            } else {
+              data.headers = [];
+              data.rows = [];
+            }
+          }
+        }
+
+        // Syntax highlighter for code blocks (zero dependencies).
+        const CODE_KEYWORDS = new Set([
+          "const",
+          "let",
+          "var",
+          "function",
+          "return",
+          "async",
+          "await",
+          "import",
+          "export",
+          "from",
+          "default",
+          "type",
+          "interface",
+          "class",
+          "extends",
+          "implements",
+          "new",
+          "if",
+          "else",
+          "for",
+          "while",
+          "switch",
+          "case",
+          "break",
+          "continue",
+          "try",
+          "catch",
+          "finally",
+          "throw",
+          "readonly",
+          "private",
+          "public",
+          "protected",
+          "def",
+          "fn",
+          "pub",
+          "struct",
+          "enum",
+          "impl",
+          "trait",
+          "match",
+          "use",
+          "mod",
+          "mut",
+          "package",
+          "func",
+          "go",
+          "defer",
+          "select",
+          "in",
+          "of",
+          "as",
+          "is",
+          "not",
+          "and",
+          "or",
+          "true",
+          "false",
+          "null",
+          "undefined",
+          "None",
+          "True",
+          "False",
+          "SELECT",
+          "FROM",
+          "WHERE",
+          "JOIN",
+          "ORDER",
+          "GROUP",
+          "BY",
+          "LIMIT",
+          "INSERT",
+          "UPDATE",
+          "DELETE",
+        ]);
+
+        function tokenizeCodeLine(line, lang, theme) {
+          const isShell = lang === "sh" || lang === "bash" || lang === "zsh" || lang === "shell";
+          const isPy = lang === "py" || lang === "python" || lang === "yaml" || lang === "yml";
+          const isJson = lang === "json" || lang === "jsonc";
+          const tokens = [];
+          let i = 0;
+          const push = (text, color) => {
+            if (!text) return;
+            const prev = tokens[tokens.length - 1];
+            if (prev && prev.color === color) prev.text += text;
+            else tokens.push({ text, color });
+          };
+          while (i < line.length) {
+            const ch = line[i];
+            const rest = line.slice(i);
+            // Line comments (avoid misclassifying URLs like https:// in shell/yaml/code)
+            if (
+              (!isJson &&
+                !isPy &&
+                !isShell &&
+                rest.startsWith("//") &&
+                (i === 0 || line[i - 1] !== ":")) ||
+              ((isPy || isShell) && ch === "#" && (i === 0 || /\s/.test(line[i - 1])))
+            ) {
+              push(rest, theme.syntax.comment);
+              break;
+            }
+            // Strings
+            if (ch === '"' || ch === "'" || ch === "`") {
+              let j = i + 1;
+              while (j < line.length) {
+                if (line[j] === "\\" && j + 1 < line.length) {
+                  j += 2;
+                  continue;
+                }
+                if (line[j] === ch) {
+                  j += 1;
+                  break;
+                }
+                j += 1;
+              }
+              const str = line.slice(i, j);
+              const after = line.slice(j).trimStart();
+              const isKey = ch === '"' && after.startsWith(":");
+              push(str, isKey ? theme.syntax.prop : theme.syntax.string);
+              i = j;
+              continue;
+            }
+            // Numbers
+            if (/\d/.test(ch) && (i === 0 || !/[A-Za-z0-9_$]/.test(line[i - 1]))) {
+              const m = rest.match(/^(?:0x[\da-fA-F]+|\d+(?:\.\d+)?)/);
+              if (m) {
+                push(m[0], theme.syntax.number);
+                i += m[0].length;
+                continue;
+              }
+            }
+            // Identifiers / Keywords
+            if (/[A-Za-z_$]/.test(ch)) {
+              const m = rest.match(/^[A-Za-z_$][A-Za-z0-9_$-]*/);
+              if (m) {
+                const word = m[0];
+                const nextChar = line[i + word.length];
+                let color = theme.codeText;
+                if (CODE_KEYWORDS.has(word)) {
+                  color =
+                    word === "true" ||
+                    word === "false" ||
+                    word === "null" ||
+                    word === "undefined" ||
+                    word === "None" ||
+                    word === "True" ||
+                    word === "False"
+                      ? theme.syntax.number
+                      : theme.syntax.keyword;
+                } else if (nextChar === "(" || (nextChar === ":" && i > 0)) {
+                  color = theme.syntax.prop;
+                }
+                push(word, color);
+                i += word.length;
+                continue;
+              }
+            }
+            push(ch, theme.codeText);
+            i += 1;
+          }
+          return tokens;
+        }
+
+        // Rich text inline layout engine with dual-script optical sizing & CJK-Latin auto spacing
+        function activeFontProfile() {
+          return FONT_PROFILES[state.fontProfile] || FONT_PROFILES.sans;
+        }
+
+        function runFont(run, baseSize, baseWeight, isCjk = false) {
+          if (run.type === "code") {
+            const monoSize = Math.max(11.5, Number((baseSize * 0.87).toFixed(2)));
+            return `400 ${monoSize}px ${FONT_MONO}`;
+          }
+          const profile = activeFontProfile();
+          const family = isCjk ? profile.cjk : profile.latin;
+          const scaled = Number(
+            (baseSize * (isCjk ? profile.cjkScale : profile.latinScale)).toFixed(2),
+          );
+          const italic = run.type === "em" || run.type === "strong-em" ? "italic " : "";
+          const weight =
+            run.type === "strong" || run.type === "strong-em"
+              ? Math.min(700, Math.max(600, baseWeight + 200))
+              : baseWeight;
+          return `${italic}${weight} ${scaled}px ${family}`;
+        }
+
+        function runColor(run, baseColor, theme) {
+          if (run.type === "code") return theme.inlineCodeText;
+          if (run.type === "link") return theme.link;
+          if (run.type === "del") return theme.dim;
+          if (run.type === "strong" || run.type === "strong-em") return theme.heading;
+          return baseColor;
+        }
+
+        function splitByScript(text) {
+          const chunks = [];
+          let current = "";
+          let currentIsCjk = null;
+          for (const { segment } of graphemeSegmenter.segment(text)) {
+            const isSpace = /^\s+$/.test(segment);
+            const isCjk = isSpace ? (currentIsCjk ?? false) : CJK_CHAR_RE.test(segment);
+            if (currentIsCjk !== null && isCjk !== currentIsCjk && !isSpace) {
+              chunks.push({ text: current, isCjk: currentIsCjk });
+              current = segment;
+              currentIsCjk = isCjk;
+            } else {
+              current += segment;
+              if (currentIsCjk === null) currentIsCjk = isCjk;
+            }
+          }
+          if (current) chunks.push({ text: current, isCjk: Boolean(currentIsCjk) });
+          return chunks;
+        }
+
+        function needsOpticalGap(prevAtom, nextAtom) {
+          if (!prevAtom || !nextAtom) return false;
+          if (prevAtom.type === "code" && nextAtom.type === "code") return true;
+          const prevChar = prevAtom.text.slice(-1);
+          const nextChar = nextAtom.text.slice(0, 1);
+          if (!prevChar || !nextChar || /\s/.test(prevChar) || /\s/.test(nextChar)) return false;
+          if (prevAtom.type === "code") {
+            return CJK_CHAR_RE.test(nextChar) && !NO_LINE_START.has(nextChar);
+          }
+          if (nextAtom.type === "code") {
+            return CJK_CHAR_RE.test(prevChar);
+          }
+          const prevCjk =
+            CJK_CHAR_RE.test(prevChar) &&
+            !NO_LINE_START.has(prevChar) &&
+            !/[（《「『【“‘]/.test(prevChar);
+          const nextCjk =
+            CJK_CHAR_RE.test(nextChar) &&
+            !NO_LINE_START.has(nextChar) &&
+            !/[（《「『【“‘]/.test(nextChar);
+          return (
+            (prevCjk && LATIN_NUM_RE.test(nextChar)) || (LATIN_NUM_RE.test(prevChar) && nextCjk)
+          );
+        }
+
+        function measurePiece(piece, letterSpacing = 0) {
+          ctx.font = piece.font;
+          if ("letterSpacing" in ctx) ctx.letterSpacing = `${letterSpacing}px`;
+          const textW = ctx.measureText(piece.text).width;
+          if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+          return piece.type === "code" ? textW + 10 : textW;
+        }
+
+        function layoutInlineRuns(
+          runs,
+          maxWidth,
+          baseSize,
+          baseWeight,
+          baseColor,
+          theme,
+          letterSpacing = 0,
+        ) {
+          const lines = [[]];
+          let lineW = 0;
+          const opticalGap = Math.max(2, Number((baseSize * 0.16).toFixed(1)));
+
+          const startNewLine = () => {
+            lines.push([]);
+            lineW = 0;
+          };
+
+          const pushAtom = (atom) => {
+            const w = measurePiece(atom, atom.type === "code" ? 0 : letterSpacing);
+            const current = lines[lines.length - 1];
+            const prev = current[current.length - 1];
+            const gap = needsOpticalGap(prev, atom) ? opticalGap : 0;
+            const isNoStart =
+              atom.type !== "code" && atom.text.length === 1 && NO_LINE_START.has(atom.text);
+
+            if (lineW > 0 && lineW + gap + w > maxWidth) {
+              if (isNoStart && lineW + gap + w <= maxWidth + baseSize * 0.75) {
+                current.push({ ...atom, width: w, gap });
+                lineW += gap + w;
+                return;
+              }
+              if (atom.type !== "code" && /^\s+$/.test(atom.text)) {
+                return;
+              }
+              if (isNoStart && current.length > 1) {
+                const moved = current.pop();
+                moved.gap = 0;
+                startNewLine();
+                const fresh = lines[lines.length - 1];
+                fresh.push(moved);
+                lineW = moved.width;
+                const retryGap = needsOpticalGap(moved, atom) ? opticalGap : 0;
+                fresh.push({ ...atom, width: w, gap: retryGap });
+                lineW += retryGap + w;
+                return;
+              }
+              startNewLine();
+            }
+
+            if (lineW === 0 && atom.type !== "code" && /^\s+$/.test(atom.text)) {
+              return;
+            }
+            const target = lines[lines.length - 1];
+            const finalGap =
+              target.length > 0 && needsOpticalGap(target[target.length - 1], atom)
+                ? opticalGap
+                : 0;
+            target.push({ ...atom, width: w, gap: finalGap });
+            lineW += finalGap + w;
+          };
+
+          for (const run of runs) {
+            const color = runColor(run, baseColor, theme);
+            const normalized = String(run.text ?? "").replaceAll("\t", "    ");
+            const paragraphs = normalized.split(/\r?\n/);
+
+            paragraphs.forEach((para, pIdx) => {
+              if (pIdx > 0) startNewLine();
+              if (!para) return;
+
+              if (run.type === "code") {
+                const font = runFont(run, baseSize, baseWeight, false);
+                const whole = { type: "code", text: para, font, color };
+                if (measurePiece(whole, 0) <= maxWidth) {
+                  pushAtom(whole);
+                } else {
+                  // Wrap long inline code (e.g. file paths in narrow table cells) into clean
+                  // per-line pills rather than breaking into one-character pills.
+                  const segments = para.split(/(?<=[/._-])/).filter(Boolean);
+                  let remaining = segments;
+                  if (lineW > 0) startNewLine();
+                  let chunk = "";
+                  const flushChunk = () => {
+                    if (!chunk) return;
+                    pushAtom({ type: "code", text: chunk, font, color });
+                    chunk = "";
+                  };
+                  for (const seg of remaining) {
+                    const candidate = chunk + seg;
+                    if (
+                      measurePiece({ type: "code", text: candidate, font, color }, 0) <= maxWidth
+                    ) {
+                      chunk = candidate;
+                      continue;
+                    }
+                    if (chunk) {
+                      flushChunk();
+                      startNewLine();
+                    }
+                    if (measurePiece({ type: "code", text: seg, font, color }, 0) <= maxWidth) {
+                      chunk = seg;
+                    } else {
+                      // Single segment wider than line: pack as many graphemes per line as fit.
+                      for (const { segment: ch } of graphemeSegmenter.segment(seg)) {
+                        const next = chunk + ch;
+                        if (
+                          chunk &&
+                          measurePiece({ type: "code", text: next, font, color }, 0) > maxWidth
+                        ) {
+                          flushChunk();
+                          startNewLine();
+                          chunk = ch;
+                        } else {
+                          chunk = next;
+                        }
+                      }
+                    }
+                  }
+                  flushChunk();
+                }
+                return;
+              }
+
+              for (const chunk of splitByScript(para)) {
+                const font = runFont(run, baseSize, baseWeight, chunk.isCjk);
+                // Keep masked bullet clusters (••••) intact instead of splitting across lines.
+                const subTokens = [];
+                for (const { segment } of wordSegmenter.segment(chunk.text)) {
+                  const prev = subTokens[subTokens.length - 1];
+                  if (prev && /^•+$/.test(prev) && /^•+$/.test(segment)) {
+                    subTokens[subTokens.length - 1] = prev + segment;
+                  } else {
+                    subTokens.push(segment);
+                  }
+                }
+                for (const segment of subTokens) {
+                  const piece = { type: run.type, text: segment, font, color };
+                  if (measurePiece(piece, letterSpacing) <= maxWidth) {
+                    pushAtom(piece);
+                  } else {
+                    for (const { segment: ch } of graphemeSegmenter.segment(segment)) {
+                      pushAtom({ type: run.type, text: ch, font, color });
+                    }
+                  }
+                }
+              }
+            });
+          }
+
+          return lines;
+        }
+
+        function wrapCodeLines(text, maxWidth, fontSize) {
+          ctx.font = `400 ${fontSize}px ${FONT_MONO}`;
+          const output = [];
+          const rawLines = text.replaceAll("\t", "  ").split(/\r?\n/);
+          for (const raw of rawLines) {
+            if (!raw || ctx.measureText(raw).width <= maxWidth) {
+              output.push(raw);
+              continue;
+            }
+            let current = "";
+            for (const { segment } of graphemeSegmenter.segment(raw)) {
+              if (current && ctx.measureText(current + segment).width > maxWidth) {
+                output.push(current);
+                current = segment;
+              } else {
+                current += segment;
+              }
+            }
+            output.push(current);
+          }
+          return output;
+        }
+
+        // Build vertical scene items (in logical CSS pixels inside the card content area)
+        function buildScene(theme) {
+          const cardW = state.cardWidth;
+          const padX = cardW <= 480 ? 24 : cardW <= 680 ? 36 : 44;
+          const padTop = theme.terminal ? 24 : cardW <= 480 ? 28 : 34;
+          const padBottom = cardW <= 480 ? 26 : 32;
+          const contentW = cardW - padX * 2;
+          const activeRounds = rounds.filter((r) => r.selected);
+
+          const items = [];
+          let y = 0;
+
+          const pushGap = (gap) => {
+            if (items.length > 0) y += gap;
+          };
+
+          for (const [rIndex, round] of activeRounds.entries()) {
+            const hasQuestion =
+              state.showQuestion && !round.questionHidden && round.question.trim().length > 0;
+            const visibleBlocks = round.blocks.filter((b) => {
+              if (b.hidden) return false;
+              const d = b.data;
+              if (d.kind === "hr") return true;
+              if (d.kind === "table") return d.headers.length > 0;
+              if (d.kind === "list") return d.items.length > 0;
+              return String(d.text ?? "").trim().length > 0;
+            });
+
+            if (!hasQuestion && visibleBlocks.length === 0) continue;
+
+            if (items.length > 0) {
+              y += 26;
+              items.push({ kind: "round-divider", y, h: 1 });
+              y += 28;
+            }
+
+            // Question section
+            if (hasQuestion) {
+              if (theme.terminal) {
+                const qFontSize = 15;
+                const qLineH = 24;
+                const prefixW = 22;
+                const lines = layoutInlineRuns(
+                  [{ type: "text", text: round.question.trim() }],
+                  contentW - prefixW - 24,
+                  qFontSize,
+                  500,
+                  theme.questionText,
+                  theme,
+                );
+                const boxH = lines.length * qLineH + 22;
+                items.push({
+                  kind: "question-terminal",
+                  y,
+                  h: boxH,
+                  lines,
+                  lineH: qLineH,
+                  fontSize: qFontSize,
+                  prefixW,
+                });
+                y += boxH;
+              } else {
+                const qFontSize = 15;
+                const qLineH = 25;
+                const qPadX = 18;
+                const qPadY = 14;
+                const labelH = 19;
+                const lines = layoutInlineRuns(
+                  [{ type: "text", text: round.question.trim() }],
+                  contentW - qPadX * 2,
+                  qFontSize,
+                  500,
+                  theme.questionText,
+                  theme,
+                );
+                const boxH = qPadY + labelH + lines.length * qLineH + qPadY - 2;
+                items.push({
+                  kind: "question-card",
+                  y,
+                  h: boxH,
+                  lines,
+                  lineH: qLineH,
+                  fontSize: qFontSize,
+                  padX: qPadX,
+                  padY: qPadY,
+                  labelH,
+                });
+                y += boxH;
+              }
+            }
+
+            // Answer header (Roll branding + optional model badge)
+            if (visibleBlocks.length > 0) {
+              if (hasQuestion) y += 22;
+              if (!theme.terminal && (state.showBranding || (state.showModel && doc.model))) {
+                const headerH = 28;
+                items.push({
+                  kind: "answer-header",
+                  y,
+                  h: headerH,
+                  showLogo: state.showBranding,
+                  model: state.showModel ? doc.model : "",
+                });
+                y += headerH + 14;
+              } else if (theme.terminal && !hasQuestion && rIndex === 0) {
+                // Terminal title bar already shows Roll + model
+              }
+            }
+
+            // Answer blocks
+            for (const [bIdx, block] of visibleBlocks.entries()) {
+              const d = block.data;
+              if (bIdx > 0) {
+                if (d.kind === "heading") {
+                  y += d.depth === 1 ? 24 : d.depth === 2 ? 20 : 16;
+                } else if (d.kind === "code" || d.kind === "diff" || d.kind === "table") {
+                  y += 16;
+                } else if (d.kind === "hr") {
+                  y += 16;
+                } else {
+                  y += 13;
+                }
+              }
+
+              if (d.kind === "heading") {
+                const size = d.depth === 1 ? 21 : d.depth === 2 ? 18 : 15.5;
+                const lineH = d.depth === 1 ? 30 : d.depth === 2 ? 27 : 24;
+                const weight = d.depth === 1 ? 700 : d.depth === 2 ? 650 : 600;
+                const tracking = d.depth <= 2 ? activeFontProfile().headingTrack : 0;
+                const lines = layoutInlineRuns(
+                  d.runs,
+                  contentW,
+                  size,
+                  weight,
+                  theme.heading,
+                  theme,
+                  tracking,
+                );
+                const h = lines.length * lineH;
+                items.push({
+                  kind: "rich-lines",
+                  y,
+                  h,
+                  lines,
+                  lineH,
+                  fontSize: size,
+                  depth: d.depth,
+                  tracking,
+                });
+                y += h;
+              } else if (d.kind === "paragraph") {
+                const size = 15;
+                const lineH = 26;
+                const lines = layoutInlineRuns(d.runs, contentW, size, 400, theme.text, theme);
+                const h = lines.length * lineH;
+                items.push({ kind: "rich-lines", y, h, lines, lineH, fontSize: size });
+                y += h;
+              } else if (d.kind === "quote") {
+                const size = 14.5;
+                const lineH = 24.5;
+                const qPadX = 16;
+                const qPadY = 11;
+                const lines = layoutInlineRuns(
+                  d.runs,
+                  contentW - qPadX * 2 - 4,
+                  size,
+                  400,
+                  theme.quoteText,
+                  theme,
+                );
+                const h = lines.length * lineH + qPadY * 2;
+                items.push({
+                  kind: "quote",
+                  y,
+                  h,
+                  lines,
+                  lineH,
+                  fontSize: size,
+                  padX: qPadX,
+                  padY: qPadY,
+                });
+                y += h;
+              } else if (d.kind === "list") {
+                const size = 15;
+                const lineH = 25.5;
+                const listEntries = [];
+                let listH = 0;
+                d.items.forEach((entry, idx) => {
+                  if (idx > 0) listH += 6;
+                  const indent = entry.depth * 20;
+                  ctx.font = `500 13.5px ${FONT_MONO}`;
+                  const markerW = Math.max(20, Math.ceil(ctx.measureText(entry.marker).width) + 9);
+                  const avail = Math.max(120, contentW - indent - markerW);
+                  const lines = layoutInlineRuns(entry.runs, avail, size, 400, theme.text, theme);
+                  const entryH = lines.length * lineH;
+                  listEntries.push({
+                    offsetY: listH,
+                    indent,
+                    markerW,
+                    marker: entry.marker,
+                    checked: entry.checked,
+                    lines,
+                    h: entryH,
+                  });
+                  listH += entryH;
+                });
+                items.push({
+                  kind: "list",
+                  y,
+                  h: listH,
+                  entries: listEntries,
+                  lineH,
+                  fontSize: size,
+                });
+                y += listH;
+              } else if (d.kind === "code" || d.kind === "diff") {
+                const fontSize = 13;
+                const lineH = 20.5;
+                const codePadX = 16;
+                const codePadY = 13;
+                const langLabel = d.kind === "diff" ? "diff" : d.lang || "code";
+                const headerH = 30;
+                const wrapped = wrapCodeLines(d.text, contentW - codePadX * 2, fontSize);
+                const h = headerH + codePadY * 2 + wrapped.length * lineH;
+                items.push({
+                  kind: d.kind,
+                  y,
+                  h,
+                  lang: langLabel,
+                  headerH,
+                  padX: codePadX,
+                  padY: codePadY,
+                  fontSize,
+                  lineH,
+                  lines: wrapped,
+                });
+                y += h;
+              } else if (d.kind === "table") {
+                const colCount = Math.max(d.headers.length, ...d.rows.map((r) => r.length));
+                const fontSize = 13.5;
+                const lineH = 21;
+                const cellPadX = 12;
+                const cellPadY = 9;
+                const colNatural = new Array(colCount).fill(60);
+                const measureRuns = (runs) => {
+                  let total = 0;
+                  for (const run of runs) {
+                    ctx.font = runFont(run, fontSize, 500, CJK_CHAR_RE.test(run.text || ""));
+                    total += ctx.measureText(run.text).width + (run.type === "code" ? 10 : 0);
+                  }
+                  return Math.max(64, total + cellPadX * 2);
+                };
+                d.headers.forEach((cell, c) => {
+                  colNatural[c] = Math.max(colNatural[c], measureRuns(cell));
+                });
+                d.rows.forEach((row) => {
+                  row.forEach((cell, c) => {
+                    colNatural[c] = Math.max(colNatural[c], measureRuns(cell));
+                  });
+                });
+                const totalNatural = colNatural.reduce((a, b) => a + b, 0);
+                let colWidths;
+                if (totalNatural <= contentW) {
+                  // Expand slightly proportionally so table fills card width neatly
+                  colWidths = colNatural.map((w) => (w / totalNatural) * contentW);
+                } else {
+                  // Preserve narrow columns at their natural width and give the rest to wide ones
+                  const minShare = Math.min(96, contentW / colCount);
+                  const capped = colNatural.map((w) => Math.min(w, contentW * 0.68));
+                  const sumCapped = capped.reduce((a, b) => a + b, 0);
+                  colWidths = capped.map((w) => Math.max(minShare, (w / sumCapped) * contentW));
+                  const norm = colWidths.reduce((a, b) => a + b, 0);
+                  colWidths = colWidths.map((w) => (w / norm) * contentW);
+                }
+
+                const buildTableRow = (cells, isHeader) => {
+                  const laidCells = [];
+                  let maxLines = 1;
+                  for (let c = 0; c < colCount; c++) {
+                    const runs = cells[c] ?? [{ type: "text", text: "" }];
+                    const lines = layoutInlineRuns(
+                      runs,
+                      Math.max(36, colWidths[c] - cellPadX * 2),
+                      fontSize,
+                      isHeader ? 600 : 400,
+                      isHeader ? theme.heading : theme.text,
+                      theme,
+                    );
+                    maxLines = Math.max(maxLines, lines.length);
+                    laidCells.push(lines);
+                  }
+                  return { cells: laidCells, h: maxLines * lineH + cellPadY * 2 };
+                };
+
+                const headerRow = buildTableRow(d.headers, true);
+                const bodyRows = d.rows.map((r) => buildTableRow(r, false));
+                const tableH = headerRow.h + bodyRows.reduce((acc, r) => acc + r.h, 0);
+                items.push({
+                  kind: "table",
+                  y,
+                  h: tableH,
+                  colWidths,
+                  headerRow,
+                  bodyRows,
+                  fontSize,
+                  lineH,
+                  cellPadX,
+                  cellPadY,
+                });
+                y += tableH;
+              } else if (d.kind === "hr") {
+                items.push({ kind: "hr", y, h: 1 });
+                y += 1;
+              }
+            }
+          }
+
+          return {
+            items,
+            contentHeight: y,
+            cardW,
+            padX,
+            padTop,
+            padBottom,
+            contentW,
+            roundCount: activeRounds.length,
+          };
+        }
+
+        // Drawing primitives
+        function roundRectPath(x, y, w, h, r) {
+          ctx.beginPath();
+          if (r > 0) ctx.roundRect(x, y, w, h, r);
+          else ctx.rect(x, y, w, h);
+        }
+
+        function fillRoundRect(x, y, w, h, r, fill, stroke, strokeW = 1) {
+          roundRectPath(x, y, w, h, r);
+          if (fill) {
+            ctx.fillStyle = fill;
+            ctx.fill();
+          }
+          if (stroke) {
+            ctx.strokeStyle = stroke;
+            ctx.lineWidth = strokeW;
+            ctx.stroke();
+          }
+        }
+
+        function drawGlow(x, y, rx, ry, colorStart, colorEnd) {
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.scale(rx, ry);
+          const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+          g.addColorStop(0, colorStart);
+          g.addColorStop(1, colorEnd);
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(0, 0, 1, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        function applySubtleGrain(amount, widthPx, heightPx) {
+          if (amount <= 0 || widthPx * heightPx > 14_000_000) return;
+          const img = ctx.getImageData(0, 0, widthPx, heightPx);
+          const d = img.data;
+          let seed = 1337;
+          for (let i = 0; i < d.length; i += 4) {
+            seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+            const delta = (seed / 4294967296 - 0.5) * amount;
+            d[i] = Math.max(0, Math.min(255, d[i] + delta));
+            d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + delta));
+            d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + delta));
+          }
+          ctx.putImageData(img, 0, 0);
+        }
+
+        function drawFrameBackground(theme, totalW, totalH, dpr) {
+          const grad = ctx.createLinearGradient(0, 0, totalW * 0.4, totalH);
+          grad.addColorStop(0, theme.frameBgTop);
+          grad.addColorStop(1, theme.frameBgBottom);
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, totalW, totalH);
+
+          // Fixed-anchor atmospheric accents (never stretched vertically on long conversations)
+          if (theme.id === "studio") {
+            drawGlow(totalW * 0.82, 40, 420, 260, "rgba(255, 94, 0, 0.14)", "rgba(255, 94, 0, 0)");
+            drawGlow(
+              totalW * 0.14,
+              totalH - 60,
+              360,
+              240,
+              "rgba(255, 94, 0, 0.06)",
+              "rgba(255, 94, 0, 0)",
+            );
+            ctx.fillStyle = "rgba(255, 255, 255, 0.035)";
+            const topDots = Math.min(totalH, 320);
+            for (let x = 18; x < totalW; x += 24) {
+              for (let y = 18; y < topDots; y += 24) {
+                ctx.beginPath();
+                ctx.arc(x, y, 1, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+          } else if (theme.id === "mist") {
+            drawGlow(
+              totalW * 0.12,
+              80,
+              460,
+              360,
+              "rgba(255, 168, 122, 0.34)",
+              "rgba(255, 168, 122, 0)",
+            );
+            drawGlow(
+              totalW * 0.92,
+              160,
+              440,
+              340,
+              "rgba(182, 198, 245, 0.35)",
+              "rgba(182, 198, 245, 0)",
+            );
+            drawGlow(
+              totalW * 0.84,
+              totalH - 90,
+              460,
+              320,
+              "rgba(255, 184, 140, 0.24)",
+              "rgba(255, 184, 140, 0)",
+            );
+            drawGlow(
+              totalW * 0.16,
+              totalH - 120,
+              420,
+              300,
+              "rgba(168, 200, 242, 0.28)",
+              "rgba(168, 200, 242, 0)",
+            );
+          } else if (theme.id === "terminal") {
+            drawGlow(totalW * 0.5, 0, 480, 220, "rgba(255, 94, 0, 0.07)", "rgba(255, 94, 0, 0)");
+          } else if (theme.id === "paper") {
+            drawGlow(
+              totalW * 0.85,
+              60,
+              420,
+              280,
+              "rgba(255, 255, 255, 0.55)",
+              "rgba(255, 255, 255, 0)",
+            );
+          }
+
+          if (theme.grain > 0) {
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            applySubtleGrain(theme.grain, Math.round(totalW * dpr), Math.round(totalH * dpr));
+            ctx.restore();
+          }
+        }
+
+        function drawInlineLines(lines, x, y, lineH, baseSize, theme, tracking = 0) {
+          for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const baseline = y + i * lineH + lineH * 0.5 + baseSize * 0.35;
+            let cursorX = x;
+            for (const piece of line) {
+              cursorX += piece.gap || 0;
+              ctx.font = piece.font;
+              if (piece.type === "code") {
+                if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+                const pillH = Math.min(lineH - 5, baseSize + 5.5);
+                const pillY = y + i * lineH + (lineH - pillH) / 2;
+                fillRoundRect(
+                  cursorX + 1,
+                  pillY,
+                  piece.width - 2,
+                  pillH,
+                  4.5,
+                  theme.inlineCodeBg,
+                  theme.inlineCodeBorder,
+                  1,
+                );
+                ctx.fillStyle = piece.color;
+                ctx.fillText(piece.text, cursorX + 5, baseline - 0.5);
+              } else {
+                if ("letterSpacing" in ctx) ctx.letterSpacing = `${tracking}px`;
+                ctx.fillStyle = piece.color;
+                ctx.fillText(piece.text, cursorX, baseline);
+                if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+                if (piece.type === "del") {
+                  ctx.strokeStyle = piece.color;
+                  ctx.lineWidth = 1.2;
+                  ctx.beginPath();
+                  ctx.moveTo(cursorX, baseline - baseSize * 0.3);
+                  ctx.lineTo(cursorX + piece.width, baseline - baseSize * 0.3);
+                  ctx.stroke();
+                } else if (piece.type === "link") {
+                  ctx.strokeStyle = piece.color;
+                  ctx.globalAlpha = 0.4;
+                  ctx.lineWidth = 1;
+                  ctx.beginPath();
+                  ctx.moveTo(cursorX, baseline + 2.5);
+                  ctx.lineTo(cursorX + piece.width, baseline + 2.5);
+                  ctx.stroke();
+                  ctx.globalAlpha = 1;
+                }
+              }
+              cursorX += piece.width;
+            }
+          }
+          if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+        }
+
+        function truncateTextToWidth(text, maxWidth) {
+          if (maxWidth <= 0) return "";
+          if (ctx.measureText(text).width <= maxWidth) return text;
+          const ellipsis = "…";
+          const ellipsisW = ctx.measureText(ellipsis).width;
+          if (ellipsisW >= maxWidth) return "";
+          let out = "";
+          for (const { segment } of graphemeSegmenter.segment(text)) {
+            if (ctx.measureText(out + segment).width + ellipsisW > maxWidth) break;
+            out += segment;
+          }
+          return out + ellipsis;
+        }
+
+        function drawRollBadge(x, y, size, theme, modelText, maxWidth) {
+          ctx.drawImage(logo, x, y, size, size);
+          ctx.font = `700 ${Math.round(size * 0.72)}px ${FONT_SANS}`;
+          ctx.fillStyle = theme.heading;
+          const textX = x + size + 8;
+          const baseline = y + size * 0.76;
+          ctx.fillText("Roll", textX, baseline);
+
+          if (modelText) {
+            const nameW = ctx.measureText("Roll").width;
+            const pillX = textX + nameW + 10;
+            const availPillW = Math.max(0, x + maxWidth - pillX);
+            if (availPillW > 32) {
+              ctx.font = `500 11.5px ${FONT_MONO}`;
+              const label = truncateTextToWidth(modelText, availPillW - 16);
+              if (label) {
+                const pillW = ctx.measureText(label).width + 16;
+                const pillH = 21;
+                const pillY = y + (size - pillH) / 2;
+                fillRoundRect(pillX, pillY, pillW, pillH, 999, theme.modelBg, theme.modelBorder, 1);
+                ctx.fillStyle = theme.modelText;
+                ctx.fillText(label, pillX + 8, pillY + 14.5);
+              }
+            }
+          }
+        }
+
+        // Partition only if single-image height exceeds browser hardware limit even at 1x.
+        function computeSlices(scene, theme) {
+          const framePadX = state.frame ? (scene.cardW <= 480 ? 26 : 44) : 0;
+          const framePadY = state.frame ? (scene.cardW <= 480 ? 28 : 46) : 0;
+          const termBarH = theme.terminal ? 40 : 0;
+          const showFooter = state.showBranding;
+          const footerH = showFooter ? 46 : 0;
+
+          const totalLogicalH =
+            framePadY * 2 +
+            termBarH +
+            scene.padTop +
+            scene.contentHeight +
+            scene.padBottom +
+            footerH;
+
+          // Preferred single-image scaling (2x -> 1.5x -> 1x)
+          let dpr = 2;
+          if (totalLogicalH * 2 > MAX_CANVAS_PX) {
+            if (totalLogicalH * 1.5 <= MAX_CANVAS_PX) dpr = 1.5;
+            else if (totalLogicalH <= MAX_CANVAS_PX) dpr = 1;
+            else dpr = 1;
+          }
+
+          if (totalLogicalH <= MAX_CANVAS_PX) {
+            return [
+              {
+                items: scene.items,
+                offsetY: 0,
+                contentHeight: scene.contentHeight,
+                dpr,
+                framePadX,
+                framePadY,
+                termBarH,
+                footerH,
+                showFooter,
+                logicalW: scene.cardW + framePadX * 2,
+                logicalH: totalLogicalH,
+                downgradedDpr: dpr < 2,
+              },
+            ];
+          }
+
+          // Extreme multi-thousand-line fallback: split cleanly between items
+          const maxBodyH =
+            MAX_CANVAS_PX - (framePadY * 2 + termBarH + scene.padTop + scene.padBottom + footerH);
+          const slices = [];
+          let bucket = [];
+          let sliceStart = 0;
+
+          const flush = (endY) => {
+            if (bucket.length === 0) return;
+            const h = Math.max(1, endY - sliceStart);
+            slices.push({
+              items: bucket,
+              offsetY: sliceStart,
+              contentHeight: h,
+              dpr: 1,
+              framePadX,
+              framePadY,
+              termBarH,
+              footerH,
+              showFooter,
+              logicalW: scene.cardW + framePadX * 2,
+              logicalH: framePadY * 2 + termBarH + scene.padTop + h + scene.padBottom + footerH,
+              downgradedDpr: true,
+            });
+          };
+
+          for (const item of scene.items) {
+            if (bucket.length === 0) {
+              sliceStart = item.y;
+            }
+            if (bucket.length > 0 && item.y + item.h - sliceStart > maxBodyH) {
+              const prev = bucket[bucket.length - 1];
+              flush(prev.y + prev.h);
+              bucket = [item];
+              sliceStart = item.y;
+            } else {
+              bucket.push(item);
+            }
+          }
+          if (bucket.length > 0) {
+            const last = bucket[bucket.length - 1];
+            flush(last.y + last.h);
+          }
+          return slices;
+        }
+
+        function applyZoomDisplay() {
+          const scroller = $(".stage-scroll");
+          const availW = Math.max(240, scroller.clientWidth - 64);
+          const availH = Math.max(240, scroller.clientHeight - 108);
+          let effectiveScale = state.zoomScale;
+          if (state.zoomMode === "overview") {
+            const fitScale = Math.min(availW / state.logicalW, availH / state.logicalH, 1);
+            const minScale = Math.min(1, 220 / state.logicalW);
+            effectiveScale = Math.max(minScale, fitScale);
+          } else if (state.zoomScale === 1 && state.logicalW > availW) {
+            effectiveScale = availW / state.logicalW;
+          }
+          state.effectiveScale = effectiveScale;
+          const displayW = Math.round(state.logicalW * effectiveScale);
+          $("#canvas-shell").style.setProperty("--display-width", `${displayW}px`);
+          const pct = Math.round(effectiveScale * 100);
+          $("#zoom-reset").textContent = `${pct}%`;
+          $("#zoom-reset").setAttribute(
+            "aria-pressed",
+            String(state.zoomMode === "scale" && state.zoomScale === 1),
+          );
+          $("#zoom-overview").setAttribute("aria-pressed", String(state.zoomMode === "overview"));
+          $("#zoom-out").disabled = effectiveScale <= ZOOM_STEPS[0] + 0.01;
+          $("#zoom-in").disabled = effectiveScale >= ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.01;
+        }
+
+        function renderSlice(slice, scene, theme, sliceIdx, totalSlices) {
+          const { logicalW, logicalH, dpr, framePadX, framePadY, termBarH, footerH, showFooter } =
+            slice;
+
+          state.logicalW = logicalW;
+          state.logicalH = logicalH;
+          canvas.width = Math.round(logicalW * dpr);
+          canvas.height = Math.round(logicalH * dpr);
+          applyZoomDisplay();
+
+          ctx.save();
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, logicalW, logicalH);
+
+          const cardX = framePadX;
+          const cardY = framePadY;
+          const cardW = scene.cardW;
+          const cardH = logicalH - framePadY * 2;
+          const cardR = state.frame ? theme.cardRadius : 0;
+
+          if (state.frame) {
+            drawFrameBackground(theme, logicalW, logicalH, dpr);
+            // Soft outer elevation shadow
+            ctx.save();
+            ctx.shadowColor = theme.cardShadowColor;
+            ctx.shadowBlur = theme.cardShadowBlur;
+            ctx.shadowOffsetY = theme.cardShadowOffsetY;
+            fillRoundRect(cardX, cardY, cardW, cardH, cardR, theme.cardBg);
+            ctx.restore();
+            fillRoundRect(cardX, cardY, cardW, cardH, cardR, theme.cardBg, theme.cardBorder, 1);
+          } else {
+            ctx.fillStyle = theme.cardBg;
+            ctx.fillRect(0, 0, logicalW, logicalH);
+          }
+
+          // Clip inner card
+          ctx.save();
+          roundRectPath(cardX, cardY, cardW, cardH, cardR);
+          ctx.clip();
+
+          // Terminal title bar
+          if (theme.terminal) {
+            ctx.fillStyle = "#111116";
+            ctx.fillRect(cardX, cardY, cardW, termBarH);
+            ctx.fillStyle = theme.divider;
+            ctx.fillRect(cardX, cardY + termBarH - 1, cardW, 1);
+
+            const dots = ["#ff5f56", "#ffbd2e", "#27c93f"];
+            dots.forEach((col, i) => {
+              ctx.globalAlpha = 0.85;
+              ctx.fillStyle = col;
+              ctx.beginPath();
+              ctx.arc(cardX + 20 + i * 18, cardY + termBarH / 2, 5.2, 0, Math.PI * 2);
+              ctx.fill();
+            });
+            ctx.globalAlpha = 1;
+
+            const titleParts = [];
+            if (state.showBranding) titleParts.push("roll chat");
+            if (state.showModel && doc.model) titleParts.push(doc.model);
+            const termTitle = titleParts.join(" · ");
+            if (termTitle) {
+              ctx.font = `500 12px ${FONT_MONO}`;
+              ctx.fillStyle = theme.muted;
+              // Keep centered title safely clear of the left traffic lights on compact widths.
+              const maxTitleW = Math.max(80, cardW - 160);
+              const fitted = truncateTextToWidth(termTitle, maxTitleW);
+              ctx.textAlign = "center";
+              ctx.fillText(fitted, cardX + cardW / 2, cardY + termBarH / 2 + 4);
+              ctx.textAlign = "left";
+            }
+          }
+
+          const originX = cardX + scene.padX;
+          const originY = cardY + termBarH + scene.padTop - slice.offsetY;
+
+          // Draw scene items
+          for (const item of slice.items) {
+            const iy = originY + item.y;
+
+            if (item.kind === "round-divider") {
+              ctx.fillStyle = theme.divider;
+              ctx.fillRect(originX, iy, scene.contentW, 1);
+            } else if (item.kind === "question-card") {
+              fillRoundRect(
+                originX,
+                iy,
+                scene.contentW,
+                item.h,
+                12,
+                theme.questionBg,
+                theme.questionBorder,
+                1,
+              );
+              ctx.font = `600 10.5px ${FONT_MONO}`;
+              ctx.fillStyle = theme.questionLabel;
+              ctx.fillText("YOU", originX + item.padX, iy + item.padY + 10);
+              drawInlineLines(
+                item.lines,
+                originX + item.padX,
+                iy + item.padY + item.labelH,
+                item.lineH,
+                item.fontSize,
+                theme,
+              );
+            } else if (item.kind === "question-terminal") {
+              fillRoundRect(
+                originX,
+                iy,
+                scene.contentW,
+                item.h,
+                8,
+                theme.questionBg,
+                theme.questionBorder,
+                1,
+              );
+              ctx.font = `700 15px ${FONT_MONO}`;
+              ctx.fillStyle = theme.accent;
+              ctx.fillText("❯", originX + 14, iy + 11 + item.lineH * 0.5 + 5);
+              drawInlineLines(
+                item.lines,
+                originX + 14 + item.prefixW,
+                iy + 11,
+                item.lineH,
+                item.fontSize,
+                theme,
+              );
+            } else if (item.kind === "answer-header") {
+              if (item.showLogo) {
+                drawRollBadge(originX, iy + 2, 22, theme, item.model, scene.contentW);
+              } else if (item.model) {
+                ctx.font = `500 11.5px ${FONT_MONO}`;
+                const label = truncateTextToWidth(item.model, Math.max(24, scene.contentW - 16));
+                if (label) {
+                  const pillW = ctx.measureText(label).width + 16;
+                  fillRoundRect(
+                    originX,
+                    iy + 3,
+                    pillW,
+                    21,
+                    999,
+                    theme.modelBg,
+                    theme.modelBorder,
+                    1,
+                  );
+                  ctx.fillStyle = theme.modelText;
+                  ctx.fillText(label, originX + 8, iy + 17.5);
+                }
+              }
+            } else if (item.kind === "rich-lines") {
+              drawInlineLines(
+                item.lines,
+                originX,
+                iy,
+                item.lineH,
+                item.fontSize,
+                theme,
+                item.tracking || 0,
+              );
+            } else if (item.kind === "quote") {
+              fillRoundRect(originX, iy, scene.contentW, item.h, 8, theme.quoteBg);
+              fillRoundRect(originX, iy + 3, 3, item.h - 6, 2, theme.accent);
+              drawInlineLines(
+                item.lines,
+                originX + item.padX + 2,
+                iy + item.padY,
+                item.lineH,
+                item.fontSize,
+                theme,
+              );
+            } else if (item.kind === "list") {
+              for (const entry of item.entries) {
+                const ey = iy + entry.offsetY;
+                const mx = originX + entry.indent;
+                const baseline = ey + item.lineH * 0.5 + item.fontSize * 0.35;
+                if (entry.marker === "•") {
+                  ctx.fillStyle = entry.depth === 0 ? theme.accent : theme.dim;
+                  ctx.beginPath();
+                  ctx.arc(
+                    mx + 6,
+                    ey + item.lineH * 0.5,
+                    entry.depth === 0 ? 2.6 : 2.1,
+                    0,
+                    Math.PI * 2,
+                  );
+                  ctx.fill();
+                } else if (entry.marker === "☑" || entry.marker === "☐") {
+                  const boxY = ey + item.lineH * 0.5 - 6.5;
+                  fillRoundRect(
+                    mx + 1,
+                    boxY,
+                    13,
+                    13,
+                    3.5,
+                    entry.checked ? theme.accent : "transparent",
+                    entry.checked ? theme.accent : theme.dim,
+                    1.2,
+                  );
+                  if (entry.checked) {
+                    ctx.strokeStyle = "#ffffff";
+                    ctx.lineWidth = 1.7;
+                    ctx.lineCap = "round";
+                    ctx.lineJoin = "round";
+                    ctx.beginPath();
+                    ctx.moveTo(mx + 4.2, boxY + 6.7);
+                    ctx.lineTo(mx + 6.5, boxY + 9.2);
+                    ctx.lineTo(mx + 10.6, boxY + 4.2);
+                    ctx.stroke();
+                  }
+                } else {
+                  ctx.font = `500 13px ${FONT_MONO}`;
+                  ctx.fillStyle = theme.muted;
+                  ctx.fillText(entry.marker, mx, baseline);
+                }
+                drawInlineLines(
+                  entry.lines,
+                  mx + entry.markerW,
+                  ey,
+                  item.lineH,
+                  item.fontSize,
+                  theme,
+                );
+              }
+            } else if (item.kind === "code" || item.kind === "diff") {
+              fillRoundRect(
+                originX,
+                iy,
+                scene.contentW,
+                item.h,
+                10,
+                theme.codeBg,
+                theme.codeBorder,
+                1,
+              );
+              // Header bar
+              ctx.save();
+              roundRectPath(originX, iy, scene.contentW, item.h, 10);
+              ctx.clip();
+              ctx.fillStyle = theme.codeHeaderBg;
+              ctx.fillRect(originX, iy, scene.contentW, item.headerH);
+              ctx.fillStyle = theme.codeBorder;
+              ctx.fillRect(originX, iy + item.headerH - 1, scene.contentW, 1);
+
+              ctx.font = `500 11.5px ${FONT_MONO}`;
+              ctx.fillStyle = theme.codeLang;
+              ctx.fillText(item.lang, originX + item.padX, iy + 19);
+
+              // Code lines
+              const bodyTop = iy + item.headerH + item.padY;
+              ctx.font = `400 ${item.fontSize}px ${FONT_MONO}`;
+              item.lines.forEach((rawLine, idx) => {
+                const ly = bodyTop + idx * item.lineH;
+                const baseline = ly + item.lineH * 0.5 + item.fontSize * 0.35;
+                if (item.kind === "diff") {
+                  let textColor = theme.codeText;
+                  if (rawLine.startsWith("+") && !rawLine.startsWith("+++")) {
+                    ctx.fillStyle = theme.diffAddBg;
+                    ctx.fillRect(originX, ly, scene.contentW, item.lineH);
+                    ctx.fillStyle = theme.diffAddText;
+                    ctx.fillRect(originX, ly, 2.5, item.lineH);
+                    textColor = theme.diffAddText;
+                  } else if (rawLine.startsWith("-") && !rawLine.startsWith("---")) {
+                    ctx.fillStyle = theme.diffDelBg;
+                    ctx.fillRect(originX, ly, scene.contentW, item.lineH);
+                    ctx.fillStyle = theme.diffDelText;
+                    ctx.fillRect(originX, ly, 2.5, item.lineH);
+                    textColor = theme.diffDelText;
+                  } else if (rawLine.startsWith("@@")) {
+                    ctx.fillStyle = theme.diffHunkBg;
+                    ctx.fillRect(originX, ly, scene.contentW, item.lineH);
+                    ctx.fillStyle = theme.diffHunkText;
+                    ctx.fillRect(originX, ly, 2.5, item.lineH);
+                    textColor = theme.diffHunkText;
+                  }
+                  ctx.fillStyle = textColor;
+                  ctx.fillText(rawLine, originX + item.padX, baseline);
+                } else {
+                  const tokens = tokenizeCodeLine(rawLine, item.lang, theme);
+                  let cx = originX + item.padX;
+                  for (const tok of tokens) {
+                    ctx.fillStyle = tok.color;
+                    ctx.fillText(tok.text, cx, baseline);
+                    cx += ctx.measureText(tok.text).width;
+                  }
+                }
+              });
+              ctx.restore();
+            } else if (item.kind === "table") {
+              fillRoundRect(
+                originX,
+                iy,
+                scene.contentW,
+                item.h,
+                10,
+                theme.cardBg,
+                theme.tableBorder,
+                1,
+              );
+              ctx.save();
+              roundRectPath(originX, iy, scene.contentW, item.h, 10);
+              ctx.clip();
+
+              // Header background
+              ctx.fillStyle = theme.tableHeaderBg;
+              ctx.fillRect(originX, iy, scene.contentW, item.headerRow.h);
+
+              const drawRow = (row, rowY) => {
+                let cx = originX;
+                row.cells.forEach((lines, cIdx) => {
+                  drawInlineLines(
+                    lines,
+                    cx + item.cellPadX,
+                    rowY + item.cellPadY,
+                    item.lineH,
+                    item.fontSize,
+                    theme,
+                  );
+                  cx += item.colWidths[cIdx];
+                });
+              };
+
+              drawRow(item.headerRow, iy);
+
+              let ry = iy + item.headerRow.h;
+              item.bodyRows.forEach((row, rIdx) => {
+                if (rIdx % 2 === 1) {
+                  ctx.fillStyle = theme.tableStripeBg;
+                  ctx.fillRect(originX, ry, scene.contentW, row.h);
+                }
+                ctx.fillStyle = theme.tableBorder;
+                ctx.fillRect(originX, ry, scene.contentW, 1);
+                drawRow(row, ry);
+                ry += row.h;
+              });
+
+              // Subtle vertical cell borders
+              let vx = originX;
+              ctx.fillStyle = theme.tableBorder;
+              for (let c = 0; c < item.colWidths.length - 1; c++) {
+                vx += item.colWidths[c];
+                ctx.fillRect(vx, iy, 1, item.h);
+              }
+              ctx.restore();
+            } else if (item.kind === "hr") {
+              ctx.fillStyle = theme.divider;
+              ctx.fillRect(originX, iy, scene.contentW, 1);
+            }
+          }
+
+          // Footer
+          if (showFooter) {
+            const fy = cardY + cardH - footerH;
+            ctx.fillStyle = theme.divider;
+            ctx.fillRect(originX, fy, scene.contentW, 1);
+
+            const midY = fy + footerH / 2;
+            ctx.drawImage(logo, originX, midY - 7.5, 15, 15);
+            ctx.font = `600 12px ${FONT_SANS}`;
+            ctx.fillStyle = theme.muted;
+            ctx.fillText("Roll", originX + 21, midY + 4);
+
+            ctx.font = `400 11.5px ${FONT_MONO}`;
+            ctx.fillStyle = theme.dim;
+            const metaParts = [doc.createdAt];
+            if (scene.roundCount > 1) metaParts.push(`${scene.roundCount} turns`);
+            if (totalSlices > 1) metaParts.push(`${sliceIdx + 1}/${totalSlices}`);
+            ctx.textAlign = "right";
+            ctx.fillText(metaParts.join(" · "), originX + scene.contentW, midY + 4);
+            ctx.textAlign = "left";
+          }
+
+          ctx.restore();
+          ctx.restore();
+
+          // Update topbar specs
+          const dprLabel = slice.downgradedDpr ? `${dpr}x 自适应` : `${dpr}x Retina`;
+          $("#spec").textContent = `${canvas.width} × ${canvas.height} px · ${dprLabel}`;
+        }
+
+        let currentScene = null;
+        let statusTimer = null;
+
+        function setStatus(message, tone = "") {
+          const el = $("#status");
+          el.textContent = message;
+          el.className = "status-toast" + (tone ? ` is-${tone}` : "");
+          if (statusTimer) clearTimeout(statusTimer);
+          if (message) {
+            statusTimer = setTimeout(() => {
+              el.textContent = "";
+              el.className = "status-toast";
+            }, 3500);
+          }
+        }
+
+        function updateShieldBadge() {
+          const selectedMasked = rounds
+            .filter((r) => r.selected)
+            .reduce((sum, r) => sum + r.maskedSecrets, 0);
+          const shield = $("#shield");
+          if (selectedMasked > 0) {
+            shield.hidden = false;
+            shield.textContent = `已遮盖 ${selectedMasked} 处凭据`;
+          } else {
+            shield.hidden = true;
+            shield.textContent = "";
+          }
+        }
+
+        function refresh() {
+          updateShieldBadge();
+          const theme = THEMES[state.theme] || THEMES.paper;
+          currentScene = buildScene(theme);
+          const empty = currentScene.items.length === 0;
+
+          $("#empty-state").hidden = !empty;
+          canvas.hidden = empty;
+          $("#copy-img").disabled = empty;
+          $("#save-png").disabled = empty;
+          $("#copy-md").disabled = empty;
+
+          if (empty) {
+            $("#spec").textContent = "—";
+            $("#overflow-bar").hidden = true;
+            return;
+          }
+
+          state.slices = computeSlices(currentScene, theme);
+          state.sliceIndex = Math.min(state.sliceIndex, state.slices.length - 1);
+
+          const multi = state.slices.length > 1;
+          $("#overflow-bar").hidden = !multi;
+          if (multi) {
+            $("#overflow-note").textContent = "内容超过浏览器单图极限，已按语义分段";
+            $("#slice-counter").textContent = `${state.sliceIndex + 1} / ${state.slices.length}`;
+            $("#slice-prev").disabled = state.sliceIndex === 0;
+            $("#slice-next").disabled = state.sliceIndex === state.slices.length - 1;
+          }
+
+          renderSlice(
+            state.slices[state.sliceIndex],
+            currentScene,
+            theme,
+            state.sliceIndex,
+            state.slices.length,
+          );
+        }
+
+        // Export helpers
+        function canvasPngBlob() {
+          return new Promise((resolve, reject) =>
+            canvas.toBlob(
+              (blob) => (blob ? resolve(blob) : reject(new Error("PNG encode failed"))),
+              "image/png",
+            ),
+          );
+        }
+
+        function buildMarkdownExport() {
+          const parts = [];
+          for (const round of rounds) {
+            if (!round.selected) continue;
+            const section = [];
+            if (state.showQuestion && !round.questionHidden && round.question.trim()) {
+              section.push(`**You:**\n\n${round.question.trim()}`);
+            }
+            const blocksMd = [];
+            for (const block of round.blocks) {
+              if (block.hidden) continue;
+              const d = block.data;
+              if (d.kind === "heading") {
+                blocksMd.push(`${"#".repeat(d.depth)} ${d.text}`);
+              } else if (d.kind === "code") {
+                blocksMd.push("```" + (d.lang || "") + "\n" + d.text + "\n```");
+              } else if (d.kind === "diff") {
+                blocksMd.push("```diff\n" + d.text + "\n```");
+              } else if (d.kind === "quote") {
+                blocksMd.push(
+                  d.text
+                    .split(/\r?\n/)
+                    .map((l) => `> ${l}`)
+                    .join("\n"),
+                );
+              } else if (d.kind === "hr") {
+                blocksMd.push("---");
+              } else if (d.text.trim()) {
+                blocksMd.push(d.text.trim());
+              }
+            }
+            if (blocksMd.length > 0) {
+              section.push(`**Roll:**\n\n${blocksMd.join("\n\n")}`);
+            }
+            if (section.length > 0) parts.push(section.join("\n\n"));
+          }
+          return parts.join("\n\n---\n\n");
+        }
+
+        async function copyImage() {
+          if ($("#copy-img").disabled) return;
+          try {
+            await navigator.clipboard.write([new ClipboardItem({ "image/png": canvasPngBlob() })]);
+            setStatus("已复制高清长图到剪贴板", "ok");
+          } catch {
+            setStatus("当前浏览器不支持写入图片剪贴板，请点「保存 PNG」", "warn");
+          }
+        }
+
+        async function savePng() {
+          if ($("#save-png").disabled) return;
+          try {
+            const blob = await canvasPngBlob();
+            const suffix = state.slices.length > 1 ? `-part${state.sliceIndex + 1}` : "";
+            const stamp = String(doc.createdAt || "").replaceAll(".", "");
+            const a = document.createElement("a");
+            a.download = `roll-share-${stamp || "card"}${suffix}.png`;
+            a.href = URL.createObjectURL(blob);
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+            setStatus("PNG 已保存", "ok");
+          } catch {
+            setStatus("PNG 生成失败，请重试", "warn");
+          }
+        }
+
+        async function copyMarkdown() {
+          if ($("#copy-md").disabled) return;
+          try {
+            await navigator.clipboard.writeText(buildMarkdownExport());
+            setStatus("已复制 Markdown 原文", "ok");
+          } catch {
+            setStatus("剪贴板写入失败", "warn");
+          }
+        }
+
+        // Inspector UI rendering for rounds & blocks
+        function blockKindLabel(data) {
+          switch (data.kind) {
+            case "heading":
+              return `H${data.depth}`;
+            case "code":
+              return data.lang ? `代码 · ${data.lang}` : "代码";
+            case "diff":
+              return "Diff";
+            case "quote":
+              return "引用";
+            case "list":
+              return "列表";
+            case "table":
+              return "表格";
+            case "hr":
+              return "分割线";
+            default:
+              return "正文";
+          }
+        }
+
+        function updateRoundCountHeader() {
+          const selectedCount = rounds.filter((r) => r.selected).length;
+          $("#rounds-title").textContent =
+            rounds.length > 1 ? `对话内容 (${selectedCount}/${rounds.length} 轮)` : "对话内容";
+        }
+
+        function renderRoundList() {
+          const container = $("#round-list");
+          container.replaceChildren();
+          updateRoundCountHeader();
+          $("#round-quick-actions").hidden = rounds.length <= 1;
+
+          for (const round of rounds) {
+            const item = document.createElement("div");
+            item.className = "round-item" + (round.selected ? " is-selected" : "");
+
+            const head = document.createElement("div");
+            head.className = "round-head";
+
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.className = "round-check";
+            checkbox.checked = round.selected;
+            checkbox.setAttribute("aria-label", `选择第 ${round.id} 轮对话`);
+            checkbox.onchange = () => {
+              round.selected = checkbox.checked;
+              item.classList.toggle("is-selected", round.selected);
+              updateRoundCountHeader();
+              refresh();
+            };
+
+            const summary = document.createElement("div");
+            summary.className = "round-summary";
+            const titleRow = document.createElement("div");
+            titleRow.className = "round-title-row";
+            if (rounds.length > 1) {
+              const badge = document.createElement("span");
+              badge.className = "round-badge";
+              badge.textContent = `#${round.id}`;
+              titleRow.append(badge);
+            }
+            const snippet = document.createElement("span");
+            snippet.className = "round-snippet";
+            snippet.textContent = round.question.replace(/\s+/g, " ").trim() || `第 ${round.id} 轮`;
+            titleRow.append(snippet);
+            summary.append(titleRow);
+
+            const expandBtn = document.createElement("button");
+            expandBtn.type = "button";
+            expandBtn.className = "round-expand";
+            expandBtn.textContent = round.expanded ? "收起" : "精修";
+
+            const editorList = document.createElement("div");
+            editorList.className = "block-editor-list";
+            editorList.hidden = !round.expanded;
+
+            const toggleExpand = () => {
+              round.expanded = !round.expanded;
+              expandBtn.textContent = round.expanded ? "收起" : "精修";
+              editorList.hidden = !round.expanded;
+              if (round.expanded && editorList.childElementCount === 0) {
+                populateBlockEditors(round, editorList);
+              }
+            };
+
+            summary.onclick = toggleExpand;
+            expandBtn.onclick = toggleExpand;
+
+            head.append(checkbox, summary, expandBtn);
+            item.append(head, editorList);
+            if (round.expanded) populateBlockEditors(round, editorList);
+            container.append(item);
+          }
+        }
+
+        function createEditableRow({
+          kindText,
+          getText,
+          setText,
+          resetText,
+          isHidden,
+          toggleHidden,
+          editable = true,
+        }) {
+          const row = document.createElement("div");
+          row.className = "block-row" + (isHidden() ? " is-hidden" : "");
+
+          const bar = document.createElement("div");
+          bar.className = "block-bar";
+
+          const kind = document.createElement("span");
+          kind.className = "block-kind";
+          kind.textContent = kindText;
+
+          const preview = document.createElement("span");
+          preview.className = "block-preview";
+          preview.textContent = getText().replace(/\s+/g, " ").trim() || "—";
+
+          const hideBtn = document.createElement("button");
+          hideBtn.type = "button";
+          hideBtn.className = "block-btn";
+          hideBtn.textContent = isHidden() ? "显示" : "隐藏";
+          hideBtn.onclick = () => {
+            toggleHidden();
+            row.classList.toggle("is-hidden", isHidden());
+            hideBtn.textContent = isHidden() ? "显示" : "隐藏";
+            refresh();
+          };
+
+          bar.append(kind, preview);
+
+          let editorWrap = null;
+          if (editable) {
+            const editBtn = document.createElement("button");
+            editBtn.type = "button";
+            editBtn.className = "block-btn";
+            editBtn.textContent = "编辑";
+            editBtn.onclick = () => {
+              if (!editorWrap) {
+                editorWrap = document.createElement("div");
+                const area = document.createElement("textarea");
+                area.className = "block-textarea";
+                area.spellcheck = false;
+                area.value = getText();
+                area.rows = Math.min(8, Math.max(2, area.value.split("\n").length + 1));
+                area.oninput = () => {
+                  setText(area.value);
+                  preview.textContent = area.value.replace(/\s+/g, " ").trim() || "—";
+                  refresh();
+                };
+
+                const foot = document.createElement("div");
+                foot.className = "block-edit-foot";
+                const tip = document.createElement("span");
+                tip.textContent = "支持 **加粗**、`代码` 等行内语法";
+                const resetBtn = document.createElement("button");
+                resetBtn.type = "button";
+                resetBtn.className = "block-btn";
+                resetBtn.textContent = "恢复原文";
+                resetBtn.onclick = () => {
+                  resetText();
+                  area.value = getText();
+                  preview.textContent = area.value.replace(/\s+/g, " ").trim() || "—";
+                  refresh();
+                };
+                foot.append(tip, resetBtn);
+                editorWrap.append(area, foot);
+                row.append(editorWrap);
+                editBtn.textContent = "完成";
+                area.focus();
+              } else {
+                const nowHidden = !editorWrap.hidden;
+                editorWrap.hidden = nowHidden;
+                editBtn.textContent = nowHidden ? "编辑" : "完成";
+              }
+            };
+            bar.append(editBtn);
+          }
+
+          bar.append(hideBtn);
+          row.append(bar);
+          return row;
+        }
+
+        function populateBlockEditors(round, container) {
+          container.replaceChildren();
+          container.append(
+            createEditableRow({
+              kindText: "提问",
+              getText: () => round.question,
+              setText: (val) => {
+                round.question = val;
+              },
+              resetText: () => {
+                round.question = round.originalQuestion;
+              },
+              isHidden: () => round.questionHidden,
+              toggleHidden: () => {
+                round.questionHidden = !round.questionHidden;
+              },
+            }),
+          );
+          for (const block of round.blocks) {
+            container.append(
+              createEditableRow({
+                kindText: blockKindLabel(block.data),
+                getText: () => block.data.text,
+                setText: (val) => applyBlockEdit(block, val),
+                resetText: () => {
+                  block.data = structuredClone(block.original);
+                },
+                isHidden: () => block.hidden,
+                toggleHidden: () => {
+                  block.hidden = !block.hidden;
+                },
+                editable: block.data.kind !== "hr",
+              }),
+            );
+          }
+        }
+
+        async function init() {
+          await logo.decode();
+          if (document.fonts) {
+            await Promise.allSettled([
+              document.fonts.load('400 14px "Berkeley Mono"'),
+              document.fonts.load('700 14px "Berkeley Mono"'),
+              document.fonts.ready,
+            ]);
+          }
+
+          // Model toggle visibility
+          if (doc.model) {
+            $("#model-caption").textContent = doc.model;
+          } else {
+            $("#row-model").hidden = true;
+            state.showModel = false;
+          }
+
+          const syncFontButtons = () => {
+            for (const btn of document.querySelectorAll("#font-control button")) {
+              btn.setAttribute("aria-pressed", String(btn.dataset.font === state.fontProfile));
+            }
+          };
+
+          // Theme selector (auto-pairs optimal typography until user picks a font manually)
+          for (const btn of document.querySelectorAll("#theme-grid button")) {
+            btn.onclick = () => {
+              state.theme = btn.dataset.theme;
+              for (const other of document.querySelectorAll("#theme-grid button")) {
+                other.setAttribute("aria-pressed", String(other === btn));
+              }
+              if (!state.fontLocked) {
+                state.fontProfile = THEME_DEFAULT_FONT[state.theme] || "sans";
+                syncFontButtons();
+              }
+              refresh();
+            };
+          }
+
+          // Typography selector
+          for (const btn of document.querySelectorAll("#font-control button")) {
+            btn.onclick = () => {
+              state.fontProfile = btn.dataset.font;
+              state.fontLocked = true;
+              syncFontButtons();
+              refresh();
+            };
+          }
+
+          // Width selector
+          for (const btn of document.querySelectorAll("#width-control button")) {
+            btn.onclick = () => {
+              state.cardWidth = Number(btn.dataset.width);
+              for (const other of document.querySelectorAll("#width-control button")) {
+                other.setAttribute("aria-pressed", String(other === btn));
+              }
+              refresh();
+            };
+          }
+
+          // Switches
+          $("#opt-frame").onchange = (e) => {
+            state.frame = e.target.checked;
+            refresh();
+          };
+          $("#opt-question").onchange = (e) => {
+            state.showQuestion = e.target.checked;
+            refresh();
+          };
+          $("#opt-branding").onchange = (e) => {
+            state.showBranding = e.target.checked;
+            refresh();
+          };
+          $("#opt-model").onchange = (e) => {
+            state.showModel = e.target.checked;
+            refresh();
+          };
+
+          // Quick round selection
+          $("#btn-last-round").onclick = () => {
+            rounds.forEach((r, i) => {
+              r.selected = i === rounds.length - 1;
+            });
+            renderRoundList();
+            refresh();
+          };
+          $("#btn-all-rounds").onclick = () => {
+            rounds.forEach((r) => {
+              r.selected = true;
+            });
+            renderRoundList();
+            refresh();
+          };
+
+          // Zoom controls (explicit scale steps + full-page overview)
+          const stepZoom = (delta) => {
+            const base = state.effectiveScale;
+            let next = base;
+            if (delta > 0) {
+              next = ZOOM_STEPS.find((s) => s > base + 0.02) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
+            } else {
+              next = [...ZOOM_STEPS].reverse().find((s) => s < base - 0.02) ?? ZOOM_STEPS[0];
+            }
+            state.zoomMode = "scale";
+            state.zoomScale = next;
+            applyZoomDisplay();
+          };
+          $("#zoom-out").onclick = () => stepZoom(-1);
+          $("#zoom-in").onclick = () => stepZoom(1);
+          $("#zoom-reset").onclick = () => {
+            state.zoomMode = "scale";
+            state.zoomScale = 1;
+            applyZoomDisplay();
+          };
+          $("#zoom-overview").onclick = () => {
+            if (state.zoomMode === "overview") {
+              state.zoomMode = "scale";
+              state.zoomScale = 1;
+            } else {
+              state.zoomMode = "overview";
+            }
+            applyZoomDisplay();
+          };
+          window.addEventListener("resize", () => applyZoomDisplay());
+
+          // Overflow slice controls (extreme length fallback only)
+          $("#slice-prev").onclick = () => {
+            if (state.sliceIndex > 0) {
+              state.sliceIndex -= 1;
+              refresh();
+            }
+          };
+          $("#slice-next").onclick = () => {
+            if (state.sliceIndex < state.slices.length - 1) {
+              state.sliceIndex += 1;
+              refresh();
+            }
+          };
+
+          // Actions & keyboard shortcuts
+          $("#copy-img").onclick = copyImage;
+          $("#save-png").onclick = savePng;
+          $("#copy-md").onclick = copyMarkdown;
+
+          window.addEventListener("keydown", (event) => {
+            const target = event.target;
+            const inInput =
+              target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement;
+            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+              event.preventDefault();
+              savePng();
+            } else if (
+              !inInput &&
+              (event.metaKey || event.ctrlKey) &&
+              event.key.toLowerCase() === "c" &&
+              !window.getSelection()?.toString()
+            ) {
+              event.preventDefault();
+              copyImage();
+            }
+          });
+
+          renderRoundList();
+          refresh();
+        }
+
+        init().catch(() => {
+          setStatus("无法初始化预览，请在新版浏览器中重试", "warn");
+        });
+      })();
+    </script>
+  </body>
+</html>

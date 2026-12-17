@@ -4,19 +4,7 @@ import { Box, Text } from "ink";
 import { PrefixedLine } from "./prefixed-line.ts";
 import { marked, type Token, type Tokens } from "marked";
 import { displayWidth } from "./display-width.ts";
-
-const ENTITIES: Record<string, string> = {
-  "&amp;": "&",
-  "&lt;": "<",
-  "&gt;": ">",
-  "&quot;": '"',
-  "&#39;": "'",
-  "&#x27;": "'",
-};
-
-function decodeEntities(text: string): string {
-  return text.replace(/&(?:amp|lt|gt|quot|#39|#x27);/g, (match) => ENTITIES[match] ?? match);
-}
+import { decodeEntities } from "./markdown-text.ts";
 
 function renderInline(
   tokens: Token[] | undefined,

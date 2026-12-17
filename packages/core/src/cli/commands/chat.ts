@@ -387,6 +387,10 @@ export async function runRepl(
         }
         continue;
       }
+      if (/^\/share(?:\s|$)/.test(input)) {
+        log.info("基础模式不支持 /share，请在全屏模式下使用。");
+        continue;
+      }
       if (input === "/status") {
         log.info(io.getStatus?.() ?? "当前入口没有状态信息");
         continue;

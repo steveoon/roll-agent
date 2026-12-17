@@ -69,6 +69,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { kind: "command", name: "/skills", description: "列出可加载的 SKILL" },
   { kind: "command", name: "/resume", description: "查看本项目对话和旧会话，可将旧会话归入本项目" },
   { kind: "command", name: "/view", description: "只读查看会话：/view <session-id>" },
+  { kind: "command", name: "/share", description: "在本机浏览器打开分享工作台，生成高清长图" },
   { kind: "command", name: "/status", description: "查看项目、配置来源和有效模型" },
   { kind: "command", name: "/schedule", description: "查看定时任务及历次执行记录" },
   {
