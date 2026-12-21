@@ -27,7 +27,7 @@ export interface OpenChatResult extends ChatListItem {
   readonly error?: string;
 }
 
-const ZHIPIN_CHAT_URL = "https://www.zhipin.com/web/chat/index";
+export const ZHIPIN_CHAT_URL = "https://www.zhipin.com/web/chat/index";
 const CHAT_LIST_SELECTOR = ".chat-list-wrap, .geek-item";
 const MESSAGE_ENTRY_TEXT = new Set(["消息"]);
 const CHAT_ENTRY_MARKER_ATTR = "data-roll-chat-entry-target";
@@ -162,9 +162,7 @@ async function clickMessageEntry(page: Page): Promise<boolean> {
         element.removeAttribute(args.markerAttr);
       });
 
-      const directTargets = Array.from(
-        document.querySelectorAll('a[href*="/web/chat/index"]'),
-      );
+      const directTargets = Array.from(document.querySelectorAll('a[href*="/web/chat/index"]'));
       for (const element of directTargets) {
         if (!isVisible(element)) {
           continue;
@@ -392,7 +390,11 @@ async function waitForChatReady(page: Page, candidate: ChatListItem): Promise<bo
           );
         };
         const readPanelName = (): string => {
-          const rootSelectors = [".chat-conversation", ".conversation-box", ".conversation-message"];
+          const rootSelectors = [
+            ".chat-conversation",
+            ".conversation-box",
+            ".conversation-message",
+          ];
           const nameSelectors = [
             ".base-info-single-detial .name-box",
             ".base-info-content .name-box",

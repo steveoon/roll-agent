@@ -53,12 +53,14 @@ metadata:
 - 多个 `managed-cdp` 实例首次启动时会自动把 Chrome profile 展示名设为实例 ID，并按声明顺序分配 profile 颜色和自适应平铺窗口：2–3 个实例横向并列并撑满桌面可用高度；4 个实例 2×2 铺满屏幕；5 个及以上按「最多 4 列、每行撑满宽度」均衡排列（5→3+2、6→3+3、8→4+4、10→4+3+3）。macOS 使用只读 `system_profiler SPDisplaysDataType` 探测逻辑分辨率；Windows 使用只读 PowerShell/.NET `PrimaryScreen.WorkingArea` 探测扣除任务栏后的工作区；探测不到时回退默认工作区；也可通过 `ROLL_BROWSER_WORK_AREA=x,y,width,height` 覆盖。需要固定展示时在实例上配置 `profile-name` / `profile-color` / `window-bounds`。
 - 浏览器实例采用 **lazy start**：agent 启动不会立刻拉起全部 Chrome，首次访问某个 `browserInstance` 时才启动对应 profile/CDP runtime。
 - Roll 启动的 `managed-cdp` Chrome 默认关闭后台定时器节流、occluded-window backgrounding 和 renderer backgrounding，避免窗口被完全遮挡或切换到其他 macOS Space 时触发 Chromium 后台降级；该行为需重启对应 browser instance 后生效，不影响 `remote-cdp`、`existing-session` 或其他手动启动的 Chrome。
-- 同一 `browserInstance` 的页面操作工具在服务端**互斥串行**：并发调用会排队依次执行，并行不提速，还会挤占每次调用的超时预算（默认 60s，含排队时间）；不同实例互不影响。`browser_status`、`list_pages`、`zhipin_diagnose_browser_state`、`attach_browser_session` 是 page-free/只读诊断工具，不排队，实例被长操作占用时仍可用于排障。排队期间客户端已取消/超时的请求出队时会被直接丢弃并返回 `cancelled_while_queued`，不会落地执行；因超时而重试前，先用读工具（如 `zhipin_read_messages`、`browser_status`）验证原操作是否已生效。
+- 同一 `browserInstance` 的页面操作工具在服务端**互斥串行**：并发调用会排队依次执行，并行不提速，还会挤占每次调用的超时预算（默认 60s，含排队时间）；不同实例互不影响。`browser_status`、`list_pages` 和只读阶段的 `zhipin_diagnose_browser_state` 不占用页面控制锁。排队期间客户端已取消/超时的请求出队时会被直接丢弃并返回 `cancelled_while_queued`，不会落地执行；因超时而重试前，先用读工具（如 `zhipin_read_messages`、`browser_status`）验证原操作是否已生效。
 - 实例级关闭使用 `roll browser stop <browserInstance...>` 或 `roll browser stop --all`；它只关闭当前 `browser-use-agent` 托管的浏览器 runtime，不停止 agent 服务进程，也不删除 `userDataDir` / `sessionsDir` 数据。停止整个服务仍使用 `roll agent stop browser-use-agent`。
 - `browser_status` 是无副作用诊断工具；它不会为了查询状态而启动尚未启动的 Chrome。需要启动某个实例时，调用带 `browserInstance` 的业务工具，例如 `open_platform({ browserInstance, platform:"zhipin" })`。
 - `browser_status.primaryInstanceId` 表示顶层 `running/headless/mode/security` 所采用的 primary bundle；多实例详情请看 `instances[]`。`endpointReachable` / `availableTabsCount` 与 `playwrightAttached` 分开报告，避免原生 CDP 懒连阶段误判为未运行。
 - 通用网页浏览（`list_pages`、`navigate_active_tab`、`browser_snapshot`、`click_ref`、`type_ref`、`browser_execute`、`browser_operate` 等）及 Desktop 内置浏览器受控桥接模式均**不要求**配置招聘环境变量，零招聘配置下可直接安装、启动与使用。
-- Desktop 内置浏览器模式下，宿主通过本机桥接 `GET /v1/browser-mode` 按对话实时路由：返回 `mode:"external"` 时跳过 `_meta["roll/desktopBrowser"]` 注入，该对话继续使用外部 Chrome（如 BOSS / 鱼泡）；返回 `mode:"embedded"`、旧版 404 或桥接异常时严格 fail-closed 注入受信任 `_meta["roll/desktopBrowser"]` 走内置浏览器。收到 `_meta` 后锁死内置浏览器不暴露 Playwright、后台操作默认不抢焦点、严格锁定绑定原页（A 不在沟通页不静默切 B，A 关闭要求重选）；同一进程内不同对话可并行分别走内置浏览器与外部 Chrome，无需重启 Runtime。
+- Desktop 多实例模式用 `browser_status` 获取当前获准的 `instances[].id`，操作目标时传 `browserInstance`。实例名不证明网站登录身份。普通网页不隐式切到招聘环境。返回原实例时继续操作任务原页，前台切换不改变目标。原页关闭或接管后中断。内嵌多实例的 `click_ref` 和 `type_ref` 需提供同一快照的 `pageId`、`snapshotId` 和 `ref`。
+- Desktop 旧宿主通过 `GET /v1/browser-mode` 维持单实例。启用按次授权后，仅宿主明确选择 `external` 时才走外部 Chrome。桥接异常不得自动切换，内嵌模式仅支持受控单页 CDP。详见 [Desktop Bridge 接入](references/desktop-bridge.md)。
+- 内嵌多实例下，首次创建 BOSS 沟通页遇到 `actionPolicy=confirm` 时，由 Runtime 请求用户批准并续接一次。拒绝、取消或目标失效时停止，禁止自行重放。
 - `REPLY_AUTHORITY_URL` / `REPLY_AUTHORITY_BEARER_TOKEN` 仅在调用招聘智能回复预览、读取冻结 rubric 和回传双稿终态时需要；调用方 token 必须能访问目标租户并具备 `reply-feedback:write`。`REPLY_AUTHORITY_KEYS_URL` 仅在发送签名预备回复前验签时需要（未配置时跳过启动预热，调用对应招聘发送工具时给出明确提示）。`RECRUITMENT_EVENTS_DEFAULT_AGENT_ID` / `RECRUITMENT_EVENTS_API_TOKEN` 仅在启用招聘事件上报时需要。客户端默认 `REPLY_AUTHORITY_TIMEOUT_MS=60000`，保持大于 RFC 的完整请求截止时间；生产启用招聘链路时仍建议显式声明，`roll doctor` 会通过 `references/env.yaml` 和 `browser_status.effectiveEnvSources` 检查配置是否在运行态生效。
 - 当前双稿闭环要求 Reply Authority RFC V3（支持 `feedbackOutcome`、`decisionSource`、`feedbackExpiresAt`）；部署顺序必须是 **Reply Authority V3 → 新版 browser-use-agent**，不要将新版 agent 连接到旧服务。
 - 双稿 feedback outbox 默认写入 `~/.roll-agent/browser/reply-feedback-outbox.sqlite`，默认保留 7 天、每 30 秒刷新；可用 `REPLY_FEEDBACK_OUTBOX_DB_PATH`、`REPLY_FEEDBACK_OUTBOX_RETENTION_SECONDS`、`REPLY_FEEDBACK_OUTBOX_FLUSH_INTERVAL_MS` 覆盖。实际重试截止时间取服务端 `feedbackExpiresAt` 与本地 retention 的较早值。
@@ -111,9 +113,9 @@ browser:
 
 orchestrator 规则：
 
-1. 多账号托管时，把 `browserInstance` 当作账号路由键；操作同一账号的页面工具调用必须传同一个 `browserInstance`。经验列表、保存草稿和状态管理使用全局经验库，不传该参数。
+1. 多账号托管时，把 `browserInstance` 当作浏览器环境的路由键；连续操作同一实例的页面工具调用必须传同一个 `browserInstance`。经验列表、保存草稿和状态管理使用全局经验库，不传该参数。
 2. 不要把 `boss-a` 产生的 `pageId`、`@eN`、`@cN`、`@jN`、`preparedReplyId` 或当前页面状态传给 `boss-b`。
-3. `browserInstance` 只标识浏览器/profile；业务归因使用该实例的 `trackingAgentId`，缺失时才 fallback 到 `RECRUITMENT_EVENTS_DEFAULT_AGENT_ID`，仍缺失则跳过招聘事件上报并 warn。
+3. `browserInstance` 只标识浏览器/profile；内嵌模式使用宿主为当前 Worker 配置的 `RECRUITMENT_EVENTS_DEFAULT_AGENT_ID`。外部模式的业务归因使用该实例的 `trackingAgentId`，缺失时才 fallback 到 `RECRUITMENT_EVENTS_DEFAULT_AGENT_ID`，仍缺失则跳过招聘事件上报并 warn。
 4. `platform` 与实例配置不一致时会返回 `platform_mismatch`。例如 `browserInstance:"boss-a"` 声明为 `zhipin`，就不要调用 `yupao_*` 工具或 `open_platform({ platform:"yupao" })`。
 5. 多实例没有 `browser.defaultInstance` 时，任何未显式传 `browserInstance` 的业务调用都会返回 `needs_input`。并行托管建议显式传，不依赖 default。
 6. `browser_status()` 可先用于读取声明态/运行态；真正启动某个账号 profile 使用 `open_platform({ browserInstance, platform:"zhipin" })`。
@@ -245,7 +247,7 @@ browser_operate(pageId, goal, values, allowedOrigins, ...)
 关键规则：
 
 1. `@eN` 只来自最近一次 Snapshot。单步工具推荐同时传 `pageId` / `snapshotId`；脚本中的 `page.ref(ref, snapshotId)` 必须绑定同一 browserInstance、页面、document 和最新快照，不能跨页面或跨实例使用。
-2. `@eN` 不等同于 BOSS 推荐页的 `@cN` / `@jN`；`@cN`、`@jN` 只服务对应 `zhipin_*` 工具。
+2. `@eN` 用于页面快照。BOSS 的 `@cN`、`@jN` 仅指向当前实例最近一次对应列表中的候选人、岗位，内嵌模式还限定对话和任务绑定。引用过期或目标身份缺失时重新获取列表，禁止把引用的编号当作位置猜测目标。按位置操作须显式提供工具支持的 `index` 或 `indices`。
 3. 不要自行构造 `@eN`；只能传最新 `browser_snapshot` 返回的节点 `ref`（紧凑模型视图把原 `refs[]` 的定位细节合入节点 `refDetails`，未匹配节点的引用放在 `unmatchedRefs`；MCP 原始结果仍保留 `refs[]`）。
 4. 选择目标时优先匹配 `role + name`，并排除 `disabled:true` 的节点；若目标是非语义短文本控件，使用 `role:"clickable"` / `role:"focusable"` / `role:"editable"`、可见文案和 `properties.domActionable:true` 判断。
 5. 如果 `refs[]` 或 `nodes[]` 中出现 `frameId`，说明该 ref 来自 iframe 子 frame；orchestrator 只需要继续传 `ref` 和必要的 `pageId`，不要手工传或改写 `frameId`。
@@ -296,7 +298,7 @@ browser_operate(pageId, goal, values, allowedOrigins, ...)
 | `zhipin_select_recommend_job(jobRef?, jobValue?, jobName?, index?, searchKeyword?, useSearch?, forceClick?)` | native CDP | 切换推荐页顶部招聘岗位筛选；优先传 `jobRef`，其次 `jobValue`，再次 `jobName`，`index` 只作当前下拉快照兜底；`forceClick:true` 时目标已选中也会点击一次岗位项。 |
 | `zhipin_filter_recommend_candidates(applyMode?, locationCity?, locationDistrict?, ageMin?, ageMax?, gender?, activity?, major?, recentNotView?, exchangeResumeWithColleague?, candidateKeywords?, school?, switchJobFrequency?, intention?, salary?, degree?, experience?, callPhone?)` | native CDP | 标准推荐筛选工具，覆盖推荐页顶部地区筛选和当前筛选面板里的年龄、性别、活跃度、专业、近期没有看过、是否与同事交换简历、牛人关键词、院校、跳槽频率、求职意向、薪资、学历、经验、是否可拨打电话；`locationCity:"上海市", locationDistrict:"浦东新区"` 可筛到区级；`applyMode:"patch"` 只改显式传入字段，`applyMode:"replace"` 先点普通筛选面板的 `清除` 再设置显式字段，地区只在显式传入 `locationCity/locationDistrict` 时修改；旧式 `{}` / 只传 `age/gender/activity` 仍按原三项重置语义执行。若返回 `status:"requires_vip"`，表示当前账号无法使用该筛选。 |
 | `zhipin_get_candidate_list(maxResults?, autoScroll?, maxScrolls?)` | native CDP | 读取推荐候选人卡片；默认滚动并按 `candidateId` / `data-geek` 去重，返回 `candidateRef`。 |
-| `zhipin_say_hello(indices?, candidateRefs?)` | native CDP | 批量点击「打招呼」；优先传 `candidateRefs`，`indices` 只作当前 DOM 快照兜底。 |
+| `zhipin_say_hello(indices?, candidateRefs?)` | native CDP | 批量点击「打招呼」。优先传 `candidateRefs`。混合传参时先核对引用对应的身份，同一位置的裸索引不能绕过校验。索引与引用冲突时重新获取列表。 |
 | `zhipin_open_resume(index?, candidateRef?)` | native CDP | 点击候选人卡片打开简历详情弹窗；优先传 `candidateRef`；返回 `resumeReady` 表示简历 canvas 是否就绪。 |
 | `zhipin_capture_resume(outputPath?)` | native CDP | 截取当前简历弹窗为完整 PNG 长图；简历 canvas 是随滚动重绘的视口窗口，工具自动滚动分段并在浏览器内拼接（页面显示百分比进度胶囊）。返回 `imagePath` 与 MCP image content（多模态编排器可直接识图）；canvas 空白的 DOM 版式简历自动回退截取弹窗区域，`captureMode` 标识实际路径（`canvas-data-url` / `dom-screenshot` / `viewport-clip`）。需先 `zhipin_open_resume`。 |
 | `zhipin_close_resume()` | native CDP | 关闭简历弹窗；优先点击关闭按钮，兜底发送 Escape；selector 契约见 `src/pages/zhipin/resume-dom-contract.ts`。 |

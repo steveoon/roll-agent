@@ -60,6 +60,7 @@ export const clickRef = defineTool({
     const guard = assertBrowserActionAllowed(ctx, runtime, {
       action: "click",
       target: input.ref,
+      refTarget: { pageId: page.targetId, snapshotId: input.snapshotId },
       ...(input.browserActionApproval !== undefined
         ? { approval: input.browserActionApproval }
         : {}),

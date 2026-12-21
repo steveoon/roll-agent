@@ -2,6 +2,7 @@ import type { AgentLogger } from "@roll-agent/sdk";
 import { preloadReplyAuthorityKeys } from "./reply-authority/key-store.ts";
 import { initializeReplyFeedbackOutbox } from "./reply-authority/reply-feedback-outbox.ts";
 import { loadBrowserInstancesConfigFromEnv, loadRuntimeConfigFromEnv } from "./runtime-config.ts";
+import { initializeBrowserWorkflows } from "./tools/browser-workflows.ts";
 import { initRuntime, setReplyAuthorityKeysLoaded } from "./runtime-holder.ts";
 import { loadBrowserUsePolicyFromEnv, setBrowserUsePolicy } from "./browser-use-policy.ts";
 
@@ -55,6 +56,7 @@ export async function bootstrapBrowserUseAgent(
   const setKeysLoaded = deps.setKeysLoaded ?? setReplyAuthorityKeysLoaded;
   const setPolicy = deps.setPolicy ?? setBrowserUsePolicy;
 
+  await initializeBrowserWorkflows(env);
   setPolicy(loadBrowserUsePolicyFromEnv(env));
 
   let outboxInitialized = false;

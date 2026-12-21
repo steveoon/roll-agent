@@ -36,6 +36,7 @@ import {
   type ToolResourceAccessMode,
   type ToolResourceHint,
 } from "./tool-execution-coordinator.ts";
+import { createDesktopBrowserCall } from "../desktop-browser-call.ts";
 import { executeWithToolApproval } from "./tool-approval-continuation.ts";
 import { currentObservationModelOutput } from "../engine/observation-projection.ts";
 import {
@@ -567,6 +568,14 @@ export function buildAgentToolset(
                       ...(timeout === undefined ? {} : { timeout }),
                     }
                   : undefined;
+              const browserCall =
+                agentName === DESKTOP_BROWSER_TARGET_AGENT_NAME && ctx.resolveDesktopBrowserContext
+                  ? createDesktopBrowserCall(
+                      agentTool.name,
+                      ctx.resolveDesktopBrowserContext,
+                      options.abortSignal,
+                    )
+                  : undefined;
               return executeWithToolApproval({
                 input: args,
                 agentName,
@@ -575,36 +584,19 @@ export function buildAgentToolset(
                 ctx,
                 signal: options.abortSignal,
                 call: async (callArgs) => {
-                  const desktopBrowser =
-                    agentName === DESKTOP_BROWSER_TARGET_AGENT_NAME
-                      ? await ctx.resolveDesktopBrowserContext?.(
-                          options.abortSignal !== undefined
-                            ? { signal: options.abortSignal }
-                            : undefined,
-                        )
-                      : undefined;
-                  const meta =
-                    desktopBrowser !== undefined
-                      ? {
-                          [ROLL_DESKTOP_BROWSER_META_KEY]: {
-                            bridgeUrl: desktopBrowser.bridgeUrl,
-                            authToken: desktopBrowser.authToken,
-                            threadId: desktopBrowser.threadId,
-                            ...(desktopBrowser.turnId !== undefined
-                              ? { turnId: desktopBrowser.turnId }
-                              : {}),
-                          },
-                        }
-                      : undefined;
-                  return await client.callTool(
-                    {
-                      name: agentTool.name,
-                      arguments: callArgs,
-                      ...(meta !== undefined ? { _meta: meta } : {}),
-                    },
-                    undefined,
-                    requestOptions,
-                  );
+                  const send = async (meta?: DesktopBrowserToolMeta) =>
+                    await client.callTool(
+                      {
+                        name: agentTool.name,
+                        arguments: callArgs,
+                        ...(meta !== undefined
+                          ? { _meta: { [ROLL_DESKTOP_BROWSER_META_KEY]: meta } }
+                          : {}),
+                      },
+                      undefined,
+                      requestOptions,
+                    );
+                  return browserCall ? await browserCall(callArgs, send) : await send();
                 },
               });
             },

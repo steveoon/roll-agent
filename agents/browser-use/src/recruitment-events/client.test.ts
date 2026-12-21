@@ -3,6 +3,7 @@ import { afterEach, describe, it } from "node:test";
 import type { AgentLogger } from "@roll-agent/sdk";
 import { BrowserRuntimeConfigSchema } from "@roll-agent/browser";
 import { BrowserInstancePool, runWithBrowserInstance } from "../browser-instance-pool.ts";
+import { runWithDesktopBrowserContext } from "../desktop-browser-session.ts";
 import { setRuntimeStateForTests } from "../runtime-holder.ts";
 import {
   buildRecruitmentIdempotencyKey,
@@ -112,7 +113,7 @@ describe("recruitment events client", () => {
     );
   });
 
-  it("uses browser instance trackingAgentId before default env agent id", async () => {
+  it("prefers instance tracking for external Chrome and keeps Desktop on its worker identity", async () => {
     const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
     const instancePool = new BrowserInstancePool(BrowserRuntimeConfigSchema.parse({}), {
       defaultInstance: "boss-a",
@@ -140,7 +141,7 @@ describe("recruitment events client", () => {
       }) as typeof fetch,
     });
 
-    await runWithBrowserInstance("boss-a", async () => {
+    const post = async () => {
       recordRecruitmentEventAsync(
         {
           idempotencyKey: "key-1",
@@ -152,7 +153,18 @@ describe("recruitment events client", () => {
         },
         createLogger(),
       );
-    });
+    };
+    await runWithBrowserInstance("boss-a", post);
+    await runWithDesktopBrowserContext(
+      {
+        desktopBrowser: {
+          bridgeUrl: "http://127.0.0.1:31234",
+          authToken: "test",
+          threadId: "one",
+        },
+      },
+      post,
+    );
 
     await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -160,6 +172,10 @@ describe("recruitment events client", () => {
       events: Array<{ agentId: string }>;
     };
     assert.equal(body.events[0]?.agentId, "zhipin-agent-instance");
+    const desktopBody = JSON.parse(String(calls[1]?.init.body)) as {
+      events: Array<{ agentId: string }>;
+    };
+    assert.equal(desktopBody.events[0]?.agentId, "zhipin-agent-env");
   });
 
   it("does not fallback to default env agent id when multi-instance tracking context is missing", async () => {

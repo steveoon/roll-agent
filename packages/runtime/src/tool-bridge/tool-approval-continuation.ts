@@ -13,32 +13,32 @@ import {
 } from "./normalize-result.ts";
 
 const credentialSchema = z.object({ id: z.string().min(1).max(256) }).strict();
+const errorEnvelopeSchema = z.object({
+  isError: z.literal(true),
+  content: z.array(z.object({ type: z.literal("text"), text: z.string().max(65536) })).length(1),
+});
 const challengeSchema = z.object({
   code: z.literal("needs_confirmation"),
   details: z.object({
     executionState: z.literal("not_executed"),
-    approvalRequest: z.object({
-      id: z.string().min(1).max(256),
-      tool: z.string().min(1).max(256),
-      expiresAt: z.string().datetime(),
-      summary: z.string().max(2000).optional(),
-      retryInput: z.union([
-        z.object({ scriptApproval: credentialSchema }).strict(),
-        z.object({ toolActionApproval: credentialSchema }).strict(),
-      ]),
-    }),
+    approvalRequest: z.looseObject({}),
   }),
 });
+const approvalRequestSchema = z.object({
+  id: z.string().min(1).max(256),
+  tool: z.string().min(1).max(256),
+  expiresAt: z.string().datetime(),
+  summary: z.string().max(2000).optional(),
+  retryInput: z.union([
+    z.strictObject({ scriptApproval: credentialSchema }),
+    z.strictObject({ toolActionApproval: credentialSchema }),
+    z.strictObject({ browserActionApproval: credentialSchema }),
+  ]),
+});
 
+// undefined is an ordinary result. null is an invalid challenge whose credentials must stay private.
 function readChallenge(result: unknown, toolName: string) {
-  const envelope = z
-    .object({
-      isError: z.literal(true),
-      content: z
-        .array(z.object({ type: z.literal("text"), text: z.string().max(65536) }))
-        .length(1),
-    })
-    .safeParse(result);
+  const envelope = errorEnvelopeSchema.safeParse(result);
   if (!envelope.success) return undefined;
   let payload: unknown;
   try {
@@ -48,19 +48,30 @@ function readChallenge(result: unknown, toolName: string) {
   }
   const parsed = challengeSchema.safeParse(payload);
   if (!parsed.success) return undefined;
-  const request = parsed.data.details.approvalRequest;
+  const validated = approvalRequestSchema.safeParse(parsed.data.details.approvalRequest);
+  if (!validated.success) return null;
+  const request = validated.data;
   const credential =
     "scriptApproval" in request.retryInput
       ? request.retryInput.scriptApproval
-      : request.retryInput.toolActionApproval;
+      : "browserActionApproval" in request.retryInput
+        ? request.retryInput.browserActionApproval
+        : request.retryInput.toolActionApproval;
   if (
     request.tool !== toolName ||
     credential.id !== request.id ||
     Date.parse(request.expiresAt) <= Date.now()
   ) {
-    return undefined;
+    return null;
   }
   return request;
+}
+
+function invalidChallenge(): NormalizedToolResult {
+  return failedToolResult(
+    TOOL_OUTCOME_KINDS.toolFailed,
+    "工具确认请求无效、已过期或目标已变化，未自动重试。请重新核对目标。",
+  );
 }
 
 function cancelled(): NormalizedToolResult {
@@ -103,15 +114,17 @@ export async function executeWithToolApproval(options: {
   const first = await options.call(structuredClone(original));
   const request = readChallenge(first, options.agentTool.name);
   if (request === undefined) return normalizeToolResult(first, options.agentTool.appOutput);
+  if (request === null) return invalidChallenge();
   if (options.signal?.aborted) return cancelled();
   const retry = { ...structuredClone(original), ...request.retryInput };
   // Returned credentials cannot alter business arguments or add fields outside the tool contract.
   if (!preflightToolCall(options.agentTool, retry).ok) {
-    return normalizeToolResult(first, options.agentTool.appOutput);
+    return invalidChallenge();
   }
   const preview = structuredClone(original);
   delete preview["scriptApproval"];
   delete preview["toolActionApproval"];
+  delete preview["browserActionApproval"];
   const approval = await awaitDecision(
     options.ctx.requestApproval({
       agentName: options.agentName,
@@ -128,7 +141,7 @@ export async function executeWithToolApproval(options: {
     return failedToolResult(TOOL_OUTCOME_KINDS.userRejected, "用户拒绝本次操作；工具未执行操作");
   }
   if (Date.parse(request.expiresAt) <= Date.now()) {
-    return normalizeToolResult(first, options.agentTool.appOutput);
+    return invalidChallenge();
   }
   const policy = options.ctx.policy?.check({
     agentName: options.agentName,
@@ -141,5 +154,8 @@ export async function executeWithToolApproval(options: {
   }
   if (options.signal?.aborted) return cancelled();
   // No loop: a fresh challenge, partial failure or transport error cannot trigger another call.
-  return normalizeToolResult(await options.call(retry), options.agentTool.appOutput);
+  const second = await options.call(retry);
+  return readChallenge(second, options.agentTool.name) === undefined
+    ? normalizeToolResult(second, options.agentTool.appOutput)
+    : invalidChallenge();
 }

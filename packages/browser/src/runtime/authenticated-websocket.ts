@@ -58,6 +58,7 @@ export interface NativeCdpTransport {
 }
 
 export interface AuthenticatedWebSocketOptions {
+  readonly redactHostErrors?: boolean;
   readonly headers?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
   readonly tabId?: string;
@@ -219,6 +220,7 @@ export class AuthenticatedWebSocket implements NativeCdpTransport {
         finished = true;
         const bodyText = Buffer.concat(chunks).toString("utf8");
         const error = createDesktopBridgeHttpError({
+          redactHostErrors: options.redactHostErrors === true,
           statusCode: res.statusCode ?? 500,
           statusText: res.statusMessage ?? "",
           bodyText,

@@ -27,6 +27,16 @@ function createTestContext(): AgentContext {
   };
 }
 
+function listedCandidates() {
+  const candidates = [0, 1, 2].map((index) => ({ index, candidateId: `candidate-${index}` }));
+  rememberZhipinCandidateRefs(candidates);
+  return {
+    async inspectRecommendCard(index: number) {
+      return { found: true, candidateId: candidates[index]?.candidateId, name: "" };
+    },
+  };
+}
+
 afterEach(() => {
   setZhipinSayHelloDepsForTests(undefined);
   clearZhipinCandidateRefsForTests();
@@ -36,6 +46,7 @@ describe("zhipin_say_hello", () => {
   it("clicks greet buttons through the native page port and keeps visual feedback", async () => {
     const calls: string[] = [];
     const nativePage = {
+      ...listedCandidates(),
       async waitForRecommendList() {
         calls.push("wait-list");
         return true;
@@ -55,7 +66,7 @@ describe("zhipin_say_hello", () => {
         return {
           found: true,
           cardSelector: ".candidate-card-wrap",
-          candidateId: "candidate-1",
+          candidateId: `candidate-${index}`,
           name: "赵慧珍",
           hasGreetButton: true,
           clicked: true,
@@ -103,7 +114,7 @@ describe("zhipin_say_hello", () => {
         index: 0,
         candidateRef: "@c1",
         candidateName: "赵慧珍",
-        candidateId: "candidate-1",
+        candidateId: "candidate-0",
         success: true,
       },
       {
@@ -131,6 +142,7 @@ describe("zhipin_say_hello", () => {
 
   it("fails closed when the native recommend list is unavailable", async () => {
     const nativePage = {
+      ...listedCandidates(),
       async waitForRecommendList() {
         return false;
       },
@@ -220,12 +232,31 @@ describe("zhipin_say_hello", () => {
       }),
     });
 
-    const result = await zhipinSayHello.execute({ candidateRefs: ["@c1"] }, createTestContext());
+    for (const args of [{ candidateRefs: ["@c1"] }, { indices: [0], candidateRefs: ["@c1"] }]) {
+      calls.length = 0;
+      const result = await zhipinSayHello.execute(args, createTestContext());
+      assert.equal(result.success, false);
+      assert.equal(result.results[0]?.candidateRef, "@c1");
+      assert.match(result.results[0]?.error ?? "", /已过期/);
+      assert.deepEqual(calls, ["inspect:0", "risk-check", "close"]);
+    }
+  });
 
-    assert.equal(result.success, false);
-    assert.equal(result.results[0]?.candidateRef, "@c1");
-    assert.match(result.results[0]?.error ?? "", /已过期/);
-    assert.deepEqual(calls, ["inspect:0", "risk-check", "close"]);
+  it("rejects an expired candidate ref before touching a page, even in a mixed batch", async () => {
+    let opened = false;
+    setZhipinSayHelloDepsForTests({
+      openNativePagePort: async () => {
+        opened = true;
+        throw new Error("Unexpected page access");
+      },
+    });
+    listedCandidates();
+    rememberZhipinCandidateRefs([]);
+    await assert.rejects(
+      zhipinSayHello.execute({ indices: [0], candidateRefs: ["@c1"] }, createTestContext()),
+      /已过期/,
+    );
+    assert.equal(opened, false);
   });
 
   it("rejects invalid candidate refs before execution", () => {
@@ -315,6 +346,7 @@ describe("zhipin_say_hello", () => {
   it("aborts the batch when a failed click reveals a risk page", async () => {
     const calls: string[] = [];
     const nativePage = {
+      ...listedCandidates(),
       async waitForRecommendList() {
         return true;
       },
@@ -378,6 +410,7 @@ describe("zhipin_say_hello", () => {
   it("continues the batch when a failed click happens on a normal page", async () => {
     const calls: string[] = [];
     const nativePage = {
+      ...listedCandidates(),
       async waitForRecommendList() {
         return true;
       },

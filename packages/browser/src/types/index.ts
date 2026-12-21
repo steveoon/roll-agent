@@ -169,6 +169,9 @@ export const BrowserInstanceTrackingSourceSchema = z.enum(["instance", "default-
 export type BrowserInstanceTrackingSource = z.infer<typeof BrowserInstanceTrackingSourceSchema>;
 
 export const BrowserInstanceStatusSchema = z.object({
+  displayName: z.string().optional(),
+  busy: z.boolean().optional(),
+  loginRequired: z.boolean().optional(),
   id: z.string(),
   platform: PlatformSchema.optional(),
   mode: BrowserStatusModeSchema,

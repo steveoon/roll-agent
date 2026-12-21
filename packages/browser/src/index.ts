@@ -62,6 +62,11 @@ export type {
 } from "./types/index.ts";
 
 // Runtime
+export {
+  DESKTOP_BROWSER_CAPABILITY_META_KEY,
+  type DesktopBrowserToolCapability,
+  type DesktopBrowserGrant,
+} from "@roll-agent/protocol";
 export { BrowserRuntime } from "./runtime/browser-runtime.ts";
 export {
   DesktopBridgeAdapter,

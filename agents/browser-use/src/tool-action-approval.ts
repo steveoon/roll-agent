@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { browserOperationKey } from "./browser-operation-key.ts";
 
 export const ToolActionApprovalSchema = z.object({
   id: z.string().trim().min(1),
@@ -59,7 +60,7 @@ export function createToolActionApprovalRequest(
 
   const id = randomUUID();
   const expiresAtMs = nowMs + ttlMs;
-  pendingApprovals.set(id, {
+  pendingApprovals.set(browserOperationKey(id), {
     id,
     tool: subject.tool,
     target: subject.target,
@@ -90,7 +91,7 @@ export function approveToolAction(input: {
     return false;
   }
 
-  pendingApprovals.delete(input.approval.id);
+  pendingApprovals.delete(browserOperationKey(input.approval.id));
   return true;
 }
 
@@ -100,7 +101,7 @@ export function isToolActionApprovalValid(input: {
 }): boolean {
   pruneExpiredApprovals();
 
-  const pendingApproval = pendingApprovals.get(input.approval.id);
+  const pendingApproval = pendingApprovals.get(browserOperationKey(input.approval.id));
   if (pendingApproval === undefined) {
     return false;
   }

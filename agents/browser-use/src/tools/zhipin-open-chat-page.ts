@@ -28,7 +28,7 @@ const InputSchema = z.object({
     .optional()
     .describe("forceReload=true 时可传入；必要时滚动列表，等待该会话重新出现后才返回成功。"),
   browserActionApproval: BrowserActionApprovalSchema.optional().describe(
-    "当 actionPolicy=confirm 返回 needs_confirmation 后，由 orchestrator 原样带回的批准 ID（仅 forceReload 时需要）。",
+    "当 actionPolicy=confirm 返回 needs_confirmation 后，由 orchestrator 原样带回的批准 ID（用于首次打开沟通页或 forceReload）。",
   ),
 });
 

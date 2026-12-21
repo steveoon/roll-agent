@@ -20,6 +20,7 @@ import {
   setPreparedReplyJudgement,
   type PreparedReplyRecord,
 } from "../reply-authority/prepared-reply-store.ts";
+import { browserOperationKey } from "../browser-operation-key.ts";
 
 const TOOL_NAME = "zhipin_judge_prepared_reply";
 
@@ -238,7 +239,8 @@ export async function ensurePreparedReplyJudgement(
     return record.judgement;
   }
 
-  const existing = pendingJudgements.get(record.preparedReplyId);
+  const key = browserOperationKey(record.preparedReplyId);
+  const existing = pendingJudgements.get(key);
   if (existing !== undefined) {
     return existing;
   }
@@ -254,9 +256,9 @@ export async function ensurePreparedReplyJudgement(
       return judgement;
     })
     .finally(() => {
-      pendingJudgements.delete(record.preparedReplyId);
+      pendingJudgements.delete(key);
     });
-  pendingJudgements.set(record.preparedReplyId, pending);
+  pendingJudgements.set(key, pending);
   return pending;
 }
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,6 +8,8 @@ import { StructuredToolError } from "@roll-agent/sdk";
 import type { AgentContext } from "@roll-agent/sdk";
 import type { BrowserExecuteResult } from "@roll-agent/browser";
 import { WorkflowStore } from "../workflows/store.ts";
+import { resetDesktopBrowserSessionsForTests } from "../desktop-browser-session.ts";
+import { withBrowserInstanceInput } from "./browser-instance-input.ts";
 import { resetToolActionApprovalsForTests } from "../tool-action-approval.ts";
 import {
   browserWorkflowList,
@@ -294,4 +297,100 @@ test("unverified completion never creates an activation receipt", async (t) => {
     ),
     errorCode("workflow_unvalidated"),
   );
+});
+
+test("registered workflow tools share an active version but isolate approval across hosts, threads and modes", async (t) => {
+  const f = await fixture(t);
+  await browserWorkflowValidate.execute(f.input, ctx);
+  const setStatus = withBrowserInstanceInput(browserWorkflowSetStatus);
+  const list = withBrowserInstanceInput(browserWorkflowList);
+  const grants = new Map<string, { scopeId: string; tool: string; threadId: string }>();
+  const server = createServer((req, res) => {
+    const grant = grants.get(req.headers.authorization ?? "");
+    if (
+      !grant ||
+      req.method !== "GET" ||
+      req.url !== "/v1/browser-calls/current" ||
+      req.headers["x-roll-thread-id"] !== grant.threadId ||
+      req.headers["x-roll-turn-id"] !== "turn"
+    ) {
+      res.writeHead(403).end();
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ kind: "global", scopeId: grant.scopeId, tool: grant.tool }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+    resetDesktopBrowserSessionsForTests();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const bridgeUrl = "http://127.0.0.1:" + address.port;
+  const desktop = (authToken: string, threadId: string): AgentContext => ({
+    ...ctx,
+    hostContext: { desktopBrowser: { bridgeUrl, authToken, threadId, turnId: "turn" } },
+  });
+  // Every call, including the approved continuation, receives a fresh ticket.
+  function current(scopeId: string, threadId = "t1", tool = setStatus.name) {
+    const token = "roll-call-v1." + grants.size;
+    grants.set("Bearer " + token, { scopeId, threadId, tool });
+    return desktop(token, threadId);
+  }
+  const legacy = desktop("legacy", "t1");
+  const { id, version } = f.input;
+  const activate = (caller: AgentContext, token?: string) =>
+    setStatus.execute(
+      {
+        id,
+        version,
+        status: "active",
+        ...(token ? { toolActionApproval: { id: token } } : {}),
+      } as never,
+      caller,
+    );
+  async function challenge(caller: AgentContext) {
+    let token = "";
+    await assert.rejects(activate(caller), (error) => {
+      token = approvalId(error);
+      return true;
+    });
+    assert.ok(token);
+    return token;
+  }
+
+  const [ticket, oldTicket, externalTicket] = await Promise.all([
+    challenge(current("library-a")),
+    challenge(legacy),
+    challenge(ctx),
+  ]);
+  await assert.rejects(
+    activate(current("library-a", "t1", list.name), ticket),
+    errorCode("FORBIDDEN"),
+  );
+  for (const other of [current("library-b"), current("library-a", "t2"), legacy, ctx]) {
+    await assert.rejects(activate(other, ticket), errorCode("needs_confirmation"));
+  }
+  await assert.rejects(activate(ctx, oldTicket), errorCode("needs_confirmation"));
+  await assert.rejects(activate(legacy, externalTicket), errorCode("needs_confirmation"));
+  await assert.rejects(activate(current("library-a"), oldTicket), errorCode("needs_confirmation"));
+  assert.equal((await f.store.getVersion(id, version)).state.status, "draft");
+  await activate(current("library-a"), ticket);
+  await assert.rejects(activate(current("library-a"), ticket), errorCode("needs_confirmation"));
+
+  const url = "https://example.com/search";
+  const workflows = await f.store.listApplicableActive(url);
+  assert.deepEqual(
+    workflows.map((item) => item.version),
+    [version],
+  );
+  for (const caller of [ctx, legacy, current("library-b", "t2", list.name)]) {
+    assert.deepEqual(await list.execute({ url } as never, caller), { workflows });
+  }
+  assert.equal(f.executionCalls(), 1);
 });

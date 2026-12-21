@@ -240,6 +240,7 @@ export function parseDesktopBridgeErrorPayload(
 }
 
 export function createDesktopBridgeHttpError(input: {
+  readonly redactHostErrors?: boolean;
   readonly statusCode: number;
   readonly statusText: string;
   readonly bodyText: string;
@@ -250,18 +251,24 @@ export function createDesktopBridgeHttpError(input: {
     statusCode: input.statusCode,
     ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
   });
-  if (parsed !== undefined) {
-    return parsed;
-  }
+  if (parsed && !input.redactHostErrors) return parsed;
 
   const code: DesktopBridgeErrorCode =
-    input.statusCode === 401
+    parsed?.code ??
+    (input.statusCode === 401
       ? DESKTOP_BRIDGE_ERROR_CODES.unauthorized
       : input.statusCode === 403
         ? DESKTOP_BRIDGE_ERROR_CODES.forbidden
         : input.statusCode === 404
           ? DESKTOP_BRIDGE_ERROR_CODES.tabNotFound
-          : DESKTOP_BRIDGE_ERROR_CODES.bridgeUnavailable;
+          : DESKTOP_BRIDGE_ERROR_CODES.bridgeUnavailable);
+  if (input.redactHostErrors) {
+    // HTTP and WebSocket handshake errors may contain host credentials or private target details.
+    return new DesktopBridgeError(code, `Desktop Browser Bridge: ${code}`, {
+      statusCode: input.statusCode,
+      ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
+    });
+  }
   const suffix = input.bodyText.trim().length > 0 ? `: ${input.bodyText.trim()}` : "";
   return new DesktopBridgeError(
     code,

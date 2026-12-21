@@ -457,6 +457,39 @@ describe("DesktopBridgeAdapter", () => {
     }
   });
 
+  it("keeps the scoped WebSocket denial code without returning host diagnostics", async () => {
+    const authToken = "roll-call-v1.temporary";
+    bridge = new MockDesktopBridgeServer(authToken);
+    bridge.tabsByThread.set("T", [
+      { tabId: "tab", url: "https://example.org", title: "page", boundPrimary: true },
+    ]);
+    await bridge.start();
+    bridge.onWsUpgrade = (_req, _tabId, socket) => {
+      const body = JSON.stringify({
+        code: "TAB_REVOKED",
+        message: authToken,
+        details: { secret: "private" },
+      });
+      socket.end(
+        `HTTP/1.1 403 Forbidden\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+      return true;
+    };
+    const adapter = new DesktopBridgeAdapter({
+      bridgeUrl: bridge.url,
+      authToken,
+      threadId: "T",
+      turnId: "turn",
+    });
+    await assert.rejects(adapter.connectNativePage("tab"), (error) => {
+      assert.ok(error instanceof DesktopBridgeError);
+      assert.equal(error.code, DESKTOP_BRIDGE_ERROR_CODES.tabRevoked);
+      assert.doesNotMatch(error.message, /temporary|private/);
+      assert.equal(error.details, undefined);
+      return true;
+    });
+  });
+
   it("exercises all 6 Desktop Bridge endpoints with required headers, omits partition, and blocks Playwright", async () => {
     bridge = new MockDesktopBridgeServer("secret-123");
     bridge.tabsByThread.set("thread-1", [
@@ -864,4 +897,319 @@ describe("DesktopBridgeAdapter", () => {
       "non-101 error message should stay bounded near 64KB",
     );
   });
+});
+
+describe("DesktopBridgeAdapter call-scoped authorization", () => {
+  const options = {
+    bridgeUrl: "http://127.0.0.1:4100",
+    authToken: "roll-call-v1.opaque",
+    threadId: "conversation",
+    turnId: "turn",
+  };
+  const status = {
+    kind: "status",
+    tool: "browser_status",
+    scopeId: "scope",
+    instances: [{ id: "A" }, { id: "B" }],
+    defaultInstanceId: "A",
+    primaryInstanceId: "B",
+  };
+
+  it("does not query the grants endpoint for a legacy token", async () => {
+    const adapter = new DesktopBridgeAdapter({
+      ...options,
+      authToken: "legacy",
+      fetch: async () => assert.fail("legacy mode must not probe for a grant"),
+    });
+    assert.equal(await adapter.resolveCallGrant(), undefined);
+  });
+
+  it("queries only the current grant with the scoped headers and forbids redirects", async () => {
+    const requests: string[] = [];
+    const adapter = new DesktopBridgeAdapter({
+      ...options,
+      fetch: async (url, init) => {
+        requests.push(String(url));
+        assert.equal(init?.method, "GET");
+        assert.equal(init.redirect, "error");
+        const headers = new Headers(init.headers);
+        assert.equal(headers.get("Authorization"), "Bearer " + options.authToken);
+        assert.equal(headers.get("X-Roll-Thread-Id"), options.threadId);
+        assert.equal(headers.get("X-Roll-Turn-Id"), options.turnId);
+        return Response.json(status);
+      },
+    });
+    assert.deepEqual(await adapter.resolveCallGrant(), status);
+    assert.deepEqual(requests, [options.bridgeUrl + "/v1/browser-calls/current"]);
+  });
+
+  it("rejects hidden defaults or primaries, duplicate ids and unexpected grant fields", async () => {
+    for (const patch of [
+      { defaultInstanceId: "C" },
+      { primaryInstanceId: "C" },
+      { instances: [...status.instances, { id: "B" }] },
+      { authToken: "host-secret" },
+      { instances: [{ id: "A", partition: "hidden" }, { id: "B" }] },
+    ]) {
+      const adapter = new DesktopBridgeAdapter({
+        ...options,
+        fetch: async () => Response.json({ ...status, ...patch }),
+      });
+      await assert.rejects(adapter.resolveCallGrant(), {
+        code: DESKTOP_BRIDGE_ERROR_CODES.forbidden,
+      });
+    }
+  });
+
+  it("does not return a scoped fetch exception containing credentials", async () => {
+    const adapter = new DesktopBridgeAdapter({
+      ...options,
+      fetch: async () => {
+        throw new Error("Bearer " + options.authToken);
+      },
+    });
+    await assert.rejects(adapter.resolveCallGrant(), (error) => {
+      assert.ok(error instanceof DesktopBridgeError);
+      assert.equal(error.code, DESKTOP_BRIDGE_ERROR_CODES.bridgeUnavailable);
+      assert.doesNotMatch(error.message, /Bearer|opaque/);
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+  });
+
+  it("does not pass host diagnostics or secrets through a failed grant request", async () => {
+    const adapter = new DesktopBridgeAdapter({
+      ...options,
+      fetch: async () =>
+        Response.json(
+          {
+            error: {
+              code: "TAB_REVOKED",
+              message: "host-secret",
+              details: { partition: "hidden" },
+            },
+          },
+          { status: 410 },
+        ),
+    });
+    await assert.rejects(adapter.resolveCallGrant(), (error) => {
+      assert.ok(error instanceof DesktopBridgeError);
+      assert.equal(error.code, DESKTOP_BRIDGE_ERROR_CODES.tabRevoked);
+      assert.doesNotMatch(error.message, /host-secret|hidden/);
+      assert.equal(error.details, undefined);
+      return true;
+    });
+  });
+
+  const a = { tabId: "tab-a", url: "https://example.org", title: "same" };
+  const b = { ...a, tabId: "tab-b" };
+  const instanceGrant = {
+    kind: "instance",
+    tool: "browser_snapshot",
+    scopeId: "host",
+    instanceId: "A",
+    resourceId: "partition-A",
+    bindingId: "task-A",
+  };
+
+  it("binds a session once after verifying the grant and rejects a changed ticket on recheck", async () => {
+    let grant = instanceGrant;
+    const adapter = new DesktopBridgeAdapter({
+      ...options,
+      fetch: async () => Response.json(grant),
+    });
+    const state = createDesktopBridgeThreadState();
+    assert.throws(() => adapter.bindThreadState(state));
+    await adapter.resolveCallGrant();
+    adapter.bindThreadState(state);
+    assert.throws(() => adapter.bindThreadState(createDesktopBridgeThreadState()));
+    await adapter.resolveCallGrant();
+    grant = { ...grant, bindingId: "task-B" };
+    await assert.rejects(adapter.resolveCallGrant(), { code: "TAB_REVOKED" });
+  });
+
+  it("fails closed after session eviction without inferring the only visible page", async () => {
+    for (const listing of [[b], { tabs: [b] }, { tabs: [b], boundPrimaryTabId: null }]) {
+      const adapter = new DesktopBridgeAdapter({
+        ...options,
+        fetch: async (url) =>
+          Response.json(String(url).endsWith("/current") ? instanceGrant : listing),
+      });
+      await adapter.resolveCallGrant();
+      await assert.rejects(adapter.listNativePages(), { code: "BOUND_PRIMARY_TAB_CLOSED" });
+      assert.equal(adapter.getBoundPrimaryTabState().boundPrimaryTabId, undefined);
+    }
+  });
+
+  it("permits enumeration and explicit access without making the visible tab primary", async () => {
+    for (const grant of [
+      { ...instanceGrant, tool: "list_pages" },
+      { ...instanceGrant, pageId: b.tabId },
+    ]) {
+      const adapter = new DesktopBridgeAdapter({
+        ...options,
+        fetch: async (url) =>
+          Response.json(
+            String(url).endsWith("/current") ? grant : { tabs: [b], boundPrimaryTabId: null },
+          ),
+      });
+      await adapter.resolveCallGrant();
+      assert.equal((await adapter.listNativePages())[0]?.targetId, b.tabId);
+      assert.equal(adapter.getBoundPrimaryTabState().boundPrimaryTabId, undefined);
+    }
+  });
+
+  it("stops before accessing an explicit page that is both visible and revoked", async () => {
+    const adapter = new DesktopBridgeAdapter({
+      ...options,
+      fetch: async (url) =>
+        Response.json(
+          String(url).endsWith("/current")
+            ? { ...instanceGrant, pageId: b.tabId }
+            : { tabs: [a, b], boundPrimaryTabId: a.tabId, revokedTabIds: [b.tabId] },
+        ),
+    });
+    await adapter.resolveCallGrant();
+    await assert.rejects(adapter.listNativePages(), { code: "TAB_REVOKED", tabId: b.tabId });
+  });
+
+  it("an earlier enumeration cannot invalidate a primary created before its response arrives", async () => {
+    const state = createDesktopBridgeThreadState();
+    const delayed = Promise.withResolvers<Response>();
+    const reader = new DesktopBridgeAdapter({
+      ...options,
+      fetch: async (url) =>
+        String(url).endsWith("/current")
+          ? Response.json({ ...instanceGrant, tool: "list_pages" })
+          : delayed.promise,
+    });
+    const writer = new DesktopBridgeAdapter({
+      ...options,
+      fetch: async (url, init) =>
+        Response.json(
+          String(url).endsWith("/current")
+            ? instanceGrant
+            : init?.method === "POST"
+              ? { ...a, boundPrimary: true }
+              : { tabs: [a], boundPrimaryTabId: a.tabId },
+        ),
+    });
+    for (const adapter of [reader, writer]) {
+      await adapter.resolveCallGrant();
+      adapter.bindThreadState(state);
+    }
+    const listing = reader.listNativePages();
+    await writer.openNativePage(a.url);
+    delayed.resolve(Response.json({ tabs: [], boundPrimaryTabId: null }));
+    assert.deepEqual(await listing, []);
+    assert.equal(state.missingPrimaryTab, false);
+    assert.equal(state.boundPrimaryTabId, a.tabId);
+    assert.equal((await writer.listNativePages())[0]?.targetId, a.tabId);
+  });
+
+  it("never treats malformed or ambiguous tab identities as an empty pool", async () => {
+    for (const tabs of [[{ tabId: a.tabId }], [a, a]]) {
+      const adapter = new DesktopBridgeAdapter({
+        ...options,
+        fetch: async () => Response.json({ tabs }),
+      });
+      await assert.rejects(adapter.listNativePages(), { code: "DESKTOP_BRIDGE_UNAVAILABLE" });
+    }
+  });
+
+  it("preserves legacy URL recovery without probing for a grant", async () => {
+    const adapter = new DesktopBridgeAdapter({
+      ...options,
+      authToken: "legacy",
+      fetch: async (_, init) => Response.json(init?.method === "POST" ? {} : [a]),
+    });
+    assert.equal(await adapter.resolveCallGrant(), undefined);
+    adapter.bindThreadState(createDesktopBridgeThreadState());
+    assert.equal((await adapter.openNativePage(a.url)).targetId, a.tabId);
+  });
+
+  it("accepts the initial primary but never rebinds it from a second POST", async () => {
+    let tab = a;
+    const state = createDesktopBridgeThreadState();
+    const adapter = new DesktopBridgeAdapter({
+      ...options,
+      fetch: async (url, init) => {
+        if (String(url).endsWith("/current")) {
+          return Response.json({ ...instanceGrant, tool: "navigate_active_tab" });
+        }
+        return Response.json(
+          init?.method === "POST"
+            ? { tab: { ...tab, boundPrimary: true } }
+            : { tabs: [], boundPrimaryTabId: null },
+        );
+      },
+    });
+    await adapter.resolveCallGrant();
+    adapter.bindThreadState(state);
+    assert.deepEqual(await adapter.listNativePages(), []);
+    assert.equal((await adapter.openNativePage(a.url)).targetId, a.tabId);
+    tab = b;
+    await assert.rejects(adapter.openNativePage(b.url), { code: "BOUND_PRIMARY_TAB_CLOSED" });
+    assert.equal(state.boundPrimaryTabId, a.tabId);
+  });
+
+  it("never substitutes a matching URL or a different navigation result for scoped POSTs", async () => {
+    let lookups = 0;
+    const adapter = new DesktopBridgeAdapter({
+      ...options,
+      fetch: async (url, init) => {
+        if (String(url).endsWith("/current")) {
+          return Response.json({ ...instanceGrant, tool: "navigate_active_tab" });
+        }
+        if (init?.method === "POST") {
+          return Response.json(String(url).endsWith("/navigate") ? { tab: b } : {});
+        }
+        lookups++;
+        return Response.json({ tabs: [b], boundPrimaryTabId: b.tabId });
+      },
+    });
+    await adapter.resolveCallGrant();
+    await assert.rejects(adapter.openNativePage(a.url), { code: "DESKTOP_BRIDGE_UNAVAILABLE" });
+    await assert.rejects(adapter.navigateNativePage(a.tabId, a.url), {
+      code: "DESKTOP_BRIDGE_UNAVAILABLE",
+    });
+    assert.equal(lookups, 0);
+  });
+  for (const [scenario, next, code] of [
+    [
+      "replaces the primary",
+      { tabs: [a, b], boundPrimaryTabId: b.tabId },
+      "BOUND_PRIMARY_TAB_CLOSED",
+    ],
+    ["clears the primary", { tabs: [a, b], boundPrimaryTabId: null }, "BOUND_PRIMARY_TAB_CLOSED"],
+    ["drops the primary", { tabs: [b] }, "BOUND_PRIMARY_TAB_CLOSED"],
+    [
+      "marks B as another primary",
+      { tabs: [a, { ...b, boundPrimary: true }], boundPrimaryTabId: a.tabId },
+      "BOUND_PRIMARY_TAB_CLOSED",
+    ],
+    ["revokes the primary", { tabs: [b], revokedTabIds: [a.tabId] }, "TAB_REVOKED"],
+  ] as const) {
+    it(`keeps the original tab identity if the host ${scenario} on the next call`, async () => {
+      const threadState = createDesktopBridgeThreadState();
+      const initial = new DesktopBridgeAdapter({
+        ...options,
+        threadState,
+        fetch: async () => Response.json({ tabs: [a, b], boundPrimaryTabId: a.tabId }),
+      });
+      await initial.listNativePages();
+      assert.equal(threadState.boundPrimaryTabId, a.tabId);
+
+      // A new ticket and turn must not replace the page within the same task binding.
+      const resumed = new DesktopBridgeAdapter({
+        ...options,
+        authToken: "roll-call-v1.next",
+        turnId: "next-turn",
+        threadState,
+        fetch: async () => Response.json(next),
+      });
+      await assert.rejects(resumed.listNativePages(), { code });
+      assert.equal(threadState.boundPrimaryTabId, a.tabId);
+    });
+  }
 });

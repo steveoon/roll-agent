@@ -525,6 +525,61 @@ describe("opt-in appOutput MCP contract", () => {
     );
   });
 
+  it("rejects malformed reserved browser metadata without invoking the tool or falling back", async () => {
+    const observed: Array<AgentContext["hostContext"]> = [];
+    const tool = defineTool({
+      name: "browser_context",
+      description: "test routing",
+      input: z.object({}),
+      output: z.object({ ok: z.boolean() }),
+      execute: async (_input, ctx) => {
+        observed.push(ctx.hostContext);
+        return { ok: true };
+      },
+    });
+    const desktopBrowser = {
+      bridgeUrl: "http://127.0.0.1:3000",
+      authToken: "secret-ticket",
+      threadId: "private-thread",
+    };
+    await withClient(tool, async (client) => {
+      const request = { name: tool.name, arguments: {} };
+      for (const value of [
+        null,
+        { ...desktopBrowser, unexpected: "sensitive" },
+        { ...desktopBrowser, bridgeUrl: "file:///private" },
+        { ...desktopBrowser, bridgeUrl: "http://example.org/" },
+        { ...desktopBrowser, bridgeUrl: "http://127.0.0.1/?token=secret" },
+        { ...desktopBrowser, authToken: " " },
+        { ...desktopBrowser, threadId: "" },
+      ]) {
+        const result = await client.callTool({
+          ...request,
+          _meta: { "roll/desktopBrowser": value },
+        });
+        assert.equal(result.isError, true);
+        assert.match(JSON.stringify(result.content), /DESKTOP_BRIDGE_UNAVAILABLE/);
+        assert.doesNotMatch(JSON.stringify(result), /secret-ticket|private|unexpected|sensitive/);
+      }
+      assert.deepEqual(observed, []);
+      const external = await client.callTool({ ...request, _meta: { other: true } });
+      assert.equal(external.isError, undefined);
+      assert.deepEqual(observed, [undefined]);
+    });
+
+    const ctx = { ...TEST_CONTEXT, hostContext: { desktopBrowser } };
+    const rejected = await executeToolForMcp(
+      tool,
+      ctx,
+      {},
+      { meta: { "roll/desktopBrowser": {} } },
+    );
+    assert.equal(rejected.isError, true);
+    assert.equal(observed.length, 1);
+    await executeToolForMcp(tool, ctx, {});
+    assert.deepEqual(observed, [undefined, ctx.hostContext]);
+  });
+
   it("mounts trusted extra._meta['roll/desktopBrowser'] as frozen ctx.hostContext and ignores forged model arguments", async () => {
     const observedHostContexts: Array<AgentContext["hostContext"]> = [];
     const observedInputs: unknown[] = [];

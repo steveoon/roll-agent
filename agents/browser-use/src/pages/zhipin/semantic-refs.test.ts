@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
+import { BrowserRuntimeConfigSchema } from "@roll-agent/browser";
+import { BrowserInstancePool, runWithBrowserInstance } from "../../browser-instance-pool.ts";
+import {
+  resetDesktopBrowserSessionsForTests,
+  runWithDesktopBrowserContext,
+} from "../../desktop-browser-session.ts";
+import { BrowserInstancesConfigSchema } from "../../runtime-config.ts";
+import { setRuntimeStateForTests } from "../../runtime-holder.ts";
 import {
   buildZhipinCandidateRef,
   buildZhipinRecommendJobRef,
@@ -12,11 +20,14 @@ import {
   resolveZhipinCandidateIndex,
   resolveZhipinCandidateIndices,
   resolveZhipinCandidateRefTarget,
+  resolveZhipinCandidateTargets,
   resolveZhipinRecommendJobRefTarget,
-  runWithZhipinSemanticRefScopeForTests,
+  isZhipinCandidateTargetCurrent,
 } from "./semantic-refs.ts";
 
 afterEach(() => {
+  setRuntimeStateForTests({});
+  resetDesktopBrowserSessionsForTests();
   clearZhipinCandidateRefsForTests();
   clearZhipinRecommendJobRefsForTests();
 });
@@ -51,6 +62,7 @@ describe("zhipin semantic refs", () => {
   });
 
   it("resolves and deduplicates mixed indices and refs", () => {
+    rememberZhipinCandidateRefs([0, 1, 2].map((index) => ({ index, candidateId: String(index) })));
     assert.deepEqual(
       resolveZhipinCandidateIndices({ indices: [0], candidateRefs: ["@c1", "@c3"] }),
       [0, 2],
@@ -74,6 +86,14 @@ describe("zhipin semantic refs", () => {
       candidateRef: "@c2",
     });
     assert.deepEqual(resolveZhipinCandidateIndices({ candidateRefs: ["@c1", "@c2"] }), [0, 0]);
+    assert.deepEqual(
+      resolveZhipinCandidateTargets({ indices: [0], candidateRefs: ["@c2", "c2"] }),
+      [targets[1]],
+    );
+    assert.throws(
+      () => resolveZhipinCandidateTargets({ indices: [1], candidateRefs: ["@c2"] }),
+      /冲突/,
+    );
   });
 
   it("remembers recommend job refs by output order and rejects stale refs", () => {
@@ -108,32 +128,116 @@ describe("zhipin semantic refs", () => {
     assert.throws(() => resolveZhipinRecommendJobRefTarget("@j2"), /已过期/);
   });
 
-  it("scopes remembered refs by browser instance", () => {
-    runWithZhipinSemanticRefScopeForTests("boss-a", () => {
-      rememberZhipinCandidateRefs([{ index: 0, candidateId: "candidate-a", name: "候选人 A" }]);
-      rememberZhipinRecommendJobRefs([
-        { index: 0, value: "job-a", label: "服务员 _ 上海 5-6K", isCurrent: true },
-      ]);
-    });
-    runWithZhipinSemanticRefScopeForTests("boss-b", () => {
-      rememberZhipinCandidateRefs([{ index: 0, candidateId: "candidate-b", name: "候选人 B" }]);
-      rememberZhipinRecommendJobRefs([
-        { index: 0, value: "job-b", label: "后厨 _ 上海 6-7K", isCurrent: true },
-      ]);
-    });
+  it("rejects missing, empty and replaced identities without converting refs to positions", () => {
+    assert.equal(resolveZhipinCandidateIndex({ index: 2 }), 2);
+    assert.deepEqual(resolveZhipinCandidateIndices({ indices: [3, 0] }), [3, 0]);
+    assert.throws(() => resolveZhipinCandidateIndex({ candidateRef: "@c1" }), /已过期/);
+    rememberZhipinCandidateRefs([
+      { index: 1, candidateId: "" },
+      { index: 2, candidateId: "a", name: "同名" },
+    ]);
+    assert.throws(() => resolveZhipinCandidateRefTarget("@c1"), /已过期/);
+    const target = resolveZhipinCandidateRefTarget("@c2");
+    assert.equal(isZhipinCandidateTargetCurrent(target, { candidateId: "", name: "同名" }), false);
+    rememberZhipinCandidateRefs([]);
+    assert.throws(() => resolveZhipinCandidateIndices({ candidateRefs: ["@c2"] }), /已过期/);
+  });
 
-    const bossA = runWithZhipinSemanticRefScopeForTests("boss-a", () => ({
-      candidate: resolveZhipinCandidateRefTarget("@c1"),
-      job: resolveZhipinRecommendJobRefTarget("@j1"),
-    }));
-    const bossB = runWithZhipinSemanticRefScopeForTests("boss-b", () => ({
-      candidate: resolveZhipinCandidateRefTarget("@c1"),
-      job: resolveZhipinRecommendJobRefTarget("@j1"),
-    }));
+  it("isolates Desktop bindings, generations and threads from actual external bundles", async (t) => {
+    const pool = new BrowserInstancePool(
+      BrowserRuntimeConfigSchema.parse({}),
+      BrowserInstancesConfigSchema.parse({
+        defaultInstance: "a",
+        instances: {
+          a: { cdpPort: 9222, userDataDir: "/tmp/semantic-a" },
+          b: { cdpPort: 9223, userDataDir: "/tmp/semantic-b" },
+        },
+      }),
+    );
+    setRuntimeStateForTests({ instancePool: pool });
+    function remember(id: string) {
+      rememberZhipinCandidateRefs([{ index: 7, candidateId: id }]);
+      rememberZhipinRecommendJobRefs([{ index: 5, value: id, label: id, isCurrent: true }]);
+    }
+    function verify(id?: string) {
+      if (!id) {
+        assert.throws(() => resolveZhipinCandidateRefTarget("@c1"), /已过期/);
+        assert.throws(() => resolveZhipinRecommendJobRefTarget("@j1"), /已过期/);
+        return;
+      }
+      assert.equal(resolveZhipinCandidateRefTarget("@c1").candidateId, id);
+      assert.equal(resolveZhipinRecommendJobRefTarget("@j1").value, id);
+      assert.equal(resolveZhipinCandidateIndex({ candidateRef: "@c1" }), 7);
+    }
+    const grants = new Map<string, unknown>();
+    t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+      const token = new Headers(init.headers).get("authorization");
+      return Response.json(grants.get(token ?? ""));
+    });
+    const desktop = (
+      run: () => void,
+      {
+        instanceId = "a",
+        scopeId = "generation",
+        threadId = "chat",
+        bindingId = "task",
+        legacy = false,
+      } = {},
+    ) => {
+      const authToken = legacy ? "old" : "roll-call-v1." + String(grants.size);
+      grants.set("Bearer " + authToken, {
+        kind: "instance",
+        tool: "zhipin_get_candidate_list",
+        scopeId,
+        instanceId,
+        bindingId,
+        resourceId: instanceId,
+      });
+      return runWithDesktopBrowserContext(
+        {
+          desktopBrowser: {
+            threadId,
+            authToken,
+            bridgeUrl: "http://127.0.0.1:31234",
+            turnId: "turn-" + String(grants.size),
+          },
+        },
+        async () => run(),
+      );
+    };
 
-    assert.equal(bossA.candidate.candidateId, "candidate-a");
-    assert.equal(bossA.job.value, "job-a");
-    assert.equal(bossB.candidate.candidateId, "candidate-b");
-    assert.equal(bossB.job.value, "job-b");
+    await desktop(() => remember("desktop-a"));
+    verify();
+    await runWithBrowserInstance("a", async () => remember("external-a"));
+    await runWithBrowserInstance("b", async () => {
+      verify();
+      remember("external-b");
+    });
+    await desktop(
+      () => {
+        verify();
+        remember("desktop-b");
+      },
+      { instanceId: "b" },
+    );
+    await desktop(() => verify("desktop-a"));
+    for (const change of [
+      { threadId: "other" },
+      { scopeId: "new" },
+      { bindingId: "new" },
+      { legacy: true },
+    ]) {
+      await desktop(() => {
+        verify();
+        remember("other");
+      }, change);
+    }
+    await desktop(() => verify("desktop-a"));
+    await desktop(() => verify("desktop-b"), { instanceId: "b" });
+    await runWithBrowserInstance("a", async () => verify("external-a"));
+    await runWithBrowserInstance("b", async () => verify("external-b"));
+    resetDesktopBrowserSessionsForTests();
+    await desktop(() => verify());
+    verify("external-a");
   });
 });

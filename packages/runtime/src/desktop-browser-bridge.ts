@@ -1,6 +1,12 @@
+import { isValidDesktopBrowserBridgeUrl } from "@roll-agent/protocol";
+
+export { isValidDesktopBrowserBridgeUrl };
+
 export const DESKTOP_BROWSER_BRIDGE_ENV_PREFIX = "ROLL_DESKTOP_BROWSER_BRIDGE_" as const;
 export const DESKTOP_BROWSER_BRIDGE_URL_ENV = "ROLL_DESKTOP_BROWSER_BRIDGE_URL" as const;
 export const DESKTOP_BROWSER_BRIDGE_TOKEN_ENV = "ROLL_DESKTOP_BROWSER_BRIDGE_TOKEN" as const;
+export const DESKTOP_BROWSER_BRIDGE_CALL_AUTHORIZATION_ENV =
+  "ROLL_DESKTOP_BROWSER_BRIDGE_CALL_AUTHORIZATION" as const;
 export const ROLL_DESKTOP_BROWSER_META_KEY = "roll/desktopBrowser" as const;
 export const DESKTOP_BROWSER_TARGET_AGENT_NAME = "browser-use-agent" as const;
 export const DESKTOP_BROWSER_MODE_ENDPOINT_PATH = "/v1/browser-mode" as const;
@@ -15,11 +21,41 @@ export type DesktopBrowserMode = (typeof DESKTOP_BROWSER_MODES)[keyof typeof DES
 export interface DesktopBrowserBridgeCredentials {
   readonly bridgeUrl: string;
   readonly authToken: string;
+  /** Required at launch for direct, per-call authorization. Never inferred from an HTTP error. */
+  readonly callAuthorization?: "required";
 }
 
 export interface DesktopBrowserToolMeta extends DesktopBrowserBridgeCredentials {
   readonly threadId: string;
   readonly turnId?: string;
+}
+
+function validCredentials(bridgeUrl: string, authToken: string): boolean {
+  return (
+    typeof bridgeUrl === "string" &&
+    isValidDesktopBrowserBridgeUrl(bridgeUrl) &&
+    typeof authToken === "string" &&
+    authToken.trim().length > 0
+  );
+}
+
+/** Read only the declared fields once, including host class getters. Never spread a host object. */
+export function snapshotDesktopBrowserBridgeCredentials({
+  bridgeUrl,
+  authToken,
+  callAuthorization,
+}: DesktopBrowserBridgeCredentials): DesktopBrowserBridgeCredentials {
+  if (
+    !validCredentials(bridgeUrl, authToken) ||
+    (callAuthorization !== undefined && callAuthorization !== "required")
+  ) {
+    throw new Error("Invalid Desktop Browser Bridge credentials or authorization");
+  }
+  return Object.freeze({
+    bridgeUrl,
+    authToken,
+    ...(callAuthorization === undefined ? {} : { callAuthorization }),
+  });
 }
 
 export type DesktopBrowserModeFetch = (
@@ -35,52 +71,12 @@ export interface ResolveDesktopBrowserModeInput extends DesktopBrowserBridgeCred
   readonly fetch?: DesktopBrowserModeFetch;
 }
 
-let capturedCredentials: DesktopBrowserBridgeCredentials | undefined;
-
-function isLoopbackHostname(hostname: string): boolean {
-  const normalized = hostname.toLowerCase();
-  return (
-    normalized === "127.0.0.1" ||
-    normalized === "localhost" ||
-    normalized === "::1" ||
-    normalized === "[::1]"
-  );
-}
-
-export function isValidDesktopBrowserBridgeUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl);
-    return (
-      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      isLoopbackHostname(parsed.hostname)
-    );
-  } catch {
-    return false;
-  }
-}
+// Undefined means no host configured. A rejected configuration must never become CLI mode
+// merely because an earlier startup layer scrubbed the environment before propagating the error.
+let capturedCredentials: DesktopBrowserBridgeCredentials | Error | undefined;
 
 function isDesktopBrowserBridgeEnvKey(key: string): boolean {
   return key.toUpperCase().startsWith(DESKTOP_BROWSER_BRIDGE_ENV_PREFIX);
-}
-
-function readCaseInsensitiveEnvValue(
-  env: NodeJS.ProcessEnv,
-  canonicalKey: string,
-): string | undefined {
-  const exact = env[canonicalKey]?.trim();
-  if (exact !== undefined && exact.length > 0) {
-    return exact;
-  }
-  const targetUpper = canonicalKey.toUpperCase();
-  for (const [key, value] of Object.entries(env)) {
-    if (key.toUpperCase() === targetUpper) {
-      const trimmed = value?.trim();
-      if (trimmed !== undefined && trimmed.length > 0) {
-        return trimmed;
-      }
-    }
-  }
-  return undefined;
 }
 
 export function stripDesktopBrowserBridgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -108,43 +104,52 @@ export function stripDesktopBrowserBridgeEnv(env: NodeJS.ProcessEnv): NodeJS.Pro
  * 从环境变量中捕获本机 Desktop Browser Bridge 凭据存入进程私有内存，
  * 并立即删除所有 `ROLL_DESKTOP_BROWSER_BRIDGE_*`（大小写不敏感）环境变量键。
  *
- * 若本次 `env` 中未出现任何桥接环境变量，保持已捕获的私有内存不变；
- * 若出现新值（含不完整或非法值），会立即覆盖旧凭据并清空环境变量，防止凭据泄露或残留。
+ * 仅未知前缀键或未提供配置时保留已捕获状态。显式配置无效时拒绝启动，
+ * 之后的读取和重复捕获也拒绝，直到宿主重新提供完整有效的配置。
  */
 export function captureDesktopBrowserBridgeConfigFromEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): DesktopBrowserBridgeCredentials | undefined {
   const bridgeKeys = Object.keys(env).filter(isDesktopBrowserBridgeEnvKey);
-  if (bridgeKeys.length === 0) {
-    return capturedCredentials;
-  }
-
-  const rawUrl = readCaseInsensitiveEnvValue(env, DESKTOP_BROWSER_BRIDGE_URL_ENV);
-  const rawToken = readCaseInsensitiveEnvValue(env, DESKTOP_BROWSER_BRIDGE_TOKEN_ENV);
-
+  const values = new Map<string, string>();
+  let conflict = false;
   for (const key of bridgeKeys) {
+    const canonical = key.toUpperCase();
+    const value = env[key]?.trim() ?? "";
     delete env[key];
+    if (
+      canonical !== DESKTOP_BROWSER_BRIDGE_URL_ENV &&
+      canonical !== DESKTOP_BROWSER_BRIDGE_TOKEN_ENV &&
+      canonical !== DESKTOP_BROWSER_BRIDGE_CALL_AUTHORIZATION_ENV
+    ) {
+      continue;
+    }
+    if (values.has(canonical) && values.get(canonical) !== value) conflict = true;
+    values.set(canonical, value);
   }
 
-  if (
-    rawUrl !== undefined &&
-    rawUrl.length > 0 &&
-    rawToken !== undefined &&
-    rawToken.length > 0 &&
-    isValidDesktopBrowserBridgeUrl(rawUrl)
-  ) {
+  if (values.size === 0) return getDesktopBrowserBridgeConfig();
+  const rawUrl = values.get(DESKTOP_BROWSER_BRIDGE_URL_ENV);
+  const rawToken = values.get(DESKTOP_BROWSER_BRIDGE_TOKEN_ENV);
+  const authorization = values.get(DESKTOP_BROWSER_BRIDGE_CALL_AUTHORIZATION_ENV);
+  if (conflict) {
+    capturedCredentials = new Error("Conflicting Desktop Browser Bridge credentials");
+  } else if (authorization !== undefined && authorization !== "required") {
+    capturedCredentials = new Error("Unsupported Desktop Browser call authorization");
+  } else if (rawUrl !== undefined && rawToken !== undefined && validCredentials(rawUrl, rawToken)) {
     capturedCredentials = Object.freeze({
       bridgeUrl: rawUrl.replace(/\/+$/, ""),
       authToken: rawToken,
+      ...(authorization === "required" ? { callAuthorization: authorization } : {}),
     });
   } else {
-    capturedCredentials = undefined;
+    capturedCredentials = new Error("Missing or invalid Desktop Browser Bridge credentials");
   }
-
-  return capturedCredentials;
+  return getDesktopBrowserBridgeConfig();
 }
 
 export function getDesktopBrowserBridgeConfig(): DesktopBrowserBridgeCredentials | undefined {
+  if (capturedCredentials instanceof Error) throw capturedCredentials;
   return capturedCredentials;
 }
 
@@ -152,12 +157,7 @@ export function setDesktopBrowserBridgeConfigForTests(
   credentials: DesktopBrowserBridgeCredentials | undefined,
 ): void {
   capturedCredentials =
-    credentials === undefined
-      ? undefined
-      : Object.freeze({
-          bridgeUrl: credentials.bridgeUrl,
-          authToken: credentials.authToken,
-        });
+    credentials === undefined ? undefined : snapshotDesktopBrowserBridgeCredentials(credentials);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -184,6 +184,10 @@ function createAbortError(signal: AbortSignal): unknown {
 export async function resolveDesktopBrowserMode(
   input: ResolveDesktopBrowserModeInput,
 ): Promise<DesktopBrowserMode> {
+  const bridge = snapshotDesktopBrowserBridgeCredentials(input);
+  if (bridge.callAuthorization !== undefined) {
+    throw new Error("Desktop Browser Bridge requires per-call authorization");
+  }
   if (input.signal !== undefined && isSignalAborted(input.signal)) {
     throw createAbortError(input.signal);
   }
@@ -193,14 +197,15 @@ export async function resolveDesktopBrowserMode(
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const requestSignal =
     input.signal !== undefined ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
-  const url = `${input.bridgeUrl.replace(/\/+$/, "")}${DESKTOP_BROWSER_MODE_ENDPOINT_PATH}`;
+  const url = `${bridge.bridgeUrl.replace(/\/+$/, "")}${DESKTOP_BROWSER_MODE_ENDPOINT_PATH}`;
 
   let response: Response;
   try {
     response = await fetchImpl(url, {
       method: "GET",
+      redirect: "error",
       headers: {
-        Authorization: `Bearer ${input.authToken}`,
+        Authorization: `Bearer ${bridge.authToken}`,
         "X-Roll-Thread-Id": input.threadId,
         ...(input.turnId !== undefined ? { "X-Roll-Turn-Id": input.turnId } : {}),
       },

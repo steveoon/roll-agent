@@ -1,3 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
+import {
+  DESKTOP_BROWSER_CALL_TOKEN_PREFIX,
+  DESKTOP_BROWSER_GRANT_PATH,
+  desktopBrowserGrantSchema,
+  isValidDesktopBrowserBridgeUrl,
+  type DesktopBrowserGrant,
+} from "@roll-agent/protocol";
 import type { Browser } from "playwright-core";
 import {
   BrowserRuntimeConfigSchema,
@@ -129,31 +137,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isLoopbackHost(hostname: string): boolean {
-  const normalized = hostname.toLowerCase();
-  return (
-    normalized === "127.0.0.1" ||
-    normalized === "localhost" ||
-    normalized === "::1" ||
-    normalized === "[::1]"
-  );
-}
-
 function normalizeLoopbackBridgeUrl(rawUrl: string): URL {
-  const parsed = new URL(rawUrl);
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+  if (!isValidDesktopBrowserBridgeUrl(rawUrl)) {
     throw new DesktopBridgeError(
       DESKTOP_BRIDGE_ERROR_CODES.bridgeUnavailable,
-      `Desktop Browser Bridge URL must use http: or https: protocol (received ${parsed.protocol}).`,
+      "Desktop Browser Bridge URL must target a loopback HTTP(S) endpoint.",
     );
   }
-  if (!isLoopbackHost(parsed.hostname)) {
-    throw new DesktopBridgeError(
-      DESKTOP_BRIDGE_ERROR_CODES.bridgeUnavailable,
-      `Desktop Browser Bridge URL must target a loopback host (received ${parsed.hostname}).`,
-    );
-  }
-  return parsed;
+  return new URL(rawUrl);
 }
 
 function toBridgeInspectablePage(
@@ -233,12 +224,14 @@ export class DesktopBridgeAdapter implements NativeBrowserRuntimePort, NativeCdp
   private readonly baseUrl: URL;
   private readonly wsBaseUrl: string;
   private readonly authToken: string;
+  private readonly scoped: boolean;
   private readonly threadId: string;
   private readonly turnId: string | undefined;
   private readonly config: BrowserRuntimeConfig;
   private readonly signal: AbortSignal | undefined;
   private readonly requestTimeoutMs: number;
-  private readonly threadState: DesktopBridgeThreadState;
+  private state: DesktopBridgeThreadState | undefined;
+  private grant: DesktopBrowserGrant | null | undefined;
   private readonly fetchImpl: FetchDesktopBridge;
   private readonly createWebSocketImpl: CreateDesktopBridgeWebSocket;
   private endpointVerified = false;
@@ -259,17 +252,19 @@ export class DesktopBridgeAdapter implements NativeBrowserRuntimePort, NativeCdp
       );
     }
     this.authToken = options.authToken;
+    this.scoped = options.authToken.startsWith(DESKTOP_BROWSER_CALL_TOKEN_PREFIX);
     this.threadId = options.threadId;
     this.turnId = options.turnId;
     this.signal = options.signal;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_BRIDGE_REQUEST_TIMEOUT_MS;
-    this.threadState = options.threadState ?? createDesktopBridgeThreadState();
+    this.state = options.threadState;
     this.fetchImpl = options.fetch ?? ((...args) => globalThis.fetch(...args));
     this.createWebSocketImpl =
       options.createWebSocket ??
       ((url, headers, wsOptions) =>
         createAuthenticatedWebSocket(url, {
           headers,
+          redactHostErrors: this.scoped,
           ...(wsOptions?.signal !== undefined ? { signal: wsOptions.signal } : {}),
           ...(wsOptions?.tabId !== undefined ? { tabId: wsOptions.tabId } : {}),
         }));
@@ -348,6 +343,49 @@ export class DesktopBridgeAdapter implements NativeBrowserRuntimePort, NativeCdp
     );
   }
 
+  private get threadState(): DesktopBridgeThreadState {
+    return (this.state ??= createDesktopBridgeThreadState());
+  }
+
+  /** Attach the session selected by the verified grant before the first tab operation. */
+  bindThreadState(
+    state: DesktopBridgeThreadState,
+    access: "observe" | "control" = "control",
+  ): DesktopBridgeThreadState {
+    if (this.grant === undefined || this.state !== undefined) {
+      throw new Error("Resolve the Desktop Browser grant before binding a session exactly once.");
+    }
+    // Observers run concurrently with control calls. Never let an old listing overwrite a new binding.
+    this.state =
+      access === "observe" || this.grant?.tool === "list_pages" ? structuredClone(state) : state;
+    return this.state;
+  }
+
+  /** Legacy credentials address a single browser and never probe the new endpoint. */
+  async resolveCallGrant(): Promise<DesktopBrowserGrant | undefined> {
+    if (!this.scoped) {
+      this.grant = null;
+      return undefined;
+    }
+    const result = desktopBrowserGrantSchema.safeParse(
+      await this.requestJson("GET", DESKTOP_BROWSER_GRANT_PATH),
+    );
+    if (!result.success) {
+      throw new DesktopBridgeError(
+        DESKTOP_BRIDGE_ERROR_CODES.forbidden,
+        "Desktop 宿主未提供有效的本次调用授权。",
+      );
+    }
+    if (this.grant && !isDeepStrictEqual(this.grant, result.data)) {
+      throw new DesktopBridgeError(
+        DESKTOP_BRIDGE_ERROR_CODES.tabRevoked,
+        "排队期间宿主授权已变更。",
+      );
+    }
+    this.grant = Object.freeze(result.data);
+    return this.grant;
+  }
+
   async probeHealth(): Promise<DesktopBridgeHealthProbe> {
     const endpoint = this.getBridgeEndpoint();
     const port = this.getBridgePort();
@@ -392,6 +430,7 @@ export class DesktopBridgeAdapter implements NativeBrowserRuntimePort, NativeCdp
   }
 
   async listNativePages(): Promise<ReadonlyArray<BrowserInspectablePage>> {
+    const state = this.threadState;
     const payload = await this.requestJson("GET", "/v1/tabs");
     this.endpointVerified = true;
 
@@ -429,12 +468,29 @@ export class DesktopBridgeAdapter implements NativeBrowserRuntimePort, NativeCdp
       .filter((entry): entry is BrowserInspectablePage => entry !== undefined);
 
     const visibleTabIds = new Set(pages.map((page) => page.targetId));
+    if (this.scoped && visibleTabIds.size !== rawTabs.length) {
+      throw new DesktopBridgeError(
+        DESKTOP_BRIDGE_ERROR_CODES.bridgeUnavailable,
+        "宿主返回的页面列表存在无效或重复的页面标识。",
+      );
+    }
+    if (this.scoped) {
+      const revoked = responseRevokedTabIds.find((id) => visibleTabIds.has(id));
+      if (revoked !== undefined) {
+        state.revokedTabIds.add(revoked);
+        throw new DesktopBridgeError(
+          DESKTOP_BRIDGE_ERROR_CODES.tabRevoked,
+          "宿主同时列出并撤销了同一页面，请重新确认授权。",
+          { tabId: revoked },
+        );
+      }
+    }
     for (const tabId of visibleTabIds) {
-      this.threadState.revokedTabIds.delete(tabId);
+      state.revokedTabIds.delete(tabId);
     }
     for (const revokedId of responseRevokedTabIds) {
       if (!visibleTabIds.has(revokedId)) {
-        this.threadState.revokedTabIds.add(revokedId);
+        state.revokedTabIds.add(revokedId);
       }
     }
 
@@ -444,28 +500,71 @@ export class DesktopBridgeAdapter implements NativeBrowserRuntimePort, NativeCdp
         ? pages.find((page) => page.targetId === responseBoundPrimaryTabId)
         : undefined);
 
+    // A scoped grant's binding survives foreground changes. Only a different host-issued
+    // bindingId can start another task; a null/replaced primary is not permission to retarget.
+    if (this.scoped) {
+      const previous = state.boundPrimaryTabId;
+      const primary = previous ?? responseBoundPrimaryTabId ?? boundPrimaryPage?.targetId;
+      // On a fresh worker a single visible tab is not evidence of a task binding.
+      // The requested page must come from the verified grant, never foreground selection.
+      if (
+        primary === undefined &&
+        pages.length > 0 &&
+        this.grant?.tool !== "list_pages" &&
+        !(this.grant?.kind === "instance" && this.grant.pageId !== undefined)
+      ) {
+        throw new DesktopBridgeError(
+          DESKTOP_BRIDGE_ERROR_CODES.boundPrimaryTabClosed,
+          "无法核实原任务页面，请重新选择目标。",
+        );
+      }
+      if (primary && responseRevokedTabIds.includes(primary)) {
+        throw new DesktopBridgeError(
+          DESKTOP_BRIDGE_ERROR_CODES.tabRevoked,
+          "宿主已撤销原页面权限。",
+          { tabId: primary },
+        );
+      }
+      if (
+        responseBoundPrimaryClosed ||
+        state.missingPrimaryTab ||
+        (primary !== undefined &&
+          (!visibleTabIds.has(primary) ||
+            responseBoundPrimaryCleared ||
+            (responseBoundPrimaryTabId !== undefined && responseBoundPrimaryTabId !== primary) ||
+            pages.some((page) => page.boundPrimary && page.targetId !== primary)))
+      ) {
+        state.missingPrimaryTab = true;
+        throw new DesktopBridgeError(
+          DESKTOP_BRIDGE_ERROR_CODES.boundPrimaryTabClosed,
+          "原任务页面已不可用，请重新选择目标。",
+          primary ? { tabId: primary } : {},
+        );
+      }
+    }
+
     if (boundPrimaryPage !== undefined) {
-      this.threadState.boundPrimaryTabId = boundPrimaryPage.targetId;
-      this.threadState.missingPrimaryTab = false;
+      state.boundPrimaryTabId = boundPrimaryPage.targetId;
+      state.missingPrimaryTab = false;
     } else if (responseBoundPrimaryCleared) {
-      this.threadState.boundPrimaryTabId = undefined;
-      this.threadState.missingPrimaryTab = false;
+      state.boundPrimaryTabId = undefined;
+      state.missingPrimaryTab = false;
     } else if (responseBoundPrimaryClosed) {
       if (responseBoundPrimaryTabId !== undefined) {
-        this.threadState.boundPrimaryTabId = responseBoundPrimaryTabId;
+        state.boundPrimaryTabId = responseBoundPrimaryTabId;
       }
-      this.threadState.missingPrimaryTab = true;
+      state.missingPrimaryTab = true;
     } else if (
       responseBoundPrimaryTabId !== undefined &&
       !visibleTabIds.has(responseBoundPrimaryTabId)
     ) {
-      this.threadState.boundPrimaryTabId = responseBoundPrimaryTabId;
-      this.threadState.missingPrimaryTab = true;
+      state.boundPrimaryTabId = responseBoundPrimaryTabId;
+      state.missingPrimaryTab = true;
     } else if (
-      this.threadState.boundPrimaryTabId !== undefined &&
-      !visibleTabIds.has(this.threadState.boundPrimaryTabId)
+      state.boundPrimaryTabId !== undefined &&
+      !visibleTabIds.has(state.boundPrimaryTabId)
     ) {
-      this.threadState.missingPrimaryTab = true;
+      state.missingPrimaryTab = true;
     }
 
     return pages;
@@ -500,6 +599,24 @@ export class DesktopBridgeAdapter implements NativeBrowserRuntimePort, NativeCdp
 
     const rawTab = isRecord(payload) && isRecord(payload["tab"]) ? payload["tab"] : payload;
     const page = toBridgeInspectablePage(rawTab, this.wsBaseUrl);
+    if (this.scoped) {
+      const previous = this.threadState.boundPrimaryTabId;
+      if (!page || (previous === undefined && !page.boundPrimary)) {
+        throw new DesktopBridgeError(
+          DESKTOP_BRIDGE_ERROR_CODES.bridgeUnavailable,
+          "宿主未返回有效的新页面绑定。",
+        );
+      }
+      if (
+        this.threadState.missingPrimaryTab ||
+        (page.boundPrimary && previous !== undefined && previous !== page.targetId)
+      ) {
+        throw new DesktopBridgeError(
+          DESKTOP_BRIDGE_ERROR_CODES.boundPrimaryTabClosed,
+          "创建页面不能替换原任务页面。",
+        );
+      }
+    }
     if (page !== undefined) {
       this.threadState.revokedTabIds.delete(page.targetId);
       if (page.boundPrimary === true) {
@@ -543,6 +660,12 @@ export class DesktopBridgeAdapter implements NativeBrowserRuntimePort, NativeCdp
     );
     const rawTab = isRecord(payload) && isRecord(payload["tab"]) ? payload["tab"] : payload;
     const page = toBridgeInspectablePage(rawTab, this.wsBaseUrl);
+    if (this.scoped && page?.targetId !== targetId) {
+      throw new DesktopBridgeError(
+        DESKTOP_BRIDGE_ERROR_CODES.bridgeUnavailable,
+        "宿主未返回与导航目标一致的页面。",
+      );
+    }
     if (page !== undefined) {
       return page;
     }
@@ -683,12 +806,17 @@ export class DesktopBridgeAdapter implements NativeBrowserRuntimePort, NativeCdp
       response = await this.fetchImpl(url, {
         method,
         headers: this.buildAuthHeaders(hasBody),
+        redirect: "error",
         ...(hasBody ? { body: JSON.stringify(body) } : {}),
         signal: combineSignals(this.signal, this.requestTimeoutMs),
       });
     } catch (error) {
-      if (this.signal?.aborted) {
-        throw error;
+      this.signal?.throwIfAborted();
+      if (this.scoped) {
+        throw new DesktopBridgeError(
+          DESKTOP_BRIDGE_ERROR_CODES.bridgeUnavailable,
+          "Desktop Browser Bridge request failed.",
+        );
       }
       throw new DesktopBridgeError(
         DESKTOP_BRIDGE_ERROR_CODES.bridgeUnavailable,
@@ -705,6 +833,7 @@ export class DesktopBridgeAdapter implements NativeBrowserRuntimePort, NativeCdp
     if (!response.ok) {
       const bodyText = await response.text().catch(() => "");
       const bridgeError = createDesktopBridgeHttpError({
+        redactHostErrors: this.scoped,
         statusCode: response.status,
         statusText: response.statusText,
         bodyText,

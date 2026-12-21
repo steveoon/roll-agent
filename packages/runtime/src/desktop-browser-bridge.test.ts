@@ -68,17 +68,51 @@ describe("desktop-browser-bridge env isolation", () => {
     assert.equal(Object.hasOwn(fakeEnv, DESKTOP_BROWSER_BRIDGE_TOKEN_ENV), false);
   });
 
-  it("rejects non-loopback bridge URLs while still scrubbing env keys", () => {
-    const fakeEnv: NodeJS.ProcessEnv = {
-      [DESKTOP_BROWSER_BRIDGE_URL_ENV]: "https://evil.example.com/bridge",
+  it("preserves CLI or the active host across repeated startup capture and unknown keys", () => {
+    const extras = { roll_desktop_browser_bridge_extra: "private", OTHER: "keep" };
+    assert.equal(captureDesktopBrowserBridgeConfigFromEnv({}), undefined);
+    const cli = { ...extras };
+    assert.equal(captureDesktopBrowserBridgeConfigFromEnv(cli), undefined);
+    assert.deepEqual(cli, { OTHER: "keep" });
+
+    const env = {
+      [DESKTOP_BROWSER_BRIDGE_URL_ENV]: "http://127.0.0.1:43123/",
       [DESKTOP_BROWSER_BRIDGE_TOKEN_ENV]: "secret",
     };
+    const captured = captureDesktopBrowserBridgeConfigFromEnv(env);
+    assert.ok(captured);
+    assert.equal(captureDesktopBrowserBridgeConfigFromEnv(env), captured);
+    assert.equal(captureDesktopBrowserBridgeConfigFromEnv(extras), captured);
+    assert.deepEqual(extras, { OTHER: "keep" });
+  });
 
-    const captured = captureDesktopBrowserBridgeConfigFromEnv(fakeEnv);
-    assert.equal(captured, undefined);
-    assert.equal(getDesktopBrowserBridgeConfig(), undefined);
-    assert.equal(Object.hasOwn(fakeEnv, DESKTOP_BROWSER_BRIDGE_URL_ENV), false);
-    assert.equal(Object.hasOwn(fakeEnv, DESKTOP_BROWSER_BRIDGE_TOKEN_ENV), false);
+  it("rejects invalid or partial legacy credentials even after all bridge keys are scrubbed", () => {
+    const host = {
+      [DESKTOP_BROWSER_BRIDGE_URL_ENV]: "http://localhost:4000",
+      [DESKTOP_BROWSER_BRIDGE_TOKEN_ENV]: "secret",
+    };
+    const invalid = /Missing or invalid Desktop Browser Bridge credentials/;
+    for (const env of [
+      { ...host, [DESKTOP_BROWSER_BRIDGE_URL_ENV]: "https://evil.example.com/bridge" },
+      { ...host, [DESKTOP_BROWSER_BRIDGE_URL_ENV]: "http://localhost:4000/app?secret=1" },
+      { ...host, [DESKTOP_BROWSER_BRIDGE_URL_ENV]: "http://localhost:4000/app#tab" },
+      { ...host, [DESKTOP_BROWSER_BRIDGE_TOKEN_ENV]: "   " },
+      { roll_desktop_browser_bridge_url: "http://localhost:4000" },
+      { [DESKTOP_BROWSER_BRIDGE_TOKEN_ENV]: "secret" },
+    ]) {
+      // A bad replacement must neither retain an old host nor silently select external Chrome.
+      assert.deepEqual(captureDesktopBrowserBridgeConfigFromEnv({ ...host }), {
+        bridgeUrl: "http://localhost:4000",
+        authToken: "secret",
+      });
+      assert.throws(() => captureDesktopBrowserBridgeConfigFromEnv(env), invalid);
+      assert.deepEqual(env, {});
+      assert.throws(getDesktopBrowserBridgeConfig, invalid);
+      assert.throws(() => captureDesktopBrowserBridgeConfigFromEnv(env), invalid);
+      const extras = { ROLL_DESKTOP_BROWSER_BRIDGE_EXTRA: "private" };
+      assert.throws(() => captureDesktopBrowserBridgeConfigFromEnv(extras), invalid);
+      assert.deepEqual(extras, {});
+    }
   });
 
   it("stripDesktopBrowserBridgeEnv removes all matching keys and keeps reference when clean", () => {

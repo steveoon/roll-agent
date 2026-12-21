@@ -18,7 +18,6 @@ export const browserOperate = defineTool({
   output: BrowserOperateOutputSchema,
   annotations: { destructiveHint: true },
   _meta: { "roll/executionTimeoutMs": 1_205_000 },
-  resourceHints: [{ field: "pageId", kind: "browser-session", mode: "write" }],
   execute: async (input, ctx) =>
     compactFormOperateOutput(await operateBrowser(BrowserOperateInputSchema.parse(input), ctx)),
 });

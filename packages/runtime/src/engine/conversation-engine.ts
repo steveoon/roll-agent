@@ -60,6 +60,7 @@ import { inspectGitVcsContext } from "./vcs-context.ts";
 import { createToolLedgerGapRecoveryMessage } from "./cancelled-turn-recovery.ts";
 import {
   getDesktopBrowserBridgeConfig,
+  snapshotDesktopBrowserBridgeCredentials,
   stripDesktopBrowserBridgeEnv,
   type DesktopBrowserBridgeCredentials,
 } from "../desktop-browser-bridge.ts";
@@ -351,7 +352,9 @@ export class ConversationEngine {
     this.inspectVcsContext = options.inspectVcsContext ?? inspectGitVcsContext;
     this.shellEnv = { ...stripDesktopBrowserBridgeEnv(options.shellEnv ?? process.env) };
     this.onShellCommandSpawn = options.onShellCommandSpawn;
-    this.desktopBrowserBridge = options.desktopBrowserBridge;
+    const bridge = options.desktopBrowserBridge;
+    this.desktopBrowserBridge =
+      bridge == null ? bridge : snapshotDesktopBrowserBridgeCredentials(bridge);
   }
 
   async createSession(input: CreateSessionInput = {}): Promise<AgentSession> {

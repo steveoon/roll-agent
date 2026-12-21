@@ -1,4 +1,4 @@
-import { createAgentLogger } from "@roll-agent/sdk";
+import { createAgentLogger, type AgentContext } from "@roll-agent/sdk";
 import { BrowserContextManager, SessionStore } from "@roll-agent/browser";
 import type {
   BrowserRuntimeConfig,
@@ -6,7 +6,12 @@ import type {
   NativeBrowserRuntimePort,
 } from "@roll-agent/browser";
 import { BrowserInstancePool, type BrowserRuntimeBundle } from "./browser-instance-pool.ts";
-import { getActiveDesktopBrowserRequest } from "./desktop-browser-session.ts";
+import {
+  getActiveDesktopBrowserRequest,
+  runWithDesktopBrowserContext,
+  toStructuredDesktopBridgeError,
+  type DesktopBrowserRequestContext,
+} from "./desktop-browser-session.ts";
 import type { BrowserInstancesConfig } from "./runtime-config.ts";
 
 /**
@@ -43,8 +48,27 @@ export async function initRuntime(
   }
 }
 
-export function getDefaultBrowserSecurityConfig(): BrowserSecurityConfig | undefined {
-  return defaultSecurityConfig;
+/** Direct status calls and registered tools share the same host and policy boundary. */
+export async function runDesktopTool<T>(
+  ctx: AgentContext,
+  tabAccess: "observe" | "control",
+  run: (active: DesktopBrowserRequestContext) => Promise<T>,
+): Promise<T> {
+  const desktopBrowser = ctx.hostContext?.desktopBrowser;
+  if (!desktopBrowser) throw new Error("Missing Desktop Browser host context");
+  try {
+    return await runWithDesktopBrowserContext(
+      {
+        desktopBrowser,
+        tabAccess,
+        ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+        ...(defaultSecurityConfig !== undefined ? { security: defaultSecurityConfig } : {}),
+      },
+      run,
+    );
+  } catch (error) {
+    throw toStructuredDesktopBridgeError(error) ?? error;
+  }
 }
 
 export function getRuntime(): NativeBrowserRuntimePort {
@@ -124,7 +148,8 @@ export function isConfiguredMultiBrowserInstancePool(): boolean {
 }
 
 export function resolveRecruitmentTrackingAgentId(defaultAgentId?: string): string | undefined {
-  if (!instancePool) {
+  // Desktop's worker owns its tracking credentials. The external pool may belong to a different tenant.
+  if (getActiveDesktopBrowserRequest() !== undefined || !instancePool) {
     return defaultAgentId;
   }
 

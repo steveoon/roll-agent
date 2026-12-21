@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   BrowserContextManager,
+  BrowserElementRefStore,
+  type DesktopBrowserGrant,
   DesktopBridgeAdapter,
   SessionStore,
   createDesktopBridgeThreadState,
@@ -16,13 +18,16 @@ const MAX_DESKTOP_THREAD_SESSIONS = 256;
 export interface DesktopBrowserRequestContext {
   readonly hostContext: DesktopBrowserHostContext;
   readonly instanceId: string;
+  readonly scopeKey: string;
+  readonly grant?: DesktopBrowserGrant;
+  readonly refs: BrowserElementRefStore;
   readonly adapter: DesktopBridgeAdapter;
   readonly contextManager: BrowserContextManager;
   readonly threadState: DesktopBridgeThreadState;
 }
 
 interface StoredDesktopThreadSession {
-  readonly threadId: string;
+  readonly refs: BrowserElementRefStore;
   readonly threadState: DesktopBridgeThreadState;
   readonly contextManager: BrowserContextManager;
 }
@@ -30,10 +35,10 @@ interface StoredDesktopThreadSession {
 const currentDesktopRequest = new AsyncLocalStorage<DesktopBrowserRequestContext | undefined>();
 const desktopThreadSessions = new Map<string, StoredDesktopThreadSession>();
 
-function requireActiveDesktopAdapter(threadId: string): DesktopBridgeAdapter {
+function requireActiveDesktopAdapter(scopeKey: string): DesktopBridgeAdapter {
   const active = currentDesktopRequest.getStore();
-  if (active === undefined || active.hostContext.threadId !== threadId) {
-    throw new Error(`Desktop Browser request context is not active for thread "${threadId}".`);
+  if (active === undefined || active.scopeKey !== scopeKey) {
+    throw new Error(`Desktop Browser request context is not active for this browser session.`);
   }
   return active.adapter;
 }
@@ -41,48 +46,48 @@ function requireActiveDesktopAdapter(threadId: string): DesktopBridgeAdapter {
 /**
  * 代理运行时：把 `BrowserContextManager` 的调用始终转发到当前异步请求作用域内的
  * `DesktopBridgeAdapter`，确保每次调用使用最新的 `bridgeUrl`、`authToken`、`turnId` 与 `signal`，
- * 同时复用按 `threadId` 持久化的 `BrowserContextManager` 原生选页状态。
+ * 同时复用按 `scopeKey` 持久化的 `BrowserContextManager` 原生选页状态。
  */
-function createThreadScopedRuntimeProxy(threadId: string): NativeBrowserRuntimePort {
+function createThreadScopedRuntimeProxy(scopeKey: string): NativeBrowserRuntimePort {
   return {
     get mode() {
-      return requireActiveDesktopAdapter(threadId).mode;
+      return requireActiveDesktopAdapter(scopeKey).mode;
     },
-    getConfig: () => requireActiveDesktopAdapter(threadId).getConfig(),
-    start: async () => await requireActiveDesktopAdapter(threadId).start(),
-    stop: async () => await requireActiveDesktopAdapter(threadId).stop(),
-    disconnect: async () => await requireActiveDesktopAdapter(threadId).disconnect(),
-    isRunning: () => requireActiveDesktopAdapter(threadId).isRunning(),
-    isPlaywrightConnected: () => requireActiveDesktopAdapter(threadId).isPlaywrightConnected(),
-    getBrowser: async () => await requireActiveDesktopAdapter(threadId).getBrowser(),
-    listNativePages: async () => await requireActiveDesktopAdapter(threadId).listNativePages(),
+    getConfig: () => requireActiveDesktopAdapter(scopeKey).getConfig(),
+    start: async () => await requireActiveDesktopAdapter(scopeKey).start(),
+    stop: async () => await requireActiveDesktopAdapter(scopeKey).stop(),
+    disconnect: async () => await requireActiveDesktopAdapter(scopeKey).disconnect(),
+    isRunning: () => requireActiveDesktopAdapter(scopeKey).isRunning(),
+    isPlaywrightConnected: () => requireActiveDesktopAdapter(scopeKey).isPlaywrightConnected(),
+    getBrowser: async () => await requireActiveDesktopAdapter(scopeKey).getBrowser(),
+    listNativePages: async () => await requireActiveDesktopAdapter(scopeKey).listNativePages(),
     activateNativePage: async (targetId) =>
-      await requireActiveDesktopAdapter(threadId).activateNativePage(targetId),
+      await requireActiveDesktopAdapter(scopeKey).activateNativePage(targetId),
     openNativePage: async (url, options) =>
-      await requireActiveDesktopAdapter(threadId).openNativePage(url, options),
+      await requireActiveDesktopAdapter(scopeKey).openNativePage(url, options),
     navigateNativePage: async (targetId, url, options) =>
-      await requireActiveDesktopAdapter(threadId).navigateNativePage(targetId, url, options),
+      await requireActiveDesktopAdapter(scopeKey).navigateNativePage(targetId, url, options),
     closeNativePage: async (targetId) =>
-      await requireActiveDesktopAdapter(threadId).closeNativePage(targetId),
+      await requireActiveDesktopAdapter(scopeKey).closeNativePage(targetId),
     connectNativePage: async (pageOrTargetId, options) =>
-      await requireActiveDesktopAdapter(threadId).connectNativePage(pageOrTargetId, options),
+      await requireActiveDesktopAdapter(scopeKey).connectNativePage(pageOrTargetId, options),
     getNativePageWindowState: async (targetId) =>
-      await requireActiveDesktopAdapter(threadId).getNativePageWindowState(targetId),
-    getBoundPrimaryTabState: () => requireActiveDesktopAdapter(threadId).getBoundPrimaryTabState(),
-    usesPersistentProfile: () => requireActiveDesktopAdapter(threadId).usesPersistentProfile(),
-    prefersExistingContext: () => requireActiveDesktopAdapter(threadId).prefersExistingContext(),
-    allowsNewContext: () => requireActiveDesktopAdapter(threadId).allowsNewContext(),
+      await requireActiveDesktopAdapter(scopeKey).getNativePageWindowState(targetId),
+    getBoundPrimaryTabState: () => requireActiveDesktopAdapter(scopeKey).getBoundPrimaryTabState(),
+    usesPersistentProfile: () => requireActiveDesktopAdapter(scopeKey).usesPersistentProfile(),
+    prefersExistingContext: () => requireActiveDesktopAdapter(scopeKey).prefersExistingContext(),
+    allowsNewContext: () => requireActiveDesktopAdapter(scopeKey).allowsNewContext(),
     shouldRestoreSessionSnapshot: () =>
-      requireActiveDesktopAdapter(threadId).shouldRestoreSessionSnapshot(),
+      requireActiveDesktopAdapter(scopeKey).shouldRestoreSessionSnapshot(),
   };
 }
 
-function getOrCreateDesktopThreadSession(threadId: string): StoredDesktopThreadSession {
-  const existing = desktopThreadSessions.get(threadId);
+function getOrCreateDesktopThreadSession(scopeKey: string): StoredDesktopThreadSession {
+  const existing = desktopThreadSessions.get(scopeKey);
   if (existing !== undefined) {
     // LRU touch
-    desktopThreadSessions.delete(threadId);
-    desktopThreadSessions.set(threadId, existing);
+    desktopThreadSessions.delete(scopeKey);
+    desktopThreadSessions.set(scopeKey, existing);
     return existing;
   }
 
@@ -94,14 +99,14 @@ function getOrCreateDesktopThreadSession(threadId: string): StoredDesktopThreadS
   }
 
   const threadState = createDesktopBridgeThreadState();
-  const proxyRuntime = createThreadScopedRuntimeProxy(threadId);
+  const proxyRuntime = createThreadScopedRuntimeProxy(scopeKey);
   const contextManager = new BrowserContextManager(proxyRuntime, new SessionStore());
   const session: StoredDesktopThreadSession = {
-    threadId,
+    refs: new BrowserElementRefStore(),
     threadState,
     contextManager,
   };
-  desktopThreadSessions.set(threadId, session);
+  desktopThreadSessions.set(scopeKey, session);
   return session;
 }
 
@@ -120,31 +125,47 @@ export function isDesktopBrowserMode(): boolean {
 export async function runWithDesktopBrowserContext<T>(
   input: {
     readonly desktopBrowser: DesktopBrowserHostContext;
+    readonly tabAccess?: "observe" | "control";
     readonly signal?: AbortSignal;
     readonly security?: BrowserSecurityConfig;
   },
-  run: () => Promise<T>,
+  run: (active: DesktopBrowserRequestContext) => Promise<T>,
 ): Promise<T> {
-  const session = getOrCreateDesktopThreadSession(input.desktopBrowser.threadId);
-  const adapter = new DesktopBridgeAdapter({
-    bridgeUrl: input.desktopBrowser.bridgeUrl,
-    authToken: input.desktopBrowser.authToken,
-    threadId: input.desktopBrowser.threadId,
-    ...(input.desktopBrowser.turnId !== undefined ? { turnId: input.desktopBrowser.turnId } : {}),
+  const { bridgeUrl, threadId, turnId, authToken } = input.desktopBrowser;
+  const options = {
+    bridgeUrl,
+    threadId,
+    authToken,
+    ...(turnId !== undefined ? { turnId } : {}),
     ...(input.signal !== undefined ? { signal: input.signal } : {}),
     ...(input.security !== undefined ? { security: input.security } : {}),
-    threadState: session.threadState,
-  });
+  };
+  // Only the resolved host identity can select a persistent page session.
+  const adapter = new DesktopBridgeAdapter(options);
+  const grant = await adapter.resolveCallGrant();
+  const instance = grant?.kind === "instance" ? grant : undefined;
+  const scopeKey = JSON.stringify([
+    bridgeUrl,
+    grant?.scopeId,
+    threadId,
+    instance?.instanceId,
+    instance?.bindingId,
+  ]);
+  const session = getOrCreateDesktopThreadSession(scopeKey);
+  const threadState = adapter.bindThreadState(session.threadState, input.tabAccess);
 
   const requestContext: DesktopBrowserRequestContext = {
     hostContext: input.desktopBrowser,
-    instanceId: formatDesktopBrowserInstanceId(input.desktopBrowser.threadId),
+    instanceId: instance?.instanceId ?? formatDesktopBrowserInstanceId(threadId),
+    scopeKey,
+    refs: session.refs,
+    ...(grant ? { grant } : {}),
     adapter,
     contextManager: session.contextManager,
-    threadState: session.threadState,
+    threadState,
   };
 
-  return await currentDesktopRequest.run(requestContext, run);
+  return await currentDesktopRequest.run(requestContext, run, requestContext);
 }
 
 export function toStructuredDesktopBridgeError(error: unknown): StructuredToolError | undefined {

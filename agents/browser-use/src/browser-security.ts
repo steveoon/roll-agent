@@ -10,6 +10,7 @@ import {
 } from "@roll-agent/browser";
 import { toStructuredDesktopBridgeError } from "./desktop-browser-session.ts";
 import {
+  type RefApprovalTarget,
   approveBrowserAction,
   createBrowserActionApprovalRequest,
 } from "./browser-action-approval.ts";
@@ -62,6 +63,9 @@ export function assertBrowserActionAllowed(
   ctx: AgentContext,
   runtime: Pick<NativeBrowserRuntimePort, "getConfig">,
   input: {
+    readonly refTarget?: RefApprovalTarget;
+    /** Set only at a verified pre-effect boundary. Later failures cannot replay the tool. */
+    readonly beforeExecution?: { readonly tool: string; readonly summary: string };
     readonly action: string;
     readonly target: string;
     readonly url?: string;
@@ -85,7 +89,7 @@ export function assertBrowserActionAllowed(
   if (
     decision.code === "needs_confirmation" &&
     input.approval !== undefined &&
-    approveBrowserAction({ approval: input.approval, details: decision.details })
+    approveBrowserAction({ approval: input.approval, details: decision.details }, input.refTarget)
   ) {
     ctx.logger.info(
       `Browser action approved by browserActionApproval: ${input.action} ${input.target}`,
@@ -100,7 +104,13 @@ export function assertBrowserActionAllowed(
     details: {
       ...decision.details,
       ...(decision.code === "needs_confirmation"
-        ? { approvalRequest: createBrowserActionApprovalRequest(decision.details) }
+        ? {
+            ...(input.beforeExecution ? { executionState: "not_executed" } : {}),
+            approvalRequest: {
+              ...createBrowserActionApprovalRequest(decision.details, Date.now(), input.refTarget),
+              ...input.beforeExecution,
+            },
+          }
         : {}),
     },
   });

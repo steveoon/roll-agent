@@ -1,3 +1,4 @@
+import { isValidDesktopBrowserBridgeUrl } from "@roll-agent/protocol";
 import { z } from "zod";
 
 /** Agent 日志级别 */
@@ -33,23 +34,12 @@ export const ROLL_DESKTOP_BROWSER_META_KEY = "roll/desktopBrowser" as const;
 /** 受信任宿主透传的 Desktop Browser Bridge 上下文契约。 */
 export const DesktopBrowserHostContextSchema = z
   .object({
-    bridgeUrl: z.string().url(),
-    authToken: z.string().min(1),
-    threadId: z.string().min(1),
-    turnId: z.string().min(1).optional(),
+    bridgeUrl: z.string().refine(isValidDesktopBrowserBridgeUrl),
+    authToken: z.string().regex(/\S/),
+    threadId: z.string().regex(/\S/),
+    turnId: z.string().regex(/\S/).optional(),
   })
-  .strict()
-  .refine(
-    (value) => {
-      try {
-        const parsed = new URL(value.bridgeUrl);
-        return parsed.protocol === "http:" || parsed.protocol === "https:";
-      } catch {
-        return false;
-      }
-    },
-    { message: "bridgeUrl must use http: or https: protocol" },
-  );
+  .strict();
 
 export type DesktopBrowserHostContext = Readonly<z.infer<typeof DesktopBrowserHostContextSchema>>;
 

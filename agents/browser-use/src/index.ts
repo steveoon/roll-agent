@@ -48,7 +48,6 @@ import { shutdownReplyFeedbackOutbox } from "./reply-authority/reply-feedback-ou
 import { shutdownRuntime } from "./runtime-holder.ts";
 import { bootstrapBrowserUseAgent } from "./startup.ts";
 import { withBrowserInstanceInput } from "./tools/browser-instance-input.ts";
-import type { AnyToolDefinition } from "@roll-agent/sdk";
 
 const logger = createAgentLogger("browser-use-agent");
 
@@ -60,48 +59,6 @@ async function shutdownAgent(): Promise<void> {
   if (errors.length > 0) {
     throw new AggregateError(errors, "Failed to fully shut down browser-use-agent");
   }
-}
-
-function isGlobalBrowserRuntimeTool(toolName: string): boolean {
-  return (
-    toolName === "browser_stop" ||
-    toolName === "zhipin_judge_prepared_reply" ||
-    toolName === "browser_workflow_list" ||
-    toolName === "browser_workflow_save_draft" ||
-    toolName === "browser_workflow_set_status"
-  );
-}
-
-/**
- * page-free / 只读诊断工具：不操作共享页面状态，无需进 per-instance 互斥队列。
- * 尤其 browser_status / list_pages 是编排器的"排障出口"，
- * 必须保证在实例被长操作占用时依然可用。
- */
-const PAGE_FREE_TOOL_NAMES = new Set<string>([
-  "browser_status",
-  "list_pages",
-  "attach_browser_session",
-  "zhipin_diagnose_browser_state",
-]);
-
-function withBrowserInstanceRuntimeSelection(tool: AnyToolDefinition): AnyToolDefinition {
-  if (isGlobalBrowserRuntimeTool(tool.name)) {
-    return tool;
-  }
-
-  return withBrowserInstanceInput(tool, {
-    // Exploration resolves native targets itself: existing-session must not
-    // eagerly attach Playwright merely to run a native script.
-    startRuntime:
-      tool.name !== "browser_status" &&
-      ![
-        "browser_execute",
-        "browser_operate",
-        "browser_workflow_validate",
-        "browser_workflow_run",
-      ].includes(tool.name),
-    serializePageOps: !PAGE_FREE_TOOL_NAMES.has(tool.name),
-  });
 }
 
 const agent = defineAgent(
@@ -153,7 +110,7 @@ const agent = defineAgent(
       // 调试
       attachBrowserSession,
       browserStop,
-    ].map(withBrowserInstanceRuntimeSelection),
+    ].map((tool) => withBrowserInstanceInput(tool)),
   },
   {
     onShutdown: shutdownAgent,

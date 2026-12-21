@@ -94,6 +94,11 @@ const defaults: WorkflowDependencies = {
   compile: compileBrowserScript,
 };
 let dependencies = defaults;
+// Called before accepting MCP requests. All modes share this user's library.
+export async function initializeBrowserWorkflows(env: NodeJS.ProcessEnv): Promise<void> {
+  defaults.store = await WorkflowStore.fromEnvironment(env);
+}
+
 export function setBrowserWorkflowDepsForTests(overrides?: Partial<WorkflowDependencies>): void {
   dependencies = overrides ? { ...defaults, ...overrides } : defaults;
 }

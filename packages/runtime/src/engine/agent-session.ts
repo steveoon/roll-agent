@@ -2029,11 +2029,17 @@ export class AgentSession {
       return undefined;
     }
     const turnId = this.activeTurn?.turnId;
-    return await resolveDesktopBrowserToolMeta({
-      bridgeUrl: bridge.bridgeUrl,
-      authToken: bridge.authToken,
+    const { bridgeUrl, authToken, callAuthorization } = bridge;
+    const context = {
+      bridgeUrl,
+      authToken,
       threadId: this.id,
       ...(turnId !== undefined ? { turnId } : {}),
+    };
+    // The direct route must exchange its credential only at the MCP send boundary.
+    if (callAuthorization !== undefined) return { ...context, callAuthorization };
+    return await resolveDesktopBrowserToolMeta({
+      ...context,
       ...(signal !== undefined ? { signal } : {}),
     });
   }
