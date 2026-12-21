@@ -1794,10 +1794,10 @@ describe("openZhipinNativePagePort risk gate", () => {
     );
   });
 
-  it("connects a 403 page when skipRiskGate is true", async () => {
+  it("connects a 403 page for an explicit read-only diagnostic", async () => {
     let connected = false;
     const port = await openZhipinNativePagePort(
-      { skipRiskGate: true },
+      { diagnosticTargetId: BLOCKED_PAGE.targetId },
       {
         ctxManager: createCtxManager([BLOCKED_PAGE]),
         runtime: createRuntime({
@@ -1809,6 +1809,25 @@ describe("openZhipinNativePagePort risk gate", () => {
     );
     assert.equal(connected, true);
     port.close();
+  });
+
+  it("never falls back to the selected page if the diagnostic target disappears", async () => {
+    let connected = false;
+    await assert.rejects(
+      openZhipinNativePagePort(
+        { diagnosticTargetId: "gone" },
+        {
+          ctxManager: createCtxManager([CHAT_PAGE]),
+          runtime: createRuntime({
+            onConnect: () => {
+              connected = true;
+            },
+          }),
+        },
+      ),
+      (error) => error instanceof StructuredToolError && error.payload.code === "not_found",
+    );
+    assert.equal(connected, false);
   });
 
   it("throws after connect when inspectPage shows a risk URL the list still had as chat", async () => {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import type { AgentContext } from "@roll-agent/sdk";
+import { runWithDesktopBrowserContext } from "../desktop-browser-session.ts";
 import {
   resetPreparedReplyStoreForTests,
   savePreparedReply,
@@ -124,6 +125,65 @@ afterEach(() => {
 });
 
 describe("zhipin_judge_prepared_reply", () => {
+  it("does not share pending or cached judgments with a foreign thread", async (t) => {
+    t.mock.method(globalThis, "fetch", async () =>
+      Response.json({
+        kind: "instance",
+        tool: "zhipin_judge_prepared_reply",
+        scopeId: "host",
+        bindingId: "task",
+        instanceId: "a",
+        resourceId: "partition",
+        platform: "zhipin",
+      }),
+    );
+    const inThread = <T>(threadId: string, run: () => Promise<T>) =>
+      runWithDesktopBrowserContext(
+        {
+          desktopBrowser: {
+            bridgeUrl: "http://127.0.0.1:31234",
+            authToken: "roll-call-v1.test",
+            threadId,
+            turnId: "turn",
+          },
+        },
+        run,
+      );
+    const saved = await inThread("owner", async () => saveDualPreparedReply());
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let calls = 0;
+    setZhipinJudgePreparedReplyDepsForTests({
+      fetchReplyFeedbackRubric: async () => {
+        calls++;
+        started.resolve();
+        await finish.promise;
+        return {
+          rubricVersion: "reply-quality-v1",
+          rubricHash: "sha256:changed",
+          rubric: {},
+          advisoryFindings: [],
+        };
+      },
+    });
+    const judge = () =>
+      zhipinJudgePreparedReply.execute(
+        { preparedReplyId: saved.preparedReplyId },
+        createTestContext("{}"),
+      );
+    const pending = inThread("owner", judge);
+    await started.promise;
+    try {
+      assert.equal((await inThread("other", judge)).success, false);
+    } finally {
+      finish.resolve();
+    }
+    assert.equal((await pending).success, true);
+    assert.equal((await inThread("owner", judge)).success, true);
+    assert.equal((await inThread("other", judge)).success, false);
+    assert.equal(calls, 1);
+  });
+
   it("returns a validated variantDecision from MCP sampling", async () => {
     const saved = saveDualPreparedReply();
     let prompt = "";

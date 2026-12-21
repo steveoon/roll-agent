@@ -538,7 +538,7 @@ type NativeClickOptions = {
 
 type NativePageResolutionOptions = {
   readonly requireChatPage?: boolean;
-  readonly skipRiskGate?: boolean;
+  readonly diagnosticTargetId?: string;
 };
 
 function delay(ms: number): Promise<void> {
@@ -1207,22 +1207,33 @@ export async function openZhipinNativePagePort(
   const runtime = deps.runtime ?? getRuntime();
   try {
     const pages = await ctxManager.listNativePages();
-    if (options.skipRiskGate !== true) {
-      const candidate = pickRiskGateCandidate(ctxManager, pages, runtime);
-      if (candidate) {
-        assertZhipinPageNotRestricted(candidate);
+    // A read-only diagnostic may inspect a risk page, but only the exact authorized
+    // target selected by the caller. Never reroute to the primary if it disappears.
+    if (options.diagnosticTargetId !== undefined) {
+      const target = pages.find((page) => page.targetId === options.diagnosticTargetId);
+      if (!target || !matchesPlatformHost(target.url, "zhipin")) {
+        throw new StructuredToolError({
+          code: "not_found",
+          message: "The requested BOSS diagnostic page is no longer available.",
+        });
       }
+      return new ZhipinNativePagePort({
+        target,
+        controller: await runtime.connectNativePage(target),
+      });
+    }
+    const candidate = pickRiskGateCandidate(ctxManager, pages, runtime);
+    if (candidate) {
+      assertZhipinPageNotRestricted(candidate);
     }
     const target = resolveSelectedNativePage(ctxManager, pages, options, runtime);
     const controller = await runtime.connectNativePage(target);
     const port = new ZhipinNativePagePort({ target, controller });
-    if (options.skipRiskGate !== true) {
-      try {
-        await port.assertNotRestricted();
-      } catch (error) {
-        port.close();
-        throw error;
-      }
+    try {
+      await port.assertNotRestricted();
+    } catch (error) {
+      port.close();
+      throw error;
     }
     return port;
   } catch (error) {

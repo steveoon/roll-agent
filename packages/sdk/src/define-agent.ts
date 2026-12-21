@@ -21,7 +21,7 @@ import {
 } from "./context.ts";
 import type { AgentContext, AgentHostContext, LogLevel } from "./context.ts";
 import { getMcpCompatibleInputSchema, parseToolInput } from "./mcp-schema.ts";
-import { isStructuredToolError } from "./tool-error.ts";
+import { isStructuredToolError, StructuredToolError } from "./tool-error.ts";
 
 const ROLL_RESOURCE_HINTS_META_KEY = "roll/resourceHints";
 
@@ -437,15 +437,14 @@ function parseHostContextFromMeta(
   }
   const parsed = DesktopBrowserHostContextSchema.safeParse(meta[ROLL_DESKTOP_BROWSER_META_KEY]);
   if (!parsed.success) {
-    return undefined;
+    // Only an absent key may select external mode. Never echo the credential or validation input.
+    throw new StructuredToolError({
+      code: "DESKTOP_BRIDGE_UNAVAILABLE",
+      message: "Invalid Desktop Browser Bridge context.",
+    });
   }
   return Object.freeze({
-    desktopBrowser: Object.freeze({
-      bridgeUrl: parsed.data.bridgeUrl,
-      authToken: parsed.data.authToken,
-      threadId: parsed.data.threadId,
-      ...(parsed.data.turnId !== undefined ? { turnId: parsed.data.turnId } : {}),
-    }),
+    desktopBrowser: Object.freeze(parsed.data),
   });
 }
 
@@ -464,17 +463,17 @@ export async function executeToolForMcp(
       : isAbortSignalLike(signalOrOptions)
         ? { signal: signalOrOptions }
         : signalOrOptions;
-  const parsedHostContext = parseHostContextFromMeta(options.meta);
-  const effectiveHostContext = parsedHostContext ?? ctx.hostContext;
-  const callCtx: AgentContext =
-    options.signal === undefined && parsedHostContext === undefined
-      ? ctx
-      : {
-          ...ctx,
-          ...(options.signal !== undefined ? { signal: options.signal } : {}),
-          ...(effectiveHostContext !== undefined ? { hostContext: effectiveHostContext } : {}),
-        };
   try {
+    const parsedHostContext = parseHostContextFromMeta(options.meta);
+    const effectiveHostContext = parsedHostContext ?? ctx.hostContext;
+    const callCtx: AgentContext =
+      options.signal === undefined && parsedHostContext === undefined
+        ? ctx
+        : {
+            ...ctx,
+            ...(options.signal !== undefined ? { signal: options.signal } : {}),
+            ...(effectiveHostContext !== undefined ? { hostContext: effectiveHostContext } : {}),
+          };
     const result = await (tool.execute as (input: unknown, ctx: AgentContext) => Promise<unknown>)(
       parsedInput,
       callCtx,

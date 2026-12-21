@@ -11,6 +11,8 @@ import { StructuredToolError } from "@roll-agent/sdk";
  */
 
 export interface WithBrowserInstanceLockOptions {
+  /** Host resource key is private. Only report the public instance ID in cancellation errors. */
+  readonly resourceKey?: string;
   /**
    * 当前 MCP 请求的取消信号。排队等待期间或出队时若已取消，
    * 直接丢弃该次执行（抛 cancelled_while_queued），避免客户端已超时
@@ -32,12 +34,13 @@ export async function withBrowserInstanceLock<T>(
   const { signal, onWait } = options;
   throwIfCancelled(instanceId, signal, 0);
 
-  const prior = lockTails.get(instanceId);
+  const key = options.resourceKey ?? instanceId;
+  const prior = lockTails.get(key);
   let release!: () => void;
   const current = new Promise<void>((resolve) => {
     release = resolve;
   });
-  lockTails.set(instanceId, current);
+  lockTails.set(key, current);
 
   const queuedAt = performance.now();
   if (prior !== undefined) {
@@ -50,7 +53,7 @@ export async function withBrowserInstanceLock<T>(
       // prior 由 release() resolve，永不 reject，无需错误处理。
       prior.then(() => {
         release();
-        cleanupTail(instanceId, current);
+        cleanupTail(key, current);
       });
       if (error instanceof QueueAbortError) {
         throwCancelledWhileQueued(instanceId, elapsedSince(queuedAt));
@@ -69,7 +72,7 @@ export async function withBrowserInstanceLock<T>(
     return await run();
   } finally {
     release();
-    cleanupTail(instanceId, current);
+    cleanupTail(key, current);
   }
 }
 

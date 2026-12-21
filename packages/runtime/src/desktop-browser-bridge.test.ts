@@ -1,16 +1,11 @@
 import assert from "node:assert/strict";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { afterEach, describe, it } from "node:test";
 import {
   DESKTOP_BROWSER_BRIDGE_ENV_PREFIX,
   DESKTOP_BROWSER_BRIDGE_TOKEN_ENV,
   DESKTOP_BROWSER_BRIDGE_URL_ENV,
-  DESKTOP_BROWSER_MODES,
   captureDesktopBrowserBridgeConfigFromEnv,
   getDesktopBrowserBridgeConfig,
-  resolveDesktopBrowserMode,
-  resolveDesktopBrowserToolMeta,
   setDesktopBrowserBridgeConfigForTests,
   stripDesktopBrowserBridgeEnv,
 } from "./desktop-browser-bridge.ts";
@@ -68,17 +63,67 @@ describe("desktop-browser-bridge env isolation", () => {
     assert.equal(Object.hasOwn(fakeEnv, DESKTOP_BROWSER_BRIDGE_TOKEN_ENV), false);
   });
 
-  it("rejects non-loopback bridge URLs while still scrubbing env keys", () => {
-    const fakeEnv: NodeJS.ProcessEnv = {
-      [DESKTOP_BROWSER_BRIDGE_URL_ENV]: "https://evil.example.com/bridge",
+  it("preserves CLI or the active host across repeated startup capture and unknown keys", () => {
+    const extras = { roll_desktop_browser_bridge_extra: "private", OTHER: "keep" };
+    assert.equal(captureDesktopBrowserBridgeConfigFromEnv({}), undefined);
+    const cli = { ...extras };
+    assert.equal(captureDesktopBrowserBridgeConfigFromEnv(cli), undefined);
+    assert.deepEqual(cli, { OTHER: "keep" });
+
+    const env = {
+      [DESKTOP_BROWSER_BRIDGE_URL_ENV]: "http://127.0.0.1:43123/",
       [DESKTOP_BROWSER_BRIDGE_TOKEN_ENV]: "secret",
     };
+    const captured = captureDesktopBrowserBridgeConfigFromEnv(env);
+    assert.ok(captured);
+    assert.equal(captureDesktopBrowserBridgeConfigFromEnv(env), captured);
+    assert.equal(captureDesktopBrowserBridgeConfigFromEnv(extras), captured);
+    assert.deepEqual(extras, { OTHER: "keep" });
+  });
 
-    const captured = captureDesktopBrowserBridgeConfigFromEnv(fakeEnv);
-    assert.equal(captured, undefined);
-    assert.equal(getDesktopBrowserBridgeConfig(), undefined);
-    assert.equal(Object.hasOwn(fakeEnv, DESKTOP_BROWSER_BRIDGE_URL_ENV), false);
-    assert.equal(Object.hasOwn(fakeEnv, DESKTOP_BROWSER_BRIDGE_TOKEN_ENV), false);
+  it("rejects invalid or partial credentials even after all bridge keys are scrubbed", () => {
+    const host = {
+      [DESKTOP_BROWSER_BRIDGE_URL_ENV]: "http://localhost:4000",
+      [DESKTOP_BROWSER_BRIDGE_TOKEN_ENV]: "secret",
+    };
+    const invalid = /Missing or invalid Desktop Browser Bridge credentials/;
+    for (const env of [
+      { ...host, [DESKTOP_BROWSER_BRIDGE_URL_ENV]: "https://evil.example.com/bridge" },
+      { ...host, [DESKTOP_BROWSER_BRIDGE_URL_ENV]: "http://localhost:4000/app?secret=1" },
+      { ...host, [DESKTOP_BROWSER_BRIDGE_URL_ENV]: "http://localhost:4000/app#tab" },
+      { ...host, [DESKTOP_BROWSER_BRIDGE_TOKEN_ENV]: "   " },
+      { roll_desktop_browser_bridge_url: "http://localhost:4000" },
+      { [DESKTOP_BROWSER_BRIDGE_TOKEN_ENV]: "secret" },
+    ]) {
+      // A bad replacement must neither retain an old host nor silently select external Chrome.
+      assert.deepEqual(captureDesktopBrowserBridgeConfigFromEnv({ ...host }), {
+        bridgeUrl: "http://localhost:4000",
+        authToken: "secret",
+      });
+      assert.throws(() => captureDesktopBrowserBridgeConfigFromEnv(env), invalid);
+      assert.deepEqual(env, {});
+      assert.throws(getDesktopBrowserBridgeConfig, invalid);
+      assert.throws(() => captureDesktopBrowserBridgeConfigFromEnv(env), invalid);
+      const extras = { ROLL_DESKTOP_BROWSER_BRIDGE_EXTRA: "private" };
+      assert.throws(() => captureDesktopBrowserBridgeConfigFromEnv(extras), invalid);
+      assert.deepEqual(extras, {});
+    }
+  });
+
+  it("rejects conflicting credentials after removing all case variants", () => {
+    for (const conflict of [
+      { roll_desktop_browser_bridge_token: "different" },
+      { roll_desktop_browser_bridge_url: "http://localhost" },
+    ]) {
+      const env = {
+        [DESKTOP_BROWSER_BRIDGE_URL_ENV]: "http://localhost:4000",
+        [DESKTOP_BROWSER_BRIDGE_TOKEN_ENV]: "secret",
+        ...conflict,
+      };
+      assert.throws(() => captureDesktopBrowserBridgeConfigFromEnv(env), /Conflicting/);
+      assert.deepEqual(env, {});
+      assert.throws(getDesktopBrowserBridgeConfig, /Conflicting/);
+    }
   });
 
   it("stripDesktopBrowserBridgeEnv removes all matching keys and keeps reference when clean", () => {
@@ -179,187 +224,5 @@ describe("desktop-browser-bridge env isolation", () => {
     });
     assert.equal(bashResult.exitCode, 0);
     assert.equal(bashResult.stdout.text, "[]");
-  });
-});
-
-describe("desktop-browser-bridge GET /v1/browser-mode routing", () => {
-  let server: Server | undefined;
-
-  afterEach(async () => {
-    const active = server;
-    server = undefined;
-    if (active?.listening) {
-      active.closeAllConnections?.();
-      await new Promise<void>((resolve) => active.close(() => resolve()));
-    }
-  });
-
-  async function startModeServer(
-    handler: (
-      req: import("node:http").IncomingMessage,
-      res: import("node:http").ServerResponse,
-    ) => void,
-  ): Promise<string> {
-    const srv = createServer(handler);
-    server = srv;
-    await new Promise<void>((resolve, reject) => {
-      srv.once("error", reject);
-      srv.once("listening", () => {
-        srv.off("error", reject);
-        resolve();
-      });
-      srv.listen(0, "127.0.0.1");
-    });
-    const port = (srv.address() as AddressInfo).port;
-    return `http://127.0.0.1:${String(port)}`;
-  }
-
-  it("routes external vs embedded per thread using auth/thread/turn headers and fails closed on 404, 5xx, invalid JSON, timeout, or connection errors", async () => {
-    const recordedHeaders: Array<{
-      readonly path?: string;
-      readonly authorization?: string;
-      readonly threadId?: string;
-      readonly turnId?: string;
-    }> = [];
-
-    const bridgeUrl = await startModeServer((req, res) => {
-      const threadId =
-        typeof req.headers["x-roll-thread-id"] === "string"
-          ? req.headers["x-roll-thread-id"]
-          : undefined;
-      recordedHeaders.push({
-        ...(req.url !== undefined ? { path: req.url } : {}),
-        ...(typeof req.headers.authorization === "string"
-          ? { authorization: req.headers.authorization }
-          : {}),
-        ...(threadId !== undefined ? { threadId } : {}),
-        ...(typeof req.headers["x-roll-turn-id"] === "string"
-          ? { turnId: req.headers["x-roll-turn-id"] }
-          : {}),
-      });
-
-      if (threadId === "thread-external") {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ mode: "external" }));
-        return;
-      }
-      if (threadId === "thread-embedded") {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ mode: "embedded" }));
-        return;
-      }
-      if (threadId === "thread-old-bridge-404") {
-        res.writeHead(404, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Not Found" }));
-        return;
-      }
-      if (threadId === "thread-500") {
-        res.writeHead(500, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Internal Error" }));
-        return;
-      }
-      if (threadId === "thread-invalid-json") {
-        res.writeHead(200, { "Content-Type": "text/plain" });
-        res.end("not-json");
-        return;
-      }
-      if (threadId === "thread-invalid-mode") {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ mode: "chrome-external" }));
-        return;
-      }
-      if (threadId === "thread-timeout") {
-        // 故意不响应，触发短超时
-        return;
-      }
-      res.writeHead(503);
-      res.end();
-    });
-
-    // 1) mode=external -> 返回 undefined 跳过注入 _meta
-    const externalMeta = await resolveDesktopBrowserToolMeta({
-      bridgeUrl,
-      authToken: "mode-token",
-      threadId: "thread-external",
-      turnId: "turn-1",
-    });
-    assert.equal(externalMeta, undefined);
-    assert.deepEqual(recordedHeaders[0], {
-      path: "/v1/browser-mode",
-      authorization: "Bearer mode-token",
-      threadId: "thread-external",
-      turnId: "turn-1",
-    });
-
-    // 2) mode=embedded -> 正常注入 _meta
-    const embeddedMeta = await resolveDesktopBrowserToolMeta({
-      bridgeUrl,
-      authToken: "mode-token",
-      threadId: "thread-embedded",
-      turnId: "turn-2",
-    });
-    assert.deepEqual(embeddedMeta, {
-      bridgeUrl,
-      authToken: "mode-token",
-      threadId: "thread-embedded",
-      turnId: "turn-2",
-    });
-
-    // 3) 404（兼容旧 Bridge）、500、非法 JSON、非法 mode、超时 -> 全部 fail-closed 按 embedded 注入
-    for (const threadId of [
-      "thread-old-bridge-404",
-      "thread-500",
-      "thread-invalid-json",
-      "thread-invalid-mode",
-    ]) {
-      const meta = await resolveDesktopBrowserToolMeta({
-        bridgeUrl,
-        authToken: "mode-token",
-        threadId,
-      });
-      assert.equal(meta?.threadId, threadId, `${threadId} must fail closed to embedded`);
-      assert.equal(meta?.bridgeUrl, bridgeUrl);
-    }
-
-    const timeoutMode = await resolveDesktopBrowserMode({
-      bridgeUrl,
-      authToken: "mode-token",
-      threadId: "thread-timeout",
-      timeoutMs: 80,
-    });
-    assert.equal(timeoutMode, DESKTOP_BROWSER_MODES.embedded);
-
-    // 4) 断连（停止 server 后访问同一端口）-> fail-closed 按 embedded 注入
-    const stoppedUrl = bridgeUrl;
-    const active = server;
-    server = undefined;
-    active?.closeAllConnections?.();
-    await new Promise<void>((resolve) => active?.close(() => resolve()));
-
-    const disconnectedMeta = await resolveDesktopBrowserToolMeta({
-      bridgeUrl: stoppedUrl,
-      authToken: "mode-token",
-      threadId: "thread-external",
-    });
-    assert.equal(disconnectedMeta?.threadId, "thread-external");
-    assert.equal(disconnectedMeta?.bridgeUrl, stoppedUrl);
-  });
-
-  it("propagates caller abortSignal cancellation instead of swallowing it as a network error", async () => {
-    const bridgeUrl = await startModeServer((_req, _res) => {
-      // 挂起等待外部信号取消
-    });
-
-    const controller = new AbortController();
-    const pending = resolveDesktopBrowserToolMeta({
-      bridgeUrl,
-      authToken: "mode-token",
-      threadId: "thread-abort",
-      signal: controller.signal,
-      timeoutMs: 5_000,
-    });
-    setTimeout(() => controller.abort(new Error("user cancelled")), 25);
-
-    await assert.rejects(() => pending, /user cancelled|abort/i);
   });
 });

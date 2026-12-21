@@ -3,6 +3,7 @@ import { afterEach, describe, it } from "node:test";
 import type { AgentLogger } from "@roll-agent/sdk";
 import { BrowserRuntimeConfigSchema } from "@roll-agent/browser";
 import { BrowserInstancePool, runWithBrowserInstance } from "../browser-instance-pool.ts";
+import { runWithDesktopBrowserContext } from "../desktop-browser-session.ts";
 import { setRuntimeStateForTests } from "../runtime-holder.ts";
 import {
   buildRecruitmentIdempotencyKey,
@@ -112,7 +113,21 @@ describe("recruitment events client", () => {
     );
   });
 
-  it("uses browser instance trackingAgentId before default env agent id", async () => {
+  it("keeps Desktop grants independent of external Chrome and the process default", async (t) => {
+    const warnings: string[] = [];
+    let trackingAgentId: string | undefined = "desktop-account";
+    t.mock.method(globalThis, "fetch", async () =>
+      Response.json({
+        kind: "instance",
+        tool: "zhipin_read_messages",
+        scopeId: "host",
+        bindingId: "task",
+        instanceId: "boss-a",
+        resourceId: "partition",
+        platform: "zhipin",
+        trackingAgentId,
+      }),
+    );
     const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
     const instancePool = new BrowserInstancePool(BrowserRuntimeConfigSchema.parse({}), {
       defaultInstance: "boss-a",
@@ -140,7 +155,7 @@ describe("recruitment events client", () => {
       }) as typeof fetch,
     });
 
-    await runWithBrowserInstance("boss-a", async () => {
+    const post = async () => {
       recordRecruitmentEventAsync(
         {
           idempotencyKey: "key-1",
@@ -150,16 +165,39 @@ describe("recruitment events client", () => {
           candidate: { name: "张三", position: "服务员" },
           details: {},
         },
-        createLogger(),
+        createLogger(warnings),
       );
-    });
+    };
+    await runWithBrowserInstance("boss-a", post);
+    const desktop = (ticket: string) =>
+      runWithDesktopBrowserContext(
+        {
+          desktopBrowser: {
+            bridgeUrl: "http://127.0.0.1:31234",
+            authToken: "roll-call-v1." + ticket,
+            turnId: "turn",
+            threadId: "one",
+          },
+        },
+        post,
+      );
 
+    await desktop("one");
+    trackingAgentId = undefined;
+    await desktop("two");
+    assert.equal(calls.length, 2);
+    assert.match(warnings.join(" "), /trackingAgentId/);
+    assert.doesNotMatch(warnings.join(" "), /desktop-account|zhipin-agent|roll-call-v1/);
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     const body = JSON.parse(String(calls[0]?.init.body)) as {
       events: Array<{ agentId: string }>;
     };
     assert.equal(body.events[0]?.agentId, "zhipin-agent-instance");
+    const desktopBody = JSON.parse(String(calls[1]?.init.body)) as {
+      events: Array<{ agentId: string }>;
+    };
+    assert.equal(desktopBody.events[0]?.agentId, "desktop-account");
   });
 
   it("does not fallback to default env agent id when multi-instance tracking context is missing", async () => {

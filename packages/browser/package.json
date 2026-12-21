@@ -44,6 +44,7 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
+    "@roll-agent/protocol": "workspace:*",
     "playwright-core": "^1.52.0",
     "quickjs-emscripten": "0.32.0",
     "zod": "4.6.6"

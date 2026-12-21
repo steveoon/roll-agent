@@ -254,3 +254,31 @@ test("caps retry retention at the server-provided feedback deadline", async () =
     database.close();
   }
 });
+
+test("isolated worker databases never retry the other worker's feedback", async () => {
+  const first = await createDbPath();
+  const second = await createDbPath();
+  const unavailable: ReplyFeedbackDeliver = async () => {
+    throw httpError(503);
+  };
+  const delivered: string[] = [];
+  const forWorker =
+    (worker: string): ReplyFeedbackDeliver =>
+    async (body) => {
+      delivered.push(worker + "/" + body.target.tenantId);
+      return { status: "accepted", groupId: body.groupId };
+    };
+  initializeForTest(first, unavailable);
+  assert.equal((await submitReplyFeedback(baseBody, unavailable, logger)).status, "queued");
+  await shutdownReplyFeedbackOutbox();
+
+  const secondWorker = forWorker("two");
+  initializeForTest(second, secondWorker);
+  const other = { ...baseBody, target: { ...baseBody.target, tenantId: "tenant-2" } };
+  assert.equal((await submitReplyFeedback(other, secondWorker, logger)).status, "accepted");
+  await shutdownReplyFeedbackOutbox();
+
+  initializeForTest(first, forWorker("one"));
+  await waitFor(() => delivered.length === 2);
+  assert.deepEqual(delivered, ["two/tenant-2", "one/tenant-1"]);
+});

@@ -4,7 +4,6 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { asSchema } from "ai";
 import { SessionApprovalMemory } from "../approval/approval-memory.ts";
-import { resolveDesktopBrowserToolMeta } from "../desktop-browser-bridge.ts";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
   buildAgentToolset,
@@ -276,125 +275,11 @@ test("buildAgentToolset records unresolved refs per tool id, merging issues alre
   ]);
 });
 
-test("injects _meta['roll/desktopBrowser'] only for browser-use-agent and tracks concurrent threads and token rotation", async () => {
-  const browserCalls: unknown[] = [];
-  const otherCalls: unknown[] = [];
+test("only browser-use-agent exchanges host credentials, honors explicit external routing, and stops on refusal or abort", async () => {
   const approvals: ApprovalRequest[] = [];
-  let currentToken = "token-v1";
-  let currentThread = "thread-A";
-  let currentTurn: string | undefined = "turn-1";
-
-  const built = buildAgentToolset(
-    [
-      {
-        agentName: "browser-use-agent",
-        client: {
-          callTool: async (request: unknown) => {
-            browserCalls.push(request);
-            return { content: [{ type: "text", text: "ok" }] };
-          },
-        } as unknown as Client,
-        tools: [
-          {
-            tool: {
-              name: "list_pages",
-              inputSchema: { type: "object", properties: {} },
-            },
-            annotations: undefined,
-          },
-        ],
-      },
-      {
-        agentName: "smart-reply-agent",
-        client: {
-          callTool: async (request: unknown) => {
-            otherCalls.push(request);
-            return { content: [{ type: "text", text: "ok" }] };
-          },
-        } as unknown as Client,
-        tools: [
-          {
-            tool: {
-              name: "generate_reply",
-              inputSchema: { type: "object", properties: {} },
-            },
-            annotations: undefined,
-          },
-        ],
-      },
-    ],
-    {
-      policy: { check: () => ({ action: "confirm", reason: "audit" }) },
-      requestApproval: async (request) => {
-        approvals.push(request);
-        return { approved: true };
-      },
-      resolveDesktopBrowserContext: () => ({
-        bridgeUrl: "http://127.0.0.1:45678",
-        authToken: currentToken,
-        threadId: currentThread,
-        ...(currentTurn !== undefined ? { turnId: currentTurn } : {}),
-      }),
-    },
-  );
-
-  const browserTool = Object.entries(built.tools).find(([key]) => key.includes("list_pages"))?.[1];
-  const otherTool = Object.entries(built.tools).find(([key]) =>
-    key.includes("generate_reply"),
-  )?.[1];
-  assert.ok(browserTool?.execute);
-  assert.ok(otherTool?.execute);
-
-  const execOptions = { toolCallId: "tc-1", messages: [], context: undefined };
-  await browserTool.execute({}, execOptions);
-  await otherTool.execute({}, { ...execOptions, toolCallId: "tc-2" });
-
-  // 换代新 token + 另一个并发对话
-  currentToken = "token-v2";
-  currentThread = "thread-B";
-  currentTurn = undefined;
-  await browserTool.execute({}, { ...execOptions, toolCallId: "tc-3" });
-
-  assert.deepEqual(browserCalls, [
-    {
-      name: "list_pages",
-      arguments: {},
-      _meta: {
-        "roll/desktopBrowser": {
-          bridgeUrl: "http://127.0.0.1:45678",
-          authToken: "token-v1",
-          threadId: "thread-A",
-          turnId: "turn-1",
-        },
-      },
-    },
-    {
-      name: "list_pages",
-      arguments: {},
-      _meta: {
-        "roll/desktopBrowser": {
-          bridgeUrl: "http://127.0.0.1:45678",
-          authToken: "token-v2",
-          threadId: "thread-B",
-        },
-      },
-    },
-  ]);
-
-  // 非目标 Agent 完全收不到 _meta
-  assert.deepEqual(otherCalls, [{ name: "generate_reply", arguments: {} }]);
-
-  // 桥接凭据不进入 ApprovalRequest.input
-  assert.equal(approvals.length, 3);
-  assert.deepEqual(approvals[0]?.input, {});
-  assert.equal(JSON.stringify(approvals).includes("token-v1"), false);
-  assert.equal(JSON.stringify(approvals).includes("token-v2"), false);
-});
-
-test("buildAgentToolset probes GET /v1/browser-mode only for browser-use-agent, supports dynamic per-thread switching, fails closed, and honors abortSignal", async () => {
   const modeByThread = new Map<string, { status: number; body?: unknown; hang?: boolean }>([
     ["thread-ext", { status: 200, body: { mode: "external" } }],
-    ["thread-emb", { status: 200, body: { mode: "embedded" } }],
+    ["thread-emb", { status: 200, body: { mode: "embedded", authToken: "roll-call-v1.one" } }],
     ["thread-404", { status: 404, body: { error: "not found" } }],
     ["thread-500", { status: 500, body: { error: "boom" } }],
     ["thread-abort", { status: 200, hang: true }],
@@ -403,6 +288,14 @@ test("buildAgentToolset probes GET /v1/browser-mode only for browser-use-agent, 
 
   const server = createServer((req, res) => {
     const threadId = String(req.headers["x-roll-thread-id"] ?? "");
+    assert.equal(req.url, "/v1/browser-calls");
+    if (req.method === "DELETE") {
+      assert.match(req.headers.authorization ?? "", /^Bearer roll-call-v1[.]/);
+      res.writeHead(204).end();
+      return;
+    }
+    assert.equal(req.method, "POST");
+    assert.equal(req.headers.authorization, "Bearer tok-mode");
     probedThreads.push(threadId);
     const entry = modeByThread.get(threadId);
     if (!entry) {
@@ -459,15 +352,17 @@ test("buildAgentToolset probes GET /v1/browser-mode only for browser-use-agent, 
         },
       ],
       {
-        requestApproval: async () => ({ approved: true }),
-        resolveDesktopBrowserContext: async (opts) =>
-          await resolveDesktopBrowserToolMeta({
-            bridgeUrl,
-            authToken: "tok-mode",
-            threadId: activeThreadId,
-            ...(opts?.signal !== undefined ? { signal: opts.signal } : {}),
-            timeoutMs: 1_000,
-          }),
+        policy: { check: () => ({ action: "confirm", reason: "audit" }) },
+        requestApproval: async (request) => {
+          approvals.push(request);
+          return { approved: true };
+        },
+        resolveDesktopBrowserContext: () => ({
+          bridgeUrl,
+          authToken: "tok-mode",
+          threadId: activeThreadId,
+          turnId: "turn",
+        }),
       },
     );
 
@@ -478,7 +373,7 @@ test("buildAgentToolset probes GET /v1/browser-mode only for browser-use-agent, 
 
     const baseOpts = { toolCallId: "t1", messages: [], context: undefined };
 
-    // 1) 非目标 Agent：0 次探测 GET /v1/browser-mode，无 _meta
+    // 1) 非目标 Agent：不请求授权，无 _meta
     await otherTool.execute({}, baseOpts);
     assert.deepEqual(probedThreads, []);
     assert.deepEqual(otherCalls, [{ name: "draft_reply", arguments: {} }]);
@@ -497,33 +392,44 @@ test("buildAgentToolset probes GET /v1/browser-mode only for browser-use-agent, 
       _meta: {
         "roll/desktopBrowser": {
           bridgeUrl,
-          authToken: "tok-mode",
+          authToken: "roll-call-v1.one",
           threadId: "thread-emb",
+          turnId: "turn",
         },
       },
     });
 
     // 4) 同一对话动态切换 external -> embedded，无需重启 Runtime
-    modeByThread.set("thread-ext", { status: 200, body: { mode: "embedded" } });
+    modeByThread.set("thread-ext", {
+      status: 200,
+      body: { mode: "embedded", authToken: "roll-call-v1.two" },
+    });
     activeThreadId = "thread-ext";
     await browserTool.execute({}, { ...baseOpts, toolCallId: "t4" });
-    assert.equal(
-      (browserCalls[2] as { _meta?: Record<string, unknown> })._meta?.["roll/desktopBrowser"] !==
-        undefined,
-      true,
-    );
+    assert.deepEqual(browserCalls[2], {
+      name: "list_pages",
+      arguments: {},
+      _meta: {
+        "roll/desktopBrowser": {
+          bridgeUrl,
+          authToken: "roll-call-v1.two",
+          threadId: "thread-ext",
+          turnId: "turn",
+        },
+      },
+    });
+    assert.equal(approvals.length, 4);
+    assert.doesNotMatch(JSON.stringify(approvals), /tok-mode|roll-call-v1/);
+    assert.deepEqual(probedThreads, ["thread-ext", "thread-emb", "thread-ext"]);
 
-    // 5) 旧 Bridge 404 与 500 均严格 fail-closed 注入 _meta
+    // 5) 授权失败（含未升级的宿主）时禁止派发工具。
     for (const tid of ["thread-404", "thread-500"]) {
       activeThreadId = tid;
       await browserTool.execute({}, { ...baseOpts, toolCallId: `t-${tid}` });
-      const last = browserCalls[browserCalls.length - 1] as {
-        _meta?: { "roll/desktopBrowser"?: { threadId?: string } };
-      };
-      assert.equal(last._meta?.["roll/desktopBrowser"]?.threadId, tid);
+      assert.equal(browserCalls.length, 3);
     }
 
-    // 6) abortSignal 在探测期间取消 -> 向上抛出取消错误且不执行 client.callTool（无幽灵调用）
+    // 6) abortSignal 在授权期间取消 -> 向上抛出取消错误且不执行 client.callTool（无幽灵调用）
     const beforeAbortCount = browserCalls.length;
     activeThreadId = "thread-abort";
     const abortController = new AbortController();

@@ -125,6 +125,9 @@ importers:
 
   packages/browser:
     dependencies:
+      '@roll-agent/protocol':
+        specifier: workspace:*
+        version: link:../protocol
       playwright-core:
         specifier: ^1.52.0
         version: 1.58.2

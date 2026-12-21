@@ -220,9 +220,7 @@ export class AuthenticatedWebSocket implements NativeCdpTransport {
         const bodyText = Buffer.concat(chunks).toString("utf8");
         const error = createDesktopBridgeHttpError({
           statusCode: res.statusCode ?? 500,
-          statusText: res.statusMessage ?? "",
           bodyText,
-          path: parsed.pathname,
           ...(options.tabId !== undefined ? { tabId: options.tabId } : {}),
         });
         this.fail(error);

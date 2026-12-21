@@ -121,6 +121,7 @@ async function resolveNativeNavigationTarget(
   deps: NavigateActiveTabDeps,
   url: string,
   logger: AgentContext["logger"],
+  actionOptions: BrowserActionPolicyOptions,
 ): Promise<NativeNavigationTarget> {
   const inputPlatform = deps.detectPlatformFromUrl(url);
   const nativePages = await runtime.listNativePages();
@@ -162,7 +163,7 @@ async function resolveNativeNavigationTarget(
     }
 
     logger.info(`Opening native ${inputPlatform} page for navigation`);
-    const openedPage = await runtime.openNativePage(url);
+    const openedPage = await runtime.openNativePage(url, actionOptions);
     ctxManager.rememberNativePageSelection(inputPlatform, openedPage);
     return {
       page: openedPage,
@@ -172,7 +173,7 @@ async function resolveNativeNavigationTarget(
 
   logger.info("Opening a new native page for non-platform navigation");
   return {
-    page: await runtime.openNativePage(url),
+    page: await runtime.openNativePage(url, actionOptions),
   };
 }
 
@@ -298,18 +299,19 @@ export const navigateActiveTab = defineTool({
     });
     ctx.logger.info(`Native navigating to ${input.url}`);
 
+    const actionPolicyOptions = createBrowserActionPolicyOptions(ctx, runtime, {
+      approval: input.browserActionApproval,
+      approvedByConfirmation: guard.approvedByConfirmation,
+      logActions: false,
+    });
     const target = await resolveNativeNavigationTarget(
       ctxManager,
       runtime,
       deps,
       input.url,
       ctx.logger,
+      actionPolicyOptions,
     );
-    const actionPolicyOptions = createBrowserActionPolicyOptions(ctx, runtime, {
-      approval: input.browserActionApproval,
-      approvedByConfirmation: guard.approvedByConfirmation,
-      logActions: false,
-    });
     const controller = await runtime.connectNativePage(target.page, actionPolicyOptions);
 
     try {

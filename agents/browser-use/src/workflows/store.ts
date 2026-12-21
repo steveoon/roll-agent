@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, rename, rm, rmdir } from "node:fs/promises";
+import { access, lstat, mkdir, open, readdir, rename, rm, rmdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { canonicalJson, validateParameterSchema } from "./parameters.ts";
@@ -96,6 +96,15 @@ function isExists(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "EEXIST";
 }
 
+// Node filesystem errors include the full host path. Only expose the reason to MCP callers.
+function throwStoreError(error: unknown): never {
+  if (error instanceof Error && "path" in error) {
+    const code = "code" in error && typeof error.code === "string" ? error.code : "IO";
+    throw new Error(`Workflow storage error (${code})`);
+  }
+  throw error;
+}
+
 /** Host-owned store. Never expose recordValidation directly as an MCP operation. */
 export class WorkflowStore {
   readonly root: string;
@@ -104,6 +113,25 @@ export class WorkflowStore {
     this.managedBase =
       options.root === undefined ? join(homedir(), ".roll-agent") : resolve(options.root);
     this.root = resolve(options.root ?? join(homedir(), ".roll-agent", "browser", "workflows"));
+  }
+
+  static async fromEnvironment(env: NodeJS.ProcessEnv): Promise<WorkflowStore> {
+    const root = env["BROWSER_WORKFLOW_ROOT"];
+    // Preserve lazy creation for the default CLI library.
+    if (root === undefined) return new WorkflowStore();
+    if (!isAbsolute(root) || root.includes("\0") || dirname(resolve(root)) === resolve(root)) {
+      throw new Error(
+        "BROWSER_WORKFLOW_ROOT must be an absolute directory below the filesystem root",
+      );
+    }
+    const store = new WorkflowStore({ root });
+    try {
+      await store.directory(store.root);
+      await access(store.root, constants.R_OK | constants.W_OK | constants.X_OK);
+    } catch {
+      throw new Error("BROWSER_WORKFLOW_ROOT must be a readable, writable, non-symlink directory");
+    }
+    return store;
   }
 
   private async directory(path: string): Promise<void> {
@@ -161,6 +189,13 @@ export class WorkflowStore {
   }
 
   private async locked<T>(id: string, work: (directory: string) => Promise<T>): Promise<T> {
+    return await this.withDirectoryLock(id, work).catch(throwStoreError);
+  }
+
+  private async withDirectoryLock<T>(
+    id: string,
+    work: (directory: string) => Promise<T>,
+  ): Promise<T> {
     idSchema.parse(id);
     await this.directory(this.root);
     const directory = join(this.root, id);
@@ -282,13 +317,13 @@ export class WorkflowStore {
   > {
     const location = new URL(url);
     if (!["http:", "https:"].includes(location.protocol)) return [];
-    await this.directory(this.root);
+    await this.directory(this.root).catch(throwStoreError);
     const results: Array<
       Pick<WorkflowDraft, "id" | "name" | "description" | "appliesTo" | "parameterSchema"> & {
         version: string;
       }
     > = [];
-    for (const id of (await readdir(this.root))
+    for (const id of (await readdir(this.root).catch(throwStoreError))
       .filter((name) => idSchema.safeParse(name).success)
       .sort()) {
       await this.locked(id, async (directory) => {

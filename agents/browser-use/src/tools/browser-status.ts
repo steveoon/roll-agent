@@ -1,4 +1,4 @@
-import { defineTool } from "@roll-agent/sdk";
+import { defineTool, StructuredToolError } from "@roll-agent/sdk";
 import { z } from "zod";
 import { BrowserSecurityConfigSchema, BrowserStatusSchema } from "@roll-agent/browser";
 import type { BrowserInstanceStatus, BrowserSessionInfo } from "@roll-agent/browser";
@@ -9,13 +9,12 @@ import {
 } from "../diagnostics/effective-env.ts";
 import {
   getActiveDesktopBrowserRequest,
-  runWithDesktopBrowserContext,
   type DesktopBrowserRequestContext,
 } from "../desktop-browser-session.ts";
 import {
   getBrowserInstancePool,
-  getDefaultBrowserSecurityConfig,
   getReplyAuthorityKeysLoaded,
+  runDesktopTool,
 } from "../runtime-holder.ts";
 import { isVisualCursorEnabled } from "../visual-cursor.ts";
 import { isVisualActivityEnabled } from "../visual-activity.ts";
@@ -39,54 +38,54 @@ const BrowserUseStatusSchema = BrowserStatusSchema.extend({
 async function buildDesktopBridgeStatus(
   active: DesktopBrowserRequestContext,
 ): Promise<z.infer<typeof BrowserUseStatusSchema>> {
-  const health = await active.adapter.probeHealth();
+  const { grant } = active;
+  if (grant.kind !== "status" || grant.tool !== "browser_status") {
+    throw new StructuredToolError({ code: "FORBIDDEN", message: "缺少实例发现权限。" });
+  }
+  // Discovery is limited to the host-provided catalog. Never enumerate tabs or expose credentials.
   const { security } = active.adapter.getConfig();
   const toolPolicy = getBrowserUsePolicy();
-  const instanceStatus: BrowserInstanceStatus = {
-    id: active.instanceId,
+  const port = active.adapter.getBridgePort();
+  const instances: BrowserInstanceStatus[] = grant.instances.map((item) => ({
+    ...item,
     mode: "desktop-bridge",
     cdp: {
-      endpoint: health.endpoint,
-      ...(health.port !== undefined ? { port: health.port } : {}),
+      endpoint: active.adapter.getBridgeEndpoint(),
+      ...(port !== undefined ? { port } : {}),
       versionReachable: false,
-      listReachable: health.reachable,
+      listReachable: true,
     },
-    endpointReachable: health.reachable,
-    availableTabsCount: health.availableTabsCount,
+    endpointReachable: true,
     playwrightAttached: false,
-    profile: {
-      exists: false,
-      writable: false,
-    },
-    tracking: {
-      source: "missing",
-    },
-  };
+    profile: { exists: false, writable: false },
+    tracking: { source: "missing" },
+  }));
 
   return {
-    running: health.reachable,
-    endpointReachable: health.reachable,
-    availableTabsCount: health.availableTabsCount,
+    running: true,
+    endpointReachable: true,
+    availableTabsCount: instances.reduce((n, item) => n + (item.availableTabsCount ?? 0), 0),
     playwrightAttached: false,
     headless: false,
     mode: "desktop-bridge",
     activeSessions: [],
-    defaultInstanceId: active.instanceId,
-    primaryInstanceId: active.instanceId,
-    instances: [instanceStatus],
-    replyAuthorityKeysLoaded: getReplyAuthorityKeysLoaded(),
+    defaultInstanceId: grant.defaultInstanceId,
+    primaryInstanceId: grant.primaryInstanceId,
+    instances,
+    replyAuthorityKeysLoaded: false,
     visualCursorEnabled: isVisualCursorEnabled(),
     visualActivityEnabled: isVisualActivityEnabled(),
     security,
     toolPolicy,
     policyWarnings: collectBrowserUsePolicyWarnings({ browserSecurity: security, toolPolicy }),
-    effectiveEnvSources: collectEffectiveEnvSources(BROWSER_USE_DECLARED_ENV_KEYS),
+    effectiveEnvSources: {},
   };
 }
 
 export const browserStatus = defineTool({
   name: "browser_status",
-  description: "查询浏览器运行状态和活跃 session 信息",
+  description:
+    "查询浏览器运行状态和可用实例。内嵌模式仅列出当前获准实例，以 instances[].id 作为 browserInstance。实例名不代表网站登录身份。",
   input: z.object({}),
   output: BrowserUseStatusSchema,
   execute: async (_input, ctx) => {
@@ -97,21 +96,7 @@ export const browserStatus = defineTool({
       return await buildDesktopBridgeStatus(activeDesktop);
     }
     if (ctx.hostContext?.desktopBrowser !== undefined) {
-      const security = getDefaultBrowserSecurityConfig();
-      return await runWithDesktopBrowserContext(
-        {
-          desktopBrowser: ctx.hostContext.desktopBrowser,
-          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
-          ...(security !== undefined ? { security } : {}),
-        },
-        async () => {
-          const requestContext = getActiveDesktopBrowserRequest();
-          if (requestContext === undefined) {
-            throw new Error("Desktop Browser request context is unavailable.");
-          }
-          return await buildDesktopBridgeStatus(requestContext);
-        },
-      );
+      return await runDesktopTool(ctx, "observe", buildDesktopBridgeStatus);
     }
 
     const instancePool = getBrowserInstancePool();

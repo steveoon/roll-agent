@@ -1,6 +1,8 @@
 import * as z from "zod/v4";
 import { appOutputDescriptorSchema, appOutputResultSchema } from "./app-output.ts";
 export * from "./app-output.ts";
+export * from "./desktop-browser.ts";
+export * from "./desktop-browser-grant.ts";
 
 export const SUPPORTED_RUNTIME_PROTOCOL_VERSIONS_V11 = ["1.1", "1.0"] as const;
 export const SUPPORTED_RUNTIME_PROTOCOL_VERSIONS_V12 = [

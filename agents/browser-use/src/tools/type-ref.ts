@@ -62,6 +62,12 @@ export const typeRef = defineTool({
     const guard = assertBrowserActionAllowed(ctx, runtime, {
       action: "type",
       target: input.ref,
+      refTarget: {
+        pageId: page.targetId,
+        snapshotId: input.snapshotId,
+        text: input.text,
+        clear: input.clear,
+      },
       ...(input.browserActionApproval !== undefined
         ? { approval: input.browserActionApproval }
         : {}),

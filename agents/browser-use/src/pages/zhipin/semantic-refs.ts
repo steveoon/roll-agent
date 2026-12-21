@@ -1,9 +1,9 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { getCurrentBrowserBundle } from "../../runtime-holder.ts";
+import { getActiveDesktopBrowserRequest } from "../../desktop-browser-session.ts";
+import { getBrowserInstancePoolOrUndefined } from "../../runtime-holder.ts";
 
 export const ZHIPIN_CANDIDATE_REF_PREFIX = "@c" as const;
 export const ZHIPIN_RECOMMEND_JOB_REF_PREFIX = "@j" as const;
-const LEGACY_SEMANTIC_REF_SCOPE = "legacy";
+const LEGACY_SEMANTIC_REF_SCOPE = {};
 
 export const ZHIPIN_CANDIDATE_REF_PATTERN = /^@?c([1-9]\d*)$/i;
 export const ZHIPIN_RECOMMEND_JOB_REF_PATTERN = /^@?j([1-9]\d*)$/i;
@@ -29,12 +29,13 @@ export interface ZhipinRecommendJobRefTarget extends ZhipinRecommendJobRefSource
   readonly jobRef: string;
 }
 
-let latestCandidateRefTargetsByScope = new Map<string, Map<string, ZhipinCandidateRefTarget>>();
-let latestRecommendJobRefTargetsByScope = new Map<
-  string,
+// Each Desktop context manager belongs to one trusted scopeKey. Weak keys let its
+// cached targets expire with the session LRU, even if the same key is later reopened.
+let latestCandidateRefTargetsByScope = new WeakMap<object, Map<string, ZhipinCandidateRefTarget>>();
+let latestRecommendJobRefTargetsByScope = new WeakMap<
+  object,
   Map<string, ZhipinRecommendJobRefTarget>
 >();
-const semanticRefScopeForTests = new AsyncLocalStorage<string | undefined>();
 
 export function buildZhipinCandidateRef(index: number): string {
   if (!Number.isInteger(index) || index < 0) {
@@ -128,15 +129,11 @@ export function rememberZhipinRecommendJobRefs(
 }
 
 export function clearZhipinCandidateRefsForTests(): void {
-  latestCandidateRefTargetsByScope = new Map();
+  latestCandidateRefTargetsByScope = new WeakMap();
 }
 
 export function clearZhipinRecommendJobRefsForTests(): void {
-  latestRecommendJobRefTargetsByScope = new Map();
-}
-
-export function runWithZhipinSemanticRefScopeForTests<T>(scope: string, run: () => T): T {
-  return semanticRefScopeForTests.run(scope, run);
+  latestRecommendJobRefTargetsByScope = new WeakMap();
 }
 
 export function resolveZhipinCandidateRefTarget(candidateRef: string): ZhipinCandidateRefTarget {
@@ -146,13 +143,13 @@ export function resolveZhipinCandidateRefTarget(candidateRef: string): ZhipinCan
   }
 
   const normalizedRef = buildZhipinCandidateRef(index);
-  return (
-    latestCandidateRefTargetsByScope.get(getCurrentSemanticRefScope())?.get(normalizedRef) ?? {
-      index,
-      candidateRef: normalizedRef,
-      candidateId: "",
-    }
-  );
+  const target = latestCandidateRefTargetsByScope
+    .get(getCurrentSemanticRefScope())
+    ?.get(normalizedRef);
+  if (!target || (!target.candidateId.trim() && !target.name?.trim())) {
+    throw new Error(`候选人引用 ${normalizedRef} 已过期，请先调用 zhipin_get_candidate_list`);
+  }
+  return target;
 }
 
 export function resolveZhipinRecommendJobRefTarget(jobRef: string): ZhipinRecommendJobRefTarget {
@@ -165,7 +162,7 @@ export function resolveZhipinRecommendJobRefTarget(jobRef: string): ZhipinRecomm
   const target = latestRecommendJobRefTargetsByScope
     .get(getCurrentSemanticRefScope())
     ?.get(normalizedRef);
-  if (target === undefined) {
+  if (!target || (!target.value.trim() && !target.label.trim())) {
     throw new Error(`岗位引用 ${normalizedRef} 已过期，请先调用 zhipin_list_recommend_jobs`);
   }
 
@@ -176,25 +173,29 @@ export function resolveZhipinCandidateTargets(input: {
   readonly indices?: readonly number[] | undefined;
   readonly candidateRefs?: readonly string[] | undefined;
 }): ZhipinCandidateRefTarget[] {
-  const resolved: ZhipinCandidateRefTarget[] = [];
-
-  for (const index of input.indices ?? []) {
-    resolved.push({
-      index: resolveZhipinCandidateIndex({ index }),
-      candidateRef: buildZhipinCandidateRef(index),
-      candidateId: "",
-    });
-  }
-
+  // Virtual lists can reuse one DOM position for multiple distinct identities.
+  // Resolve refs first so a bare index can never discard an identity check.
+  const targets = new Map<string, ZhipinCandidateRefTarget>();
+  const referencedIndices = new Set<number>();
   for (const candidateRef of input.candidateRefs ?? []) {
-    resolved.push(resolveZhipinCandidateRefTarget(candidateRef));
+    const target = resolveZhipinCandidateRefTarget(candidateRef);
+    targets.set(target.candidateRef, target);
+    referencedIndices.add(target.index);
   }
-
-  if (resolved.length === 0) {
+  for (const index of new Set(input.indices)) {
+    if (referencedIndices.has(index)) continue;
+    const candidateRef = buildZhipinCandidateRef(index);
+    if (targets.has(candidateRef)) {
+      throw new Error(
+        `索引 ${index} 与候选人引用 ${candidateRef} 冲突，请重新获取列表并只传 candidateRefs`,
+      );
+    }
+    targets.set(candidateRef, { index, candidateRef, candidateId: "" });
+  }
+  if (targets.size === 0) {
     throw new Error("必须提供 indices 或 candidateRefs");
   }
-
-  return dedupeZhipinCandidateTargets(resolved);
+  return [...targets.values()];
 }
 
 export function isZhipinCandidateTargetCurrent(
@@ -209,42 +210,25 @@ export function isZhipinCandidateTargetCurrent(
     return false;
   }
 
-  if (target.candidateId.length > 0 && current.candidateId.length > 0) {
+  if (target.candidateId.trim()) {
     return target.candidateId === current.candidateId;
   }
 
-  if (target.name && current.name && current.name.length > 0) {
-    return normalizeCandidateName(target.name) === normalizeCandidateName(current.name);
+  if (target.name?.trim()) {
+    return normalizeCandidateName(target.name) === normalizeCandidateName(current.name ?? "");
   }
 
   return true;
-}
-
-function dedupeZhipinCandidateTargets(
-  targets: readonly ZhipinCandidateRefTarget[],
-): ZhipinCandidateRefTarget[] {
-  const targetsByRef = new Map<string, ZhipinCandidateRefTarget>();
-  for (const target of targets) {
-    if (!targetsByRef.has(target.candidateRef)) {
-      targetsByRef.set(target.candidateRef, target);
-    }
-  }
-  return [...targetsByRef.values()];
 }
 
 function normalizeCandidateName(name: string): string {
   return name.trim().toLocaleLowerCase("zh-CN");
 }
 
-function getCurrentSemanticRefScope(): string {
-  const testScope = semanticRefScopeForTests.getStore();
-  if (testScope !== undefined) {
-    return testScope;
-  }
-
-  try {
-    return getCurrentBrowserBundle().id;
-  } catch {
-    return LEGACY_SEMANTIC_REF_SCOPE;
-  }
+function getCurrentSemanticRefScope(): object {
+  return (
+    getActiveDesktopBrowserRequest()?.contextManager ??
+    getBrowserInstancePoolOrUndefined()?.getBundle().contextManager ??
+    LEGACY_SEMANTIC_REF_SCOPE
+  );
 }

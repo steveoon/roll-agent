@@ -454,6 +454,111 @@ function toolThenDoneModel(toolName: string, input: unknown): MockLanguageModelV
   });
 }
 
+test("ConversationEngine rejects invalid explicit Desktop credentials at construction", () => {
+  for (const desktopBrowserBridge of [
+    { bridgeUrl: "http://localhost", authToken: " " },
+    {
+      bridgeUrl: "https://remote.example",
+      authToken: "secret",
+    },
+  ]) {
+    assert.throws(
+      () =>
+        createEngine({
+          config: runtimeFixtureConfig({}),
+          model: new MockLanguageModelV4({}),
+          sources: [],
+          desktopBrowserBridge,
+        }),
+      /Invalid Desktop Browser/,
+    );
+  }
+});
+
+test("ConversationEngine pins getter-backed Desktop authorization to its live session and keeps both tokens out of history", async (t) => {
+  const dir = tempDir();
+  const store = new ThreadStore(dir);
+  const bridgeUrl = "http://127.0.0.1:4000";
+  class HostBridge {
+    token = "host-secret";
+    get bridgeUrl() {
+      return bridgeUrl;
+    }
+    get authToken() {
+      return this.token;
+    }
+  }
+  const desktopBrowserBridge = new HostBridge();
+  const calls: unknown[] = [];
+  const requests: Request[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    requests.push(new Request(url, init));
+    return init.method === "DELETE"
+      ? new Response(null, { status: 204 })
+      : Response.json({ mode: "embedded", authToken: "roll-call-v1.engine" });
+  });
+  const engine = createEngine({
+    config: runtimeFixtureConfig({}),
+    model: toolThenDoneModel("browser-use-agent__browser_status", {}),
+    store,
+    desktopBrowserBridge,
+    policy: { check: () => ({ action: "allow" }) },
+    sources: [
+      {
+        agentName: "browser-use-agent",
+        client: {
+          callTool: async (request) => {
+            calls.push(request);
+            return { content: [{ type: "text", text: "visible result" }] };
+          },
+        },
+        tools: [
+          {
+            tool: { name: "browser_status", inputSchema: { type: "object", properties: {} } },
+            annotations: undefined,
+          },
+        ],
+      },
+    ],
+  });
+  try {
+    desktopBrowserBridge.token = "changed-after-construction";
+    const session = await engine.createSession();
+    const events: SessionEvent[] = [];
+    for await (const event of session.send("check browser", { turnId: "turn-A" })) {
+      events.push(event);
+    }
+    assert.deepEqual(
+      requests.map((request) => [request.method, request.headers.get("authorization")]),
+      [
+        ["POST", "Bearer host-secret"],
+        ["DELETE", "Bearer roll-call-v1.engine"],
+      ],
+    );
+    assert.deepEqual(calls, [
+      {
+        name: "browser_status",
+        arguments: {},
+        _meta: {
+          "roll/desktopBrowser": {
+            bridgeUrl,
+            authToken: "roll-call-v1.engine",
+            threadId: session.id,
+            turnId: "turn-A",
+          },
+        },
+      },
+    ]);
+    const history = JSON.stringify(store.getMessages(session.id));
+    assert.match(history, /visible result/);
+    assert.doesNotMatch(history + JSON.stringify(events), /host-secret|roll-call-v1/);
+  } finally {
+    await engine.dispose();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function engineTextStep(text: string): LanguageModelV4StreamPart[] {
   return [
     { type: "stream-start", warnings: [] },

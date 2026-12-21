@@ -4,6 +4,13 @@ import { executeWithToolApproval } from "./tool-approval-continuation.ts";
 import type { ApprovalRequest, ToolBridgeContext } from "./build-tools.ts";
 import type { AgentTool } from "../tool-contracts/agent-types.ts";
 
+const credential = {
+  type: "object",
+  properties: { id: { type: "string" } },
+  required: ["id"],
+  additionalProperties: false,
+};
+
 const agentTool: AgentTool = {
   name: "execute_program",
   inputSchema: {
@@ -13,18 +20,9 @@ const agentTool: AgentTool = {
     properties: {
       source: { type: "string" },
       args: { type: "object" },
-      scriptApproval: {
-        type: "object",
-        properties: { id: { type: "string" } },
-        required: ["id"],
-        additionalProperties: false,
-      },
-      toolActionApproval: {
-        type: "object",
-        properties: { id: { type: "string" } },
-        required: ["id"],
-        additionalProperties: false,
-      },
+      scriptApproval: credential,
+      toolActionApproval: credential,
+      browserActionApproval: credential,
     },
   },
 };
@@ -143,7 +141,8 @@ test("malicious retry arguments, mismatched tokens/tools and expired credentials
     { ...base, expiresAt: new Date(0).toISOString() },
   ]) {
     const target = fixture({ first: challenge({ approvalRequest }) });
-    await target.run();
+    const result = await target.run();
+    assert.doesNotMatch(JSON.stringify(result), /token-one|other-token/);
     assert.equal(target.calls.length, 1);
     assert.equal(target.approvals.length, 0);
   }
@@ -160,12 +159,13 @@ test("preflight prevents adding a credential field absent from the actual tool s
       },
     },
   });
-  await target.run();
+  const result = await target.run();
+  assert.doesNotMatch(JSON.stringify(result), /token-one/);
   assert.equal(target.calls.length, 1);
   assert.equal(target.approvals.length, 0);
 });
 
-test("a second challenge or partial error is returned without another prompt or retry", async () => {
+test("a second challenge is redacted and partial errors never trigger another prompt or retry", async () => {
   for (const second of [
     challenge(),
     {
@@ -174,7 +174,9 @@ test("a second challenge or partial error is returned without another prompt or 
     },
   ]) {
     const target = fixture({ second });
-    assert.equal((await target.run()).outcome.kind, "tool_failed");
+    const result = await target.run();
+    assert.equal(result.outcome.kind, "tool_failed");
+    assert.doesNotMatch(JSON.stringify(result), /token-one/);
     assert.equal(target.calls.length, 2);
     assert.equal(target.approvals.length, 1);
   }
@@ -234,17 +236,28 @@ test("cancellation while waiting releases the wait and late approval never retri
   assert.equal(target.calls.length, 1);
 });
 
-test("toolActionApproval supports the same generic one-time continuation", async () => {
-  const target = fixture({
-    first: challenge({
-      approvalRequest: {
-        id: "token-one",
-        tool: "execute_program",
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
-        retryInput: { toolActionApproval: { id: "token-one" } },
-      },
-    }),
+for (const field of ["toolActionApproval", "browserActionApproval"]) {
+  test(`${field} supports a private one-time continuation`, async () => {
+    const target = fixture({
+      first: challenge({
+        approvalRequest: {
+          id: "token-one",
+          tool: "execute_program",
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          retryInput: { [field]: { id: "token-one" } },
+        },
+      }),
+    });
+    const result = await target.run();
+    assert.equal(result.outcome.kind, "success");
+    assert.deepEqual(
+      target.approvals.map((request) => request.input),
+      [target.input],
+    );
+    assert.doesNotMatch(JSON.stringify([result, target.approvals]), /token-one/);
+    assert.deepEqual(target.calls, [
+      target.input,
+      { ...target.input, [field]: { id: "token-one" } },
+    ]);
   });
-  assert.equal((await target.run()).outcome.kind, "success");
-  assert.deepEqual(target.calls[1], { ...target.input, toolActionApproval: { id: "token-one" } });
-});
+}

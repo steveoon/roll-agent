@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AgentLogger } from "@roll-agent/sdk";
+import { isDesktopBrowserMode } from "../desktop-browser-session.ts";
 import {
   isConfiguredMultiBrowserInstancePool,
   resolveRecruitmentTrackingAgentId,
@@ -112,14 +113,25 @@ function resolveRecruitmentAgentId(
     return agentId;
   }
 
-  if (isConfiguredMultiBrowserInstancePool()) {
+  if (isDesktopBrowserMode()) {
+    warnOnce(
+      logger,
+      "missing-desktop-tracking",
+      "Recruitment event skipped: Desktop Bridge must provide trackingAgentId on the authorized instance.",
+    );
+  } else if (isConfiguredMultiBrowserInstancePool()) {
     warnOnce(
       logger,
       "missing-instance-tracking",
       "Recruitment event skipped: select a browserInstance, configure tracking-agent-id on the active browser instance, or set RECRUITMENT_EVENTS_DEFAULT_AGENT_ID.",
     );
+  } else {
+    warnOnce(
+      logger,
+      "missing-required-config",
+      "Recruitment events tracking is enabled by default; require RECRUITMENT_EVENTS_DEFAULT_AGENT_ID.",
+    );
   }
-
   return undefined;
 }
 
@@ -172,7 +184,6 @@ async function postRecruitmentEvent(
     return;
   }
 
-  const agentId = resolveRecruitmentAgentId(config, logger);
   if (config.apiToken === undefined) {
     warnOnce(
       logger,
@@ -182,16 +193,9 @@ async function postRecruitmentEvent(
     return;
   }
 
-  if (agentId === undefined) {
-    if (!isConfiguredMultiBrowserInstancePool()) {
-      warnOnce(
-        logger,
-        "missing-required-config",
-        "Recruitment events tracking is enabled by default; require RECRUITMENT_EVENTS_DEFAULT_AGENT_ID.",
-      );
-    }
-    return;
-  }
+  // Capture the authorized identity and serialize the event before the first await.
+  const agentId = resolveRecruitmentAgentId(config, logger);
+  if (agentId === undefined) return;
 
   const payload = {
     events: [

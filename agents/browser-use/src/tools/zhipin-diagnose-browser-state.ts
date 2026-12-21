@@ -1467,7 +1467,7 @@ export const zhipinDiagnoseBrowserState = defineTool({
 
     if (requestedPhase === "resume-canvas") {
       const resumePhase = await measurePhase("resume-canvas", async () => {
-        const nativePage = await openZhipinNativePagePort({ skipRiskGate: true });
+        const nativePage = await openZhipinNativePagePort({ diagnosticTargetId: target.targetId });
         try {
           const dialogState = await nativePage.waitForResumeDialog(1_000);
           const geometry = dialogState.canvasReady

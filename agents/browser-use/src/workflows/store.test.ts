@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import { WorkflowStore, type WorkflowDraftInput } from "./store.ts";
 
 const draft: WorkflowDraftInput = {
@@ -106,4 +108,84 @@ test("reject traversal, symlinks and modified immutable contents", async (t) => 
   await rm(path);
   await symlink(join(root, "external.json"), path);
   await assert.rejects(store.getVersion(draft.id, version.version));
+});
+
+test("an explicit workflow directory must be usable, absolute and never silently fall back", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "roll-workflow-config-"));
+  t.after(async () => await rm(root, { recursive: true, force: true }));
+  const store = await WorkflowStore.fromEnvironment({
+    BROWSER_WORKFLOW_ROOT: join(root, "private-dir"),
+  });
+  await assert.rejects(store.getVersion(draft.id, "0".repeat(64)), (error) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /ENOENT/);
+    assert.doesNotMatch(error.message, /private-dir/);
+    return true;
+  });
+  const file = join(root, "private-config");
+  await writeFile(file, "");
+  const link = join(root, "private-link");
+  await symlink(root, link, "junction");
+  for (const invalid of ["", "private-relative", "~/private-root", file, link]) {
+    await assert.rejects(
+      WorkflowStore.fromEnvironment({ BROWSER_WORKFLOW_ROOT: invalid }),
+      (error) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /BROWSER_WORKFLOW_ROOT/);
+        assert.doesNotMatch(error.message, /private/);
+        return true;
+      },
+    );
+  }
+});
+
+async function listInWorker(home: string, root?: string): Promise<unknown> {
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [
+      "--experimental-strip-types",
+      "--input-type=module",
+      "--eval",
+      `
+        import { bootstrapBrowserUseAgent } from "./startup.ts";
+        import { browserWorkflowList } from "./tools/browser-workflows.ts";
+        import { shutdownRuntime } from "./runtime-holder.ts";
+        const logger = { debug() {}, info() {}, warn() {}, error() {} };
+        await bootstrapBrowserUseAgent({ logger });
+        process.env.BROWSER_WORKFLOW_ROOT = "changed-after-startup";
+        const result = await browserWorkflowList.execute({ url: "https://example.com/search" }, { logger });
+        process.stdout.write(JSON.stringify(result.workflows.map(item => item.version)));
+        await shutdownRuntime();
+      `,
+    ],
+    {
+      cwd: join(import.meta.dirname, ".."),
+      env: {
+        HOME: home,
+        USERPROFILE: home,
+        ...(root === undefined ? {} : { BROWSER_WORKFLOW_ROOT: root }),
+      },
+    },
+  );
+  return JSON.parse(stdout);
+}
+
+test("isolated workers share the user's CLI library through startup config, independently of worker lifetime", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "roll-workflow-user-"));
+  t.after(async () => await rm(home, { recursive: true, force: true }));
+  const root = join(home, ".roll-agent", "browser", "workflows");
+  const store = new WorkflowStore({ root });
+  const workerA = await mkdtemp(join(home, "a-"));
+  const workerB = await mkdtemp(join(home, "b-"));
+  const { version } = await store.saveDraft(draft);
+  await store.recordValidation(draft.id, version, receipt);
+  await store.setStatus(draft.id, version, "active");
+  assert.deepEqual(await listInWorker(home), [version]);
+  assert.deepEqual(await listInWorker(workerA, root), [version]);
+  assert.deepEqual(await readdir(workerA), []);
+  await rm(workerA, { recursive: true });
+  assert.deepEqual(await listInWorker(workerB, root), [version]);
+  assert.deepEqual(await listInWorker(workerB), []);
+  await store.setStatus(draft.id, version, "suspended");
+  assert.deepEqual(await listInWorker(workerB, root), []);
 });

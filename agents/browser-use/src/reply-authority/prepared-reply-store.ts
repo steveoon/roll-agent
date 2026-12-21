@@ -7,6 +7,7 @@ import {
   type PreparedReplyOption,
 } from "./prepared-reply-decision.ts";
 import type { PreparedReplyJudgeContext } from "./prepared-reply-judge-context.ts";
+import { browserOperationKey } from "../browser-operation-key.ts";
 
 export { PreparedReplyOptionValues };
 export type { PreparedReplyOption };
@@ -78,9 +79,9 @@ export type PreparedReplyJudgementUpdateResult = PreparedReplyConsumeResult;
 let preparedReplies = new Map<string, StoredPreparedReply>();
 
 function pruneExpiredPreparedReplies(nowSeconds: number): void {
-  for (const [preparedReplyId, record] of preparedReplies) {
+  for (const [key, record] of preparedReplies) {
     if (record.expiresAt <= nowSeconds) {
-      preparedReplies.delete(preparedReplyId);
+      preparedReplies.delete(key);
     }
   }
 }
@@ -99,7 +100,7 @@ export function savePreparedReply(
     preparedReplyId,
     ...input,
   };
-  preparedReplies.set(preparedReplyId, { ...record, consumed: false });
+  preparedReplies.set(browserOperationKey(preparedReplyId), { ...record, consumed: false });
   return record;
 }
 
@@ -107,41 +108,28 @@ export function consumePreparedReply(
   preparedReplyId: string,
   nowSeconds = Math.floor(Date.now() / 1000),
 ): PreparedReplyConsumeResult {
-  const record = preparedReplies.get(preparedReplyId);
-  if (record === undefined) {
-    pruneExpiredPreparedReplies(nowSeconds);
-    return { ok: false, reason: "not_found" };
-  }
-
-  if (record.expiresAt <= nowSeconds) {
-    preparedReplies.delete(preparedReplyId);
-    pruneExpiredPreparedReplies(nowSeconds);
-    return { ok: false, reason: "expired" };
-  }
-
-  if (record.consumed) {
-    return { ok: false, reason: "consumed" };
-  }
-
-  preparedReplies.set(preparedReplyId, { ...record, consumed: true });
-  return {
-    ok: true,
-    record: toPreparedReplyRecord(record),
-  };
+  const inspected = inspectPreparedReply(preparedReplyId, nowSeconds);
+  if (!inspected.ok) return inspected;
+  preparedReplies.set(browserOperationKey(preparedReplyId), {
+    ...inspected.record,
+    consumed: true,
+  });
+  return inspected;
 }
 
 export function inspectPreparedReply(
   preparedReplyId: string,
   nowSeconds = Math.floor(Date.now() / 1000),
 ): PreparedReplyInspectResult {
-  const record = preparedReplies.get(preparedReplyId);
+  const key = browserOperationKey(preparedReplyId);
+  const record = preparedReplies.get(key);
   if (record === undefined) {
     pruneExpiredPreparedReplies(nowSeconds);
     return { ok: false, reason: "not_found" };
   }
 
   if (record.expiresAt <= nowSeconds) {
-    preparedReplies.delete(preparedReplyId);
+    preparedReplies.delete(key);
     pruneExpiredPreparedReplies(nowSeconds);
     return { ok: false, reason: "expired" };
   }
@@ -166,15 +154,9 @@ export function setPreparedReplyJudgement(
     return inspected;
   }
 
-  const stored = preparedReplies.get(preparedReplyId);
-  if (stored === undefined) {
-    return { ok: false, reason: "not_found" };
-  }
-  preparedReplies.set(preparedReplyId, { ...stored, judgement });
-  return {
-    ok: true,
-    record: toPreparedReplyRecord({ ...stored, judgement }),
-  };
+  const record = { ...inspected.record, judgement };
+  preparedReplies.set(browserOperationKey(preparedReplyId), { ...record, consumed: false });
+  return { ok: true, record };
 }
 
 function toPreparedReplyRecord(record: StoredPreparedReply): PreparedReplyRecord {

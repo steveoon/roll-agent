@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { afterEach, describe, it } from "node:test";
-import { BrowserRuntimeConfigSchema, DESKTOP_BRIDGE_ERROR_CODES } from "@roll-agent/browser";
+import {
+  BrowserRuntimeConfigSchema,
+  DesktopBridgeAdapter,
+  DESKTOP_BRIDGE_ERROR_CODES,
+} from "@roll-agent/browser";
 import {
   StructuredToolError,
   defineTool,
@@ -16,6 +21,7 @@ import { browserElementRefStore } from "./element-ref-store.ts";
 import { getRuntime, setRuntimeStateForTests } from "./runtime-holder.ts";
 import { BrowserInstancePool } from "./browser-instance-pool.ts";
 import { withBrowserInstanceInput } from "./tools/browser-instance-input.ts";
+import { browserWorkflowList } from "./tools/browser-workflows.ts";
 import { browserStatus } from "./tools/browser-status.ts";
 import { browserStop } from "./tools/browser-stop.ts";
 import { listPages } from "./tools/list-pages.ts";
@@ -26,6 +32,7 @@ import { openPlatform } from "./tools/open-platform.ts";
 import { attachBrowserSession } from "./tools/attach-browser-session.ts";
 import { yupaoReadMessages } from "./tools/yupao-read-messages.ts";
 import { yupaoSendReply } from "./tools/yupao-send-reply.ts";
+import { zhipinDiagnoseBrowserState } from "./tools/zhipin-diagnose-browser-state.ts";
 import { zhipinReadMessages } from "./tools/zhipin-read-messages.ts";
 import { zhipinOpenChatPage } from "./tools/zhipin-open-chat-page.ts";
 
@@ -146,7 +153,7 @@ class LocalMockDesktopBrowserBridge {
   readonly tabsExtrasByThread = new Map<string, Record<string, unknown>>();
   readonly revokedTabIdsByThread = new Map<string, Set<string>>();
   readonly sockets = new Set<Socket>();
-  readonly authToken: string;
+  private readonly grants = new Map<string, { threadId: string; turnId: string; grant: object }>();
   onCdpCommand?:
     | ((
         cmd: RecordedBridgeCdpCommand & { readonly id: number },
@@ -157,8 +164,51 @@ class LocalMockDesktopBrowserBridge {
   private server: Server | undefined;
   private bridgeUrl = "";
 
-  constructor(authToken = "integration-bridge-token") {
-    this.authToken = authToken;
+  turn(threadId: string, turnId: string) {
+    return (
+      { name: tool }: { name: string },
+      options: {
+        browserInstance?: string;
+        bindingId?: string;
+        pageId?: string;
+        phase?: string;
+        signal?: AbortSignal;
+      } = {},
+    ): AgentContext => {
+      const { browserInstance, pageId, phase, signal } = options;
+      const instanceId = browserInstance ?? threadId;
+      const common = { tool, scopeId: "host" };
+      const grant =
+        tool === "browser_status"
+          ? {
+              ...common,
+              kind: "status",
+              instances: [
+                {
+                  id: instanceId,
+                  availableTabsCount: this.getThreadAuthorizedTabs(threadId).length,
+                },
+              ],
+            }
+          : tool === "browser_workflow_list"
+            ? { ...common, kind: "global" }
+            : {
+                ...common,
+                kind: "instance",
+                instanceId,
+                browserInstance,
+                pageId,
+                phase,
+                resourceId: `partition-${instanceId}`,
+                bindingId: options.bindingId ?? `task-${instanceId}`,
+                ...(tool.startsWith("zhipin_") || tool === "open_platform"
+                  ? { platform: "zhipin" }
+                  : {}),
+              };
+      const authToken = `roll-call-v1.test-${this.grants.size}`;
+      this.grants.set(`Bearer ${authToken}`, { threadId, turnId, grant });
+      return createDesktopCtx({ bridgeUrl: this.url, authToken, threadId, turnId }, signal);
+    };
   }
 
   get url(): string {
@@ -288,9 +338,16 @@ class LocalMockDesktopBrowserBridge {
       ...(body !== undefined ? { body } : {}),
     });
 
-    if (authorization !== `Bearer ${this.authToken}` || !threadId) {
+    const ticket = this.grants.get(authorization ?? "");
+    if (!ticket || !threadId || ticket.threadId !== threadId || ticket.turnId !== turnId) {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ code: "UNAUTHORIZED", message: "Unauthorized bridge request" }));
+      return;
+    }
+
+    if (method === "GET" && path === "/v1/browser-calls/current") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(ticket.grant));
       return;
     }
 
@@ -325,7 +382,15 @@ class LocalMockDesktopBrowserBridge {
       );
       const url = typeof payload["url"] === "string" ? payload["url"] : "about:blank";
       const newTabId = `tab-opened-${String(this.allHostTabs.size + 1)}`;
-      const created: MockTabState = { tabId: newTabId, url, title: `Opened ${url}`, active: false };
+      const boundPrimary = !this.boundPrimaryTabIdByThread.has(threadId);
+      if (boundPrimary) this.boundPrimaryTabIdByThread.set(threadId, newTabId);
+      const created: MockTabState = {
+        boundPrimary,
+        tabId: newTabId,
+        url,
+        title: `Opened ${url}`,
+        active: false,
+      };
       this.allHostTabs.set(newTabId, created);
       const currentIds = this.authorizedTabIdsByThread.get(threadId) ?? [];
       this.authorizedTabIdsByThread.set(threadId, [...currentIds, newTabId]);
@@ -404,7 +469,14 @@ class LocalMockDesktopBrowserBridge {
     const turnId =
       typeof req.headers["x-roll-turn-id"] === "string" ? req.headers["x-roll-turn-id"] : undefined;
 
-    if (!match?.[1] || authorization !== `Bearer ${this.authToken}` || !threadId) {
+    const ticket = this.grants.get(authorization ?? "");
+    if (
+      !match?.[1] ||
+      !threadId ||
+      !ticket ||
+      ticket.threadId !== threadId ||
+      ticket.turnId !== turnId
+    ) {
       const body = JSON.stringify({ code: "UNAUTHORIZED", message: "Unauthorized WS" });
       socket.write(
         `HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\nConnection: close\r\n\r\n${body}`,
@@ -702,14 +774,9 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
       startRuntime: false,
       serializePageOps: false,
     });
-    const ctx = createDesktopCtx({
-      bridgeUrl: bridge.url,
-      authToken: bridge.authToken,
-      threadId: "thread-status",
-      turnId: "turn-1",
-    });
+    const ctx = bridge.turn("thread-status", "turn-1");
 
-    const status = (await wrappedStatus.execute({} as never, ctx)) as Awaited<
+    const status = (await wrappedStatus.execute({} as never, ctx(wrappedStatus))) as Awaited<
       ReturnType<typeof browserStatus.execute>
     >;
 
@@ -721,10 +788,34 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
     assert.equal(status.playwrightAttached, false);
     assert.equal(status.instances[0]?.cdp.versionReachable, false);
     assert.equal(status.instances[0]?.cdp.listReachable, true);
-    assert.equal(
-      bridge.httpRequests.some((r) => r.path.includes("/json/version")),
-      false,
+    const global = withBrowserInstanceInput({
+      ...browserWorkflowList,
+      execute: async () => ({ workflows: [] }),
+    });
+    assert.deepEqual(await global.execute({ url: "https://example.org" } as never, ctx(global)), {
+      workflows: [],
+    });
+    assert.deepEqual(
+      bridge.httpRequests.map((r) => r.path),
+      ["/v1/browser-calls/current", "/v1/browser-calls/current"],
     );
+    assert.equal(new Set(bridge.httpRequests.map((r) => r.authorization)).size, 2);
+  });
+
+  it("rejects host credentials without contacting the bridge", async () => {
+    bridge = new LocalMockDesktopBrowserBridge();
+    await bridge.start();
+    const ctx = createDesktopCtx({
+      bridgeUrl: bridge.url,
+      authToken: "legacy-host",
+      threadId: "t",
+      turnId: "turn",
+    });
+    await assert.rejects(
+      withBrowserInstanceInput(browserStatus).execute({} as never, ctx),
+      StructuredToolError,
+    );
+    assert.equal(bridge.httpRequests.length, 0);
   });
 
   it("(c) enforces single-tab authorization isolation between same-URL tabs A and B", async () => {
@@ -775,14 +866,9 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
     const wrappedSnapshot = withBrowserInstanceInput(browserSnapshot);
     const wrappedRead = withBrowserInstanceInput(zhipinReadMessages);
 
-    const ctx = createDesktopCtx({
-      bridgeUrl: bridge.url,
-      authToken: bridge.authToken,
-      threadId: "thread-single",
-      turnId: "turn-single-1",
-    });
+    const ctx = bridge.turn("thread-single", "turn-single-1");
 
-    const listed = (await wrappedList.execute({} as never, ctx)) as Awaited<
+    const listed = (await wrappedList.execute({} as never, ctx(wrappedList))) as Awaited<
       ReturnType<typeof listPages.execute>
     >;
     assert.deepEqual(
@@ -793,7 +879,7 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
 
     const readResult = (await wrappedRead.execute(
       { onlyUnread: false, autoScroll: false, maxScrolls: 0, sortBy: "time" } as never,
-      ctx,
+      ctx(wrappedRead),
     )) as Awaited<ReturnType<typeof zhipinReadMessages.execute>>;
     assert.equal(readResult.success, true);
     assert.deepEqual(
@@ -803,12 +889,158 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
 
     // 显式试图访问未授权页签 B 必须被拒绝
     await assert.rejects(
-      () => wrappedSnapshot.execute({ pageId: "tab-b", interactiveOnly: true } as never, ctx),
-      /not found/i,
+      () =>
+        wrappedSnapshot.execute(
+          { pageId: "tab-b", interactiveOnly: true } as never,
+          ctx(wrappedSnapshot, { pageId: "tab-b" }),
+        ),
+      (error) =>
+        error instanceof StructuredToolError &&
+        error.payload.code === DESKTOP_BRIDGE_ERROR_CODES.tabNotFound,
     );
 
     // 未授权的 tab-b 从头到尾收到 0 次 CDP 命令
     assert.equal(bridge.cdpCommands.filter((c) => c.tabId === "tab-b").length, 0);
+  });
+
+  it("resume-canvas probes only the authorized explicit page, not the bound primary", async () => {
+    const host = new LocalMockDesktopBrowserBridge();
+    bridge = host;
+    await host.start();
+    const threadId = "diagnose";
+    const turnId = "turn";
+    for (const tabId of ["A", "B"]) {
+      host.registerHostTab({ tabId, title: "Boss", url: "https://www.zhipin.com/web/chat/index" });
+    }
+    host.authorizeThreadTabs(threadId, ["A", "B"], "A");
+    host.onCdpCommand = ({ method }) =>
+      method === "Runtime.evaluate"
+        ? {
+            result: {
+              type: "object",
+              value: {
+                dialogVisible: true,
+                iframeFound: true,
+                iframeVisible: true,
+                canvasReady: true,
+              },
+            },
+          }
+        : undefined;
+    const tool = withBrowserInstanceInput(zhipinDiagnoseBrowserState, { serializePageOps: false });
+    const ctx = host.turn(threadId, turnId)(tool, {
+      browserInstance: "boss",
+      pageId: "B",
+      phase: "resume-canvas",
+    });
+    const input = tool.input.parse({
+      browserInstance: "boss",
+      phase: "resume-canvas",
+      targetPageId: "B",
+    });
+    const result = (await tool.execute(input as never, ctx)) as Awaited<
+      ReturnType<typeof zhipinDiagnoseBrowserState.execute>
+    >;
+    assert.equal(result.success, true);
+    assert.equal(result.targetPage?.pageId, "B");
+    assert.ok(host.cdpCommands.some((c) => c.method === "Runtime.evaluate"));
+    assert.deepEqual([...new Set(host.cdpCommands.map((c) => c.tabId))], ["B"]);
+  });
+
+  it("consumes one navigation approval when opening a new ordinary tab with fresh per-call grants", async () => {
+    const host = new LocalMockDesktopBrowserBridge();
+    bridge = host;
+    await host.start();
+    const tool = withBrowserInstanceInput(navigateActiveTab);
+    const issue = host.turn("new-tab", "turn");
+    const ctx = issue(tool);
+    setRuntimeStateForTests({
+      runtime: new DesktopBridgeAdapter({
+        ...ctx.hostContext!.desktopBrowser!,
+        security: BrowserRuntimeConfigSchema.parse({ security: { actionPolicy: "confirm" } })
+          .security,
+      }),
+    });
+    const url = "https://example.org/";
+    let id: string | undefined;
+    await assert.rejects(tool.execute({ url } as never, ctx), (error) => {
+      assert.ok(error instanceof StructuredToolError);
+      assert.equal(error.payload.code, "needs_confirmation");
+      const request = error.payload.details?.["approvalRequest"];
+      assert.ok(
+        request && typeof request === "object" && "id" in request && typeof request.id === "string",
+      );
+      id = request.id;
+      return true;
+    });
+    assert.ok(id);
+    assert.deepEqual(
+      host.httpRequests.map((r) => r.path),
+      ["/v1/browser-calls/current"],
+    );
+    const result = (await tool.execute(
+      { url, browserActionApproval: { id } } as never,
+      issue(tool),
+    )) as Awaited<ReturnType<typeof navigateActiveTab.execute>>;
+    assert.equal(result.success, true);
+    const posts = host.httpRequests.filter((r) => r.method === "POST");
+    assert.deepEqual(
+      posts.map((r) => [r.path, r.body]),
+      [["/v1/tabs", { url }]],
+    );
+  });
+
+  it("resumes the original scoped target across A → B → A and stops when it closes", async () => {
+    const host = new LocalMockDesktopBrowserBridge();
+    bridge = host;
+    await host.start();
+    const threadId = "same-thread";
+    const snapshot = withBrowserInstanceInput(browserSnapshot);
+    for (const tabId of ["A1", "A2", "B1", "B2"]) {
+      host.registerHostTab({
+        tabId,
+        title: "Same title",
+        url: "https://example.org/",
+        active: tabId === "A1",
+      });
+    }
+    const read = async (instanceId: string, turnId: string) => {
+      const ctx = host.turn(threadId, turnId)(snapshot, { browserInstance: instanceId });
+      return (await snapshot.execute(
+        { browserInstance: instanceId, interactiveOnly: true } as never,
+        ctx,
+      )) as Awaited<ReturnType<typeof browserSnapshot.execute>>;
+    };
+    host.authorizeThreadTabs(threadId, ["A1", "A2"], "A1");
+    assert.equal((await read("A", "turn1")).page.pageId, "A1");
+    host.authorizeThreadTabs(threadId, ["B1", "B2"], "B2");
+    assert.equal((await read("B", "turn2")).page.pageId, "B2");
+
+    // Return no primary hint. A2 is now first and in the foreground, so only
+    // restored per-instance state can select the original task page A1.
+    host.boundPrimaryTabIdByThread.delete(threadId);
+    host.authorizeThreadTabs(threadId, ["A2", "A1"]);
+    for (const tab of host.allHostTabs.values()) tab.active = tab.tabId === "A2";
+    assert.equal((await read("A", "turn3")).page.pageId, "A1");
+    for (const [turnId, tabId] of [
+      ["turn1", "A1"],
+      ["turn2", "B2"],
+      ["turn3", "A1"],
+    ]) {
+      const commands = host.cdpCommands.filter((c) => c.turnId === turnId);
+      assert.deepEqual([...new Set(commands.map((c) => c.tabId))], [tabId]);
+      assert.ok(commands.every((c) => c.threadId === threadId && c.method !== "Page.bringToFront"));
+    }
+
+    const beforeClose = host.cdpCommands.length;
+    host.closeHostTab("A1");
+    await assert.rejects(read("A", "turn4"), (error) => {
+      assert.ok(error instanceof StructuredToolError);
+      assert.equal(error.payload.code, DESKTOP_BRIDGE_ERROR_CODES.boundPrimaryTabClosed);
+      return true;
+    });
+    assert.equal(host.cdpCommands.length, beforeClose);
+    assert.ok(host.httpRequests.every((r) => r.method === "GET"));
   });
 
   it("(d) locks bound primary tab A across turns even when tab B is on chat page, and prompts re-selection when A closes", async () => {
@@ -859,19 +1091,14 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
     const wrappedNavigate = withBrowserInstanceInput(navigateActiveTab);
     const wrappedOpenPlatform = withBrowserInstanceInput(openPlatform);
 
-    const turn1Ctx = createDesktopCtx({
-      bridgeUrl: bridge.url,
-      authToken: bridge.authToken,
-      threadId: "thread-dual",
-      turnId: "turn-1",
-    });
+    const turn1Ctx = bridge.turn("thread-dual", "turn-1");
 
     // 1) 调用 zhipin_read_messages：绝不静默切到 B 误读 B，明确提示原页 A 不在沟通页
     await assert.rejects(
       () =>
         wrappedRead.execute(
           { onlyUnread: false, autoScroll: false, maxScrolls: 0, sortBy: "time" } as never,
-          turn1Ctx,
+          turn1Ctx(wrappedRead),
         ),
       (error: unknown) => {
         assert.ok(error instanceof StructuredToolError);
@@ -886,31 +1113,29 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
     );
 
     // 2) 调用 zhipin_open_chat_page：严格在原页 A 操作，绝不切到 B
-    const openChatRes = (await wrappedOpenChat.execute({} as never, turn1Ctx)) as Awaited<
-      ReturnType<typeof zhipinOpenChatPage.execute>
-    >;
+    const openChatRes = (await wrappedOpenChat.execute(
+      {} as never,
+      turn1Ctx(wrappedOpenChat),
+    )) as Awaited<ReturnType<typeof zhipinOpenChatPage.execute>>;
     assert.equal(openChatRes.success, true);
     assert.equal(openChatRes.page?.pageId, "tab-a");
     assert.equal(bridge.cdpCommands.filter((c) => c.tabId === "tab-b").length, 0);
 
     // 3) 跨轮次关闭原页 A（宿主仅剩处于沟通页的 B 且 boundPrimary=false）
     bridge.closeHostTab("tab-a");
-    const turn2Ctx = createDesktopCtx({
-      bridgeUrl: bridge.url,
-      authToken: bridge.authToken,
-      threadId: "thread-dual",
-      turnId: "turn-2",
-    });
+    const turn2Ctx = bridge.turn("thread-dual", "turn-2");
 
     for (const invoke of [
       () =>
         wrappedRead.execute(
           { onlyUnread: false, autoScroll: false, maxScrolls: 0, sortBy: "time" } as never,
-          turn2Ctx,
+          turn2Ctx(wrappedRead),
         ),
-      () => wrappedSnapshot.execute({ interactiveOnly: true } as never, turn2Ctx),
-      () => wrappedNavigate.execute({ url: "https://example.com" } as never, turn2Ctx),
-      () => wrappedOpenPlatform.execute({ platform: "zhipin" } as never, turn2Ctx),
+      () => wrappedSnapshot.execute({ interactiveOnly: true } as never, turn2Ctx(wrappedSnapshot)),
+      () =>
+        wrappedNavigate.execute({ url: "https://example.com" } as never, turn2Ctx(wrappedNavigate)),
+      () =>
+        wrappedOpenPlatform.execute({ platform: "zhipin" } as never, turn2Ctx(wrappedOpenPlatform)),
     ]) {
       await assert.rejects(invoke, (error: unknown) => {
         assert.ok(error instanceof StructuredToolError);
@@ -960,17 +1185,12 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
       serializePageOps: false,
     });
 
-    const queueCtx = createDesktopCtx({
-      bridgeUrl: bridge.url,
-      authToken: bridge.authToken,
-      threadId: "thread-queue",
-      turnId: "turn-q1",
-    });
+    const queueCtx = bridge.turn("thread-queue", "turn-q1");
 
     // 先在 tab-q 获取 @e1 快照（同时验证后台不抢焦点：0 次 bringToFront / activate / /json/version）
     const snap = (await wrappedSnapshot.execute(
       { pageId: "tab-q", interactiveOnly: true } as never,
-      queueCtx,
+      queueCtx(wrappedSnapshot, { pageId: "tab-q" }),
     )) as Awaited<ReturnType<typeof browserSnapshot.execute>>;
     assert.equal(snap.snapshot.refs[0]?.ref, "@e1");
     assert.equal(
@@ -1008,30 +1228,34 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
       }),
     );
 
-    const op1Promise = slowLockedTool.execute({ pageId: "tab-q" } as never, queueCtx);
+    const op1Promise = slowLockedTool.execute(
+      { pageId: "tab-q" } as never,
+      queueCtx(slowLockedTool, { pageId: "tab-q" }),
+    );
     await firstOpStartedPromise;
 
     // 排队中的下一次点击（此时 op1 持锁中，click_ref 进入等待队列）
     const queuedClickPromise = wrappedClick.execute(
-      { ref: "@e1", pageId: "tab-q" } as never,
-      queueCtx,
+      { ref: "@e1", pageId: "tab-q", snapshotId: snap.snapshot.snapshotId } as never,
+      queueCtx(wrappedClick, { pageId: "tab-q" }),
     );
 
     // 排队同时再入队一个带 AbortController 的请求验证取消联动
     const abortController = new AbortController();
-    const cancelledCtx = createDesktopCtx(
-      {
-        bridgeUrl: bridge.url,
-        authToken: bridge.authToken,
-        threadId: "thread-queue",
-        turnId: "turn-q2",
-      },
-      abortController.signal,
-    );
+    const cancelledCtx = bridge.turn("thread-queue", "turn-q2")(wrappedClick, {
+      pageId: "tab-q",
+      signal: abortController.signal,
+    });
     const queuedCancelledPromise = wrappedClick.execute(
-      { ref: "@e1", pageId: "tab-q" } as never,
+      { ref: "@e1", pageId: "tab-q", snapshotId: snap.snapshot.snapshotId } as never,
       cancelledCtx,
     );
+    // Wait for admission after /current so cancellation exercises the lock queue.
+    const deadline = performance.now() + 2_000;
+    while (!getEventListeners(abortController.signal, "abort").length) {
+      assert.ok(performance.now() < deadline, "click_ref did not join the queue");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
     abortController.abort();
 
     // 排队中的请求立刻触发 cancelled_while_queued
@@ -1065,12 +1289,7 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
     );
 
     // 2) DEBUGGER_DETACHED_BY_USER 透传
-    const detachCtx = createDesktopCtx({
-      bridgeUrl: bridge.url,
-      authToken: bridge.authToken,
-      threadId: "thread-c1",
-      turnId: "turn-detach",
-    });
+    const detachCtx = bridge.turn("thread-c1", "turn-detach");
     bridge.onCdpCommand = (cmd, socket) => {
       if (cmd.tabId === "tab-c1" && cmd.method === "Accessibility.getFullAXTree") {
         socket.write(
@@ -1087,7 +1306,10 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
     };
     await assert.rejects(
       () =>
-        wrappedSnapshot.execute({ pageId: "tab-c1", interactiveOnly: true } as never, detachCtx),
+        wrappedSnapshot.execute(
+          { pageId: "tab-c1", interactiveOnly: true } as never,
+          detachCtx(wrappedSnapshot, { pageId: "tab-c1" }),
+        ),
       (error: unknown) => {
         assert.ok(error instanceof StructuredToolError);
         assert.equal(error.payload.code, DESKTOP_BRIDGE_ERROR_CODES.debuggerDetachedByUser);
@@ -1097,21 +1319,11 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
     bridge.onCdpCommand = undefined;
 
     // 3) 并发双对话严格隔离（各自携带对应 threadId / turnId）
-    const c1Ctx = createDesktopCtx({
-      bridgeUrl: bridge.url,
-      authToken: bridge.authToken,
-      threadId: "thread-c1",
-      turnId: "turn-c1",
-    });
-    const c2Ctx = createDesktopCtx({
-      bridgeUrl: bridge.url,
-      authToken: bridge.authToken,
-      threadId: "thread-c2",
-      turnId: "turn-c2",
-    });
+    const c1Ctx = bridge.turn("thread-c1", "turn-c1");
+    const c2Ctx = bridge.turn("thread-c2", "turn-c2");
     const [snap1, snap2] = (await Promise.all([
-      wrappedSnapshot.execute({ interactiveOnly: true } as never, c1Ctx),
-      wrappedSnapshot.execute({ interactiveOnly: true } as never, c2Ctx),
+      wrappedSnapshot.execute({ interactiveOnly: true } as never, c1Ctx(wrappedSnapshot)),
+      wrappedSnapshot.execute({ interactiveOnly: true } as never, c2Ctx(wrappedSnapshot)),
     ])) as [
       Awaited<ReturnType<typeof browserSnapshot.execute>>,
       Awaited<ReturnType<typeof browserSnapshot.execute>>,
@@ -1145,7 +1357,7 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
     fallbackGuardArmed = true;
 
     await assert.rejects(
-      () => wrappedYupaoRead.execute({} as never, c1Ctx),
+      () => wrappedYupaoRead.execute({} as never, c1Ctx(wrappedYupaoRead)),
       (error: unknown) => {
         assert.ok(error instanceof StructuredToolError);
         assert.equal(error.payload.code, DESKTOP_BRIDGE_ERROR_CODES.playwrightUnsupported);
@@ -1153,7 +1365,11 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
       },
     );
     await assert.rejects(
-      () => wrappedYupaoSend.execute({ conversationId: "c-1", message: "hello" } as never, c1Ctx),
+      () =>
+        wrappedYupaoSend.execute(
+          { conversationId: "c-1", message: "hello" } as never,
+          c1Ctx(wrappedYupaoSend),
+        ),
       (error: unknown) => {
         assert.ok(error instanceof StructuredToolError);
         assert.equal(error.payload.code, DESKTOP_BRIDGE_ERROR_CODES.playwrightUnsupported);
@@ -1161,7 +1377,7 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
       },
     );
     await assert.rejects(
-      () => wrappedAttach.execute({} as never, c1Ctx),
+      () => wrappedAttach.execute({} as never, c1Ctx(wrappedAttach)),
       (error: unknown) => {
         assert.ok(error instanceof StructuredToolError);
         assert.equal(error.payload.code, DESKTOP_BRIDGE_ERROR_CODES.playwrightUnsupported);
@@ -1169,7 +1385,7 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
       },
     );
     await assert.rejects(
-      () => browserStop.execute({ all: true }, c1Ctx),
+      () => browserStop.execute({ all: true }, c1Ctx(browserStop)),
       (error: unknown) => {
         assert.ok(error instanceof StructuredToolError);
         assert.equal(error.payload.code, DESKTOP_BRIDGE_ERROR_CODES.forbidden);
@@ -1179,7 +1395,7 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
     assert.equal(externalFallbackTouched, false);
   });
 
-  it("handles boundPrimaryTabId: null unbinding without deadlocking and reports TAB_REVOKED (not BOUND_PRIMARY_TAB_CLOSED) when primary tab is revoked without pageId", async () => {
+  it("requires a new binding after revocation and never guesses the last visible page", async () => {
     bridge = new LocalMockDesktopBrowserBridge();
     bridge.registerHostTab({
       tabId: "tab-a",
@@ -1226,17 +1442,12 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
     const wrappedRead = withBrowserInstanceInput(zhipinReadMessages);
     const wrappedNavigate = withBrowserInstanceInput(navigateActiveTab);
     const wrappedOpenPlatform = withBrowserInstanceInput(openPlatform);
-    const ctx = createDesktopCtx({
-      bridgeUrl: bridge.url,
-      authToken: bridge.authToken,
-      threadId: "thread-state",
-      turnId: "turn-s1",
-    });
+    const ctx = bridge.turn("thread-state", "turn-s1");
 
     // 1) 首轮操作原页 A，建立 threadState.boundPrimaryTabId = "tab-a"
     const initialSnap = (await wrappedSnapshot.execute(
       { interactiveOnly: true } as never,
-      ctx,
+      ctx(wrappedSnapshot),
     )) as Awaited<ReturnType<typeof browserSnapshot.execute>>;
     assert.equal(initialSnap.page.pageId, "tab-a");
 
@@ -1244,14 +1455,15 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
     //    不传 pageId 调用各类工具，必须优先返回 TAB_REVOKED 而不是误报 BOUND_PRIMARY_TAB_CLOSED，且绝不操作 B
     bridge.revokeTabForThread("thread-state", "tab-a");
     for (const invoke of [
-      () => wrappedSnapshot.execute({ interactiveOnly: true } as never, ctx),
+      () => wrappedSnapshot.execute({ interactiveOnly: true } as never, ctx(wrappedSnapshot)),
       () =>
         wrappedRead.execute(
           { onlyUnread: false, autoScroll: false, maxScrolls: 0, sortBy: "time" } as never,
-          ctx,
+          ctx(wrappedRead),
         ),
-      () => wrappedNavigate.execute({ url: "https://example.com/next" } as never, ctx),
-      () => wrappedOpenPlatform.execute({ platform: "zhipin" } as never, ctx),
+      () =>
+        wrappedNavigate.execute({ url: "https://example.com/next" } as never, ctx(wrappedNavigate)),
+      () => wrappedOpenPlatform.execute({ platform: "zhipin" } as never, ctx(wrappedOpenPlatform)),
     ]) {
       await assert.rejects(invoke, (error: unknown) => {
         assert.ok(error instanceof StructuredToolError);
@@ -1265,14 +1477,23 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
       "revoked primary tab must not fall back to tab-b",
     );
 
-    // 3) 宿主显式下发 boundPrimaryTabId: null（解除主目标绑定，且无撤销/关闭态），对话应恢复可用、不再卡死
+    // Clearing the primary cannot authorize B. A fresh binding must select it explicitly.
     bridge.revokedTabIdsByThread.delete("thread-state");
     bridge.boundPrimaryTabIdByThread.delete("thread-state");
     bridge.tabsExtrasByThread.set("thread-state", { boundPrimaryTabId: null });
 
+    await assert.rejects(
+      wrappedSnapshot.execute({ interactiveOnly: true } as never, ctx(wrappedSnapshot)),
+      (error) =>
+        error instanceof StructuredToolError &&
+        error.payload.code === DESKTOP_BRIDGE_ERROR_CODES.boundPrimaryTabClosed,
+    );
+    assert.equal(bridge.cdpCommands.filter((c) => c.tabId === "tab-b").length, 0);
+    bridge.tabsExtrasByThread.delete("thread-state");
+    bridge.authorizeThreadTabs("thread-state", ["tab-b"], "tab-b");
     const recoveredSnap = (await wrappedSnapshot.execute(
       { interactiveOnly: true } as never,
-      ctx,
+      ctx(wrappedSnapshot, { bindingId: "new-task" }),
     )) as Awaited<ReturnType<typeof browserSnapshot.execute>>;
     assert.equal(recoveredSnap.page.pageId, "tab-b");
     assert.equal(recoveredSnap.snapshot.refs[0]?.name, "Btn B");
@@ -1342,12 +1563,7 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
       const wrappedList = withBrowserInstanceInput(listPages, { serializePageOps: false });
       const wrappedSnapshot = withBrowserInstanceInput(browserSnapshot);
 
-      const embeddedCtx = createDesktopCtx({
-        bridgeUrl: bridge.url,
-        authToken: bridge.authToken,
-        threadId: "thread-embedded",
-        turnId: "turn-emb",
-      });
+      const embeddedCtx = bridge.turn("thread-embedded", "turn-emb");
       const externalCtx: AgentContext = {
         logger: { debug() {}, info() {}, warn() {}, error() {} },
         llm: { generateText: async () => "" },
@@ -1355,11 +1571,11 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
 
       // 同进程并行执行 embedded 对话与 external 对话
       const [embStatus, extStatus, embPages, extPages, embSnap] = (await Promise.all([
-        wrappedStatus.execute({} as never, embeddedCtx),
+        wrappedStatus.execute({} as never, embeddedCtx(wrappedStatus)),
         wrappedStatus.execute({} as never, externalCtx),
-        wrappedList.execute({} as never, embeddedCtx),
+        wrappedList.execute({} as never, embeddedCtx(wrappedList)),
         wrappedList.execute({} as never, externalCtx),
-        wrappedSnapshot.execute({ interactiveOnly: true } as never, embeddedCtx),
+        wrappedSnapshot.execute({ interactiveOnly: true } as never, embeddedCtx(wrappedSnapshot)),
       ])) as [
         Awaited<ReturnType<typeof browserStatus.execute>>,
         Awaited<ReturnType<typeof browserStatus.execute>>,
