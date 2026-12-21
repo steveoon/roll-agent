@@ -113,7 +113,21 @@ describe("recruitment events client", () => {
     );
   });
 
-  it("prefers instance tracking for external Chrome and keeps Desktop on its worker identity", async () => {
+  it("keeps Desktop grants independent of external Chrome and the process default", async (t) => {
+    const warnings: string[] = [];
+    let trackingAgentId: string | undefined = "desktop-account";
+    t.mock.method(globalThis, "fetch", async () =>
+      Response.json({
+        kind: "instance",
+        tool: "zhipin_read_messages",
+        scopeId: "host",
+        bindingId: "task",
+        instanceId: "boss-a",
+        resourceId: "partition",
+        platform: "zhipin",
+        trackingAgentId,
+      }),
+    );
     const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
     const instancePool = new BrowserInstancePool(BrowserRuntimeConfigSchema.parse({}), {
       defaultInstance: "boss-a",
@@ -151,21 +165,29 @@ describe("recruitment events client", () => {
           candidate: { name: "张三", position: "服务员" },
           details: {},
         },
-        createLogger(),
+        createLogger(warnings),
       );
     };
     await runWithBrowserInstance("boss-a", post);
-    await runWithDesktopBrowserContext(
-      {
-        desktopBrowser: {
-          bridgeUrl: "http://127.0.0.1:31234",
-          authToken: "test",
-          threadId: "one",
+    const desktop = (ticket: string) =>
+      runWithDesktopBrowserContext(
+        {
+          desktopBrowser: {
+            bridgeUrl: "http://127.0.0.1:31234",
+            authToken: "roll-call-v1." + ticket,
+            turnId: "turn",
+            threadId: "one",
+          },
         },
-      },
-      post,
-    );
+        post,
+      );
 
+    await desktop("one");
+    trackingAgentId = undefined;
+    await desktop("two");
+    assert.equal(calls.length, 2);
+    assert.match(warnings.join(" "), /trackingAgentId/);
+    assert.doesNotMatch(warnings.join(" "), /desktop-account|zhipin-agent|roll-call-v1/);
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     const body = JSON.parse(String(calls[0]?.init.body)) as {
@@ -175,7 +197,7 @@ describe("recruitment events client", () => {
     const desktopBody = JSON.parse(String(calls[1]?.init.body)) as {
       events: Array<{ agentId: string }>;
     };
-    assert.equal(desktopBody.events[0]?.agentId, "zhipin-agent-env");
+    assert.equal(desktopBody.events[0]?.agentId, "desktop-account");
   });
 
   it("does not fallback to default env agent id when multi-instance tracking context is missing", async () => {

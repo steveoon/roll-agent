@@ -82,12 +82,12 @@ export function withBrowserInstanceInput(
         const control =
           shouldSerializePageOps || (pageAccess === "diagnostic" && needsDiagnosticControl(input));
         return await runDesktopTool(ctx, control ? "control" : "observe", async (active) => {
-          const { grant, instanceId } = active;
+          const { grant } = active;
           assertDesktopTarget(tool.name, input, active, routing);
-          if (!control) return await run();
+          if (!control || grant.kind !== "instance") return await run();
           let waitedForLock = false;
           return await withBrowserInstanceLock(
-            instanceId,
+            grant.instanceId,
             async () => {
               await verifyDesktopContextAfterLock({
                 input,
@@ -95,21 +95,13 @@ export function withBrowserInstanceInput(
                 waitedForLock,
                 ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
               });
-              if (coldStart && grant?.kind === "instance") {
+              if (coldStart) {
                 await ensureDesktopZhipinPage(ctx, input);
               }
               return await run();
             },
             {
-              ...(grant?.kind === "instance"
-                ? {
-                    resourceKey: JSON.stringify([
-                      "desktop",
-                      desktopBrowser.bridgeUrl,
-                      grant.resourceId,
-                    ]),
-                  }
-                : {}),
+              resourceKey: JSON.stringify(["desktop", desktopBrowser.bridgeUrl, grant.resourceId]),
               ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
               onWait: () => {
                 waitedForLock = true;
@@ -184,15 +176,6 @@ function assertDesktopTarget(
       message: "内嵌模式不支持鱼泡，不能切换到外部浏览器。",
     });
   }
-  if (!grant) {
-    if (input.browserInstance !== undefined && input.browserInstance !== active.instanceId) {
-      throw new StructuredToolError({
-        code: "browser_instance_not_found",
-        message: "当前 Desktop Bridge 仅支持原单实例，无法切换到指定目标。",
-      });
-    }
-    return;
-  }
   if (grant.tool !== name || grant.kind !== target) {
     throw new StructuredToolError({ code: "FORBIDDEN", message: "工具与宿主授权不匹配。" });
   }
@@ -246,17 +229,13 @@ async function verifyDesktopContextAfterLock(params: {
     throw new StructuredToolError({
       code: "cancelled_while_queued",
       message:
-        `Request was cancelled after acquiring lock on desktop browser "${params.active.instanceId}". ` +
-        "The tool did not execute.",
-      details: {
-        browserInstance: params.active.instanceId,
-      },
+        "Request was cancelled while waiting for the Desktop browser lock. The tool did not execute.",
     });
   }
 
   const explicitPageId = readPageIdFromToolInput(params.input);
-  const { adapter, threadState, grant } = params.active;
-  if (params.waitedForLock && grant) {
+  const { adapter, threadState } = params.active;
+  if (params.waitedForLock) {
     await adapter.resolveCallGrant();
   }
   const shouldVerifyTabs =
@@ -282,13 +261,10 @@ async function verifyDesktopContextAfterLock(params: {
     if (threadState.missingPrimaryTab && threadState.boundPrimaryTabId === explicitPageId) {
       throw createBoundPrimaryTabClosedError(explicitPageId);
     }
-    if (grant) {
-      throw new StructuredToolError({
-        code: DESKTOP_BRIDGE_ERROR_CODES.tabNotFound,
-        message: "指定页面已不可用。",
-      });
-    }
-    return;
+    throw new StructuredToolError({
+      code: DESKTOP_BRIDGE_ERROR_CODES.tabNotFound,
+      message: "指定页面已不可用。",
+    });
   }
 
   if (explicitPageId === undefined && threadState.revokedTabIds.size > 0) {

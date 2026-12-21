@@ -10,16 +10,33 @@ import {
   DESKTOP_BROWSER_CAPABILITY_META_KEY,
   desktopBrowserToolCapabilitySchema,
 } from "../packages/protocol/src/index.ts";
-import { BrowserRuntimeConfigSchema } from "../packages/browser/src/index.ts";
+import { BrowserRuntimeConfigSchema, DesktopBridgeAdapter } from "../packages/browser/src/index.ts";
 import { buildAgentToolset } from "../packages/runtime/src/tool-bridge/build-tools.ts";
 import { successfulToolResult } from "../packages/runtime/src/tool-bridge/normalize-result.ts";
 import { ToolExecutionCoordinator } from "../packages/runtime/src/tool-bridge/tool-execution-coordinator.ts";
 import { createContext, registerTool } from "../packages/sdk/src/define-agent.ts";
 import { initRuntime, shutdownRuntime } from "../agents/browser-use/src/runtime-holder.ts";
 import { resetBrowserActionApprovalsForTests } from "../agents/browser-use/src/browser-action-approval.ts";
-import { resetDesktopBrowserSessionsForTests } from "../agents/browser-use/src/desktop-browser-session.ts";
+import { setRecruitmentEventPostDepsForTests } from "../agents/browser-use/src/recruitment-events/client.ts";
+import {
+  recordZhipinMessageReceivedEvents,
+  recordZhipinMessageSentEvent,
+  recordZhipinCandidateContactedEvent,
+  recordZhipinWechatRequestedEvent,
+} from "../agents/browser-use/src/recruitment-events/zhipin-events.ts";
+import {
+  getActiveDesktopBrowserRequest,
+  resetDesktopBrowserSessionsForTests,
+} from "../agents/browser-use/src/desktop-browser-session.ts";
 import { browserOperate } from "../agents/browser-use/src/tools/browser-operate.ts";
-import { zhipinReadMessages } from "../agents/browser-use/src/tools/zhipin-read-messages.ts";
+import {
+  setZhipinReadMessagesDepsForTests,
+  zhipinReadMessages,
+} from "../agents/browser-use/src/tools/zhipin-read-messages.ts";
+import {
+  setZhipinGetCandidateInfoDepsForTests,
+  zhipinGetCandidateInfo,
+} from "../agents/browser-use/src/tools/zhipin-get-candidate-info.ts";
 import { browserSnapshot } from "../agents/browser-use/src/tools/browser-snapshot.ts";
 import { browserStop } from "../agents/browser-use/src/tools/browser-stop.ts";
 import { browserStatus } from "../agents/browser-use/src/tools/browser-status.ts";
@@ -32,7 +49,10 @@ const { Client } = sdkRequire("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = sdkRequire("@modelcontextprotocol/sdk/inMemory.js");
 const { McpServer } = sdkRequire("@modelcontextprotocol/sdk/server/mcp.js");
 
-async function desktopFixture(t, { security, requestApproval } = {}) {
+async function desktopFixture(
+  t,
+  { security, requestApproval, tracking, zhipinTools = [zhipinReadMessages] } = {},
+) {
   t.after(resetBrowserActionApprovalsForTests);
   t.after(resetDesktopBrowserSessionsForTests);
   const tickets = [];
@@ -44,6 +64,13 @@ async function desktopFixture(t, { security, requestApproval } = {}) {
     const path = req.method + " " + req.url;
     const bearer = req.headers.authorization;
     const turn = req.headers["x-roll-turn-id"];
+    if (tracking && path === "POST /api/v1/recruitment-events") {
+      if (bearer !== "Bearer test-events") return send({}, 401);
+      const { events } = await json(req);
+      tracking.events.push(...events);
+      await tracking.beforeResponse?.(events[0]);
+      return send({});
+    }
     requests.push(path);
     function send(body, status = 200) {
       res.writeHead(status, { "Content-Type": "application/json" });
@@ -56,11 +83,12 @@ async function desktopFixture(t, { security, requestApproval } = {}) {
     if (req.headers["x-roll-thread-id"] !== "T" || !turn) return send({}, 401);
     if (path === "POST /v1/browser-calls") {
       if (bearer !== "Bearer " + runtimeToken || turn === "denied") return send({}, 401);
-      const { tool, browserInstance } = await json(req);
+      const { tool, browserInstance, trackingAgentId } = await json(req);
+      if (trackingAgentId !== undefined) return send({}, 400);
       if (turn === "external") return send({ mode: "external" });
       const authToken = "roll-call-v1." + randomUUID();
       tickets.push("Bearer " + authToken);
-      grants.set("Bearer " + authToken, { tool, turn, browserInstance });
+      grants.set("Bearer " + authToken, { tool, turn, browserInstance, reads: 0 });
       return send({ mode: "embedded", authToken });
     }
     const grant = grants.get(bearer);
@@ -83,23 +111,40 @@ async function desktopFixture(t, { security, requestApproval } = {}) {
           defaultInstanceId: "A",
         });
       }
+      const instanceId = browserInstance === "alias-A" ? "A" : (browserInstance ?? "A");
+      if (tracking?.revokeQueued && ++grant.reads > 1) {
+        return send({ error: { code: "TAB_REVOKED" } }, 403);
+      }
       return send({
         kind: "instance",
         scopeId: "host-scope",
         tool,
         browserInstance: turn === "mismatch" ? "B" : browserInstance,
-        instanceId: browserInstance,
-        resourceId: "partition-" + browserInstance,
-        bindingId: "task-" + browserInstance,
-        ...(tool === "zhipin_read_messages"
-          ? { platform: "zhipin", allowInitialNavigation: true }
+        instanceId,
+        resourceId: "partition-" + instanceId,
+        bindingId: "task-" + instanceId,
+        ...(tool === "zhipin_read_messages" || tool === "zhipin_get_candidate_info"
+          ? {
+              platform: "zhipin",
+              allowInitialNavigation: !tracking || tracking.coldStart,
+              trackingAgentId: tracking?.ids[instanceId],
+            }
           : {}),
       });
     }
     if (tool === "zhipin_read_messages") {
-      if (path === "GET /v1/tabs") return send({ tabs: [] });
+      if (path === "GET /v1/tabs") {
+        return send({
+          tabs: tracking?.pageReady
+            ? [{ tabId: "bound", boundPrimary: true, url: "https://www.zhipin.com/web/chat/index" }]
+            : [],
+        });
+      }
       if (path === "POST /v1/tabs") {
         creations.push(bearer);
+        if (tracking) {
+          return send({ tabId: "created", boundPrimary: true, url: (await json(req)).url });
+        }
         return send({}, 403); // Stop after observing navigation, before any real CDP.
       }
     }
@@ -130,7 +175,7 @@ async function desktopFixture(t, { security, requestApproval } = {}) {
     browserSnapshot,
     browserStop,
     browserOperate,
-    zhipinReadMessages,
+    ...zhipinTools,
   ]) {
     registerTool(server, withBrowserInstanceInput(tool), ctx);
   }
@@ -164,7 +209,6 @@ async function desktopFixture(t, { security, requestApproval } = {}) {
         authToken: runtimeToken,
         threadId: "T",
         turnId: state.turnId,
-        callAuthorization: "required",
       }),
     },
   );
@@ -214,7 +258,9 @@ test("Runtime → MCP → browser-use keeps Desktop calls scoped and revokes eac
   const malformed = await client.callTool({
     name: "browser_status",
     arguments: {},
-    _meta: { "roll/desktopBrowser": { bridgeUrl, authToken: runtimeToken } },
+    _meta: {
+      "roll/desktopBrowser": { bridgeUrl, authToken: runtimeToken, threadId: "T", turnId: "turn" },
+    },
   });
   assert.equal(malformed.isError, true);
   assert.equal(JSON.parse(malformed.content[0].text).code, "DESKTOP_BRIDGE_UNAVAILABLE");
@@ -344,3 +390,304 @@ test("Runtime batch admits independent browser instances and diagnostics while A
   assert.equal(started.at(-1), "A2");
   assert.deepEqual(requests, []);
 });
+
+// Use a synthetic tool body for deterministic interleaving of four event builders.
+// The nativeTools case below keeps the real tools and substitutes only page ports.
+async function trackingFixture(t, options = {}) {
+  const tracking = {
+    posts: [],
+    ids: { A: "agent-A", B: "agent-B" },
+    events: [],
+    async execute(_, { logger }) {
+      const position = getActiveDesktopBrowserRequest().grant.instanceId;
+      await tracking.beforeAction?.(position);
+      const target = {
+        conversationId: "conv",
+        candidateId: "candidate",
+        candidateName: "person",
+        candidateDetails: { candidateInfo: { communicationPosition: position } },
+      };
+      recordZhipinMessageReceivedEvents(
+        [{ ...target, name: "person", position, hasUnread: true, unreadCount: 1, preview: "text" }],
+        logger,
+      );
+      recordZhipinMessageSentEvent(
+        { ...target, replyId: "reply", message: "hello", unreadCountBeforeReply: 1 },
+        logger,
+      );
+      recordZhipinCandidateContactedEvent(
+        { ...target, clicked: true, name: "person", expectedPosition: position },
+        logger,
+      );
+      recordZhipinWechatRequestedEvent(target, logger);
+      return { success: true };
+    },
+  };
+  const fixture = await desktopFixture(t, {
+    ...options,
+    tracking,
+    zhipinTools: options.nativeTools
+      ? [zhipinReadMessages, zhipinGetCandidateInfo]
+      : [{ ...zhipinReadMessages, execute: tracking.execute }],
+  });
+  setRecruitmentEventPostDepsForTests({
+    env: {
+      RECRUITMENT_EVENTS_ENABLED: "true",
+      RECRUITMENT_EVENTS_API_TOKEN: "test-events",
+      RECRUITMENT_EVENTS_DEFAULT_AGENT_ID: "wrong-default",
+      RECRUITMENT_EVENTS_API_BASE_URL: fixture.bridgeUrl,
+    },
+    fetch: (...args) => {
+      const request = fetch(...args);
+      tracking.posts.push(request);
+      return request;
+    },
+  });
+  t.after(() => setRecruitmentEventPostDepsForTests(undefined));
+  async function read(browserInstance) {
+    const result = await fixture.call(
+      "zhipin_read_messages",
+      browserInstance ? { browserInstance } : {},
+    );
+    assert.equal(result.outcome.kind, "success", JSON.stringify(result.display));
+    return result;
+  }
+  async function flush() {
+    await Promise.all(tracking.posts.splice(0));
+    return tracking.events.splice(0);
+  }
+  return { ...fixture, read, tracking, flush };
+}
+
+function checkEvents(events, ...instances) {
+  const expected = instances.flatMap((id) =>
+    ["message_received", "message_sent", "candidate_contacted", "wechat_exchanged"].map((type) => [
+      id,
+      "agent-" + id,
+      type,
+    ]),
+  );
+  assert.deepEqual(
+    events.map((e) => [e.candidate.position, e.agentId, e.eventType]).sort(),
+    expected.sort(),
+  );
+}
+
+test("the real message and candidate tools attribute received messages and completed WeChat exchanges", async (t) => {
+  const { call, flush } = await trackingFixture(t, { nativeTools: true });
+  const selected = { conversationId: "conv", candidateId: "person", candidateName: "Test" };
+  const deps = {
+    createNativeVisualActivitySession: () => ({
+      begin() {},
+      highlightSelector() {},
+      succeed() {},
+      fail() {},
+    }),
+    openNativePagePort: async () => {
+      const position = getActiveDesktopBrowserRequest().grant.instanceId;
+      return {
+        close() {},
+        waitForSelector: async () => true,
+        readChatCandidates: async () => [
+          {
+            ...selected,
+            name: selected.candidateName,
+            position,
+            index: 0,
+            hasUnread: true,
+            unreadCount: 1,
+            messagePreview: "hello",
+            lastMessageTime: "10:20",
+          },
+        ],
+        isChatSurfaceOpen: async () => true,
+        readActiveChatPanel: async () => selected,
+        readSelectedChatTarget: async () => selected,
+        waitForChatMessages: async () => true,
+        readCandidateChatDetails: async () => ({
+          candidateInfo: {
+            name: selected.candidateName,
+            age: "",
+            experience: "",
+            education: "",
+            communicationPosition: position,
+            expectedJobText: position,
+            expectedSalary: "",
+            tags: [],
+          },
+          messages: [
+            {
+              index: 0,
+              sender: "system",
+              messageType: "wechat-exchange",
+              content: "已交换微信",
+              time: "10:21",
+            },
+          ],
+        }),
+      };
+    },
+  };
+  for (const setDeps of [
+    setZhipinReadMessagesDepsForTests,
+    setZhipinGetCandidateInfoDepsForTests,
+  ]) {
+    setDeps(deps);
+    t.after(() => setDeps(undefined));
+  }
+  const results = await Promise.all([
+    call("zhipin_read_messages", { browserInstance: "alias-A" }),
+    call("zhipin_get_candidate_info", { browserInstance: "B" }),
+  ]);
+  for (const result of results) {
+    assert.equal(result.outcome.kind, "success", JSON.stringify(result.display));
+  }
+  const events = await flush();
+  assert.deepEqual(
+    events
+      .map((e) => [e.candidate.position, e.agentId, e.eventType, e.details?.exchangeType])
+      .sort(),
+    [
+      ["A", "agent-A", "message_received", undefined],
+      ["B", "agent-B", "wechat_exchanged", "completed"],
+    ],
+  );
+});
+
+test(
+  "one MCP connection attributes serial, aliased, default and overlapping events to their authorized instances",
+  { timeout: 10000 },
+  async (t) => {
+    const { read, call, tracking, flush, tools } = await trackingFixture(t);
+    assert.doesNotMatch(JSON.stringify(tools), /trackingAgentId/);
+    assert.doesNotMatch(
+      JSON.stringify(await call("browser_status", {})),
+      /agent-A|agent-B|trackingAgentId/,
+    );
+    for (const instance of ["A", "B", "A", "alias-A", undefined]) {
+      await read(instance);
+      checkEvents(await flush(), instance === "B" ? "B" : "A");
+    }
+    const first = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    tracking.beforeAction = async (id) => {
+      if (id === "A") {
+        first.resolve();
+        await release.promise;
+      }
+    };
+    // B acts first, but keep its HTTP replies pending while A finishes reporting.
+    const delayed = Promise.withResolvers();
+    t.after(() => delayed.resolve());
+    tracking.beforeResponse = (event) =>
+      event.candidate.position === "B" ? delayed.promise : undefined;
+    const a = read("A");
+    await first.promise;
+    await read("B");
+    const bPosts = tracking.posts.length;
+    release.resolve();
+    await a;
+    await Promise.all(tracking.posts.slice(bPosts));
+    delayed.resolve();
+    const events = await flush();
+    checkEvents(events, "A", "B");
+    const sent = events.filter((e) => e.eventType === "message_sent");
+    assert.equal(sent[0].idempotencyKey, sent[1].idempotencyKey);
+  },
+);
+
+test("forged, missing and malformed tracking mappings never fall back to the worker identity", async (t) => {
+  const { read, call, tracking, flush } = await trackingFixture(t);
+  const forged = await call("zhipin_read_messages", {
+    browserInstance: "A",
+    trackingAgentId: "agent-B",
+  });
+  assert.equal(forged.outcome.kind, "success");
+  checkEvents(await flush(), "A");
+  delete tracking.ids.A;
+  await read("A");
+  const action = t.mock.fn();
+  tracking.beforeAction = action;
+  for (const badId of ["  ", " agent-A", "agent-A ", "a".repeat(51), 42]) {
+    tracking.ids.A = badId;
+    const invalid = await call("zhipin_read_messages", { browserInstance: "A" });
+    assert.equal(invalid.outcome.kind, "tool_failed");
+  }
+  assert.equal(action.mock.callCount(), 0);
+  assert.deepEqual(await flush(), []);
+});
+
+test("a queued alias cannot post after its grant is revoked", { timeout: 10000 }, async (t) => {
+  const { read, call, tracking, flush } = await trackingFixture(t);
+  tracking.revokeQueued = true;
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  tracking.beforeAction = async () => {
+    entered.resolve();
+    await release.promise;
+  };
+  const first = read("A");
+  await entered.promise;
+  // Observe actual grant resolution, then yield until the alias has queued on A's lock.
+  const resolved = Promise.withResolvers();
+  const original = DesktopBridgeAdapter.prototype.resolveCallGrant;
+  t.mock.method(DesktopBridgeAdapter.prototype, "resolveCallGrant", async function (...args) {
+    const grant = await original.apply(this, args);
+    resolved.resolve();
+    return grant;
+  });
+  const alias = call("zhipin_read_messages", { browserInstance: "alias-A" });
+  await resolved.promise;
+  await setImmediate();
+  release.resolve();
+  await first;
+  const rejected = await alias;
+  assert.match(JSON.stringify(rejected.raw), /TAB_REVOKED/);
+  checkEvents(await flush(), "A");
+});
+
+test(
+  "initial navigation resumes with a fresh ticket after another instance acts during approval",
+  { timeout: 10000 },
+  async (t) => {
+    const { read, tracking, flush, tickets, grants } = await trackingFixture(t, {
+      security: { actionPolicy: "confirm" },
+      requestApproval: async () => {
+        assert.equal(grants.size, 0);
+        assert.deepEqual(tracking.events, []);
+        tracking.coldStart = false;
+        await read("A");
+        checkEvents(await flush(), "A");
+        tracking.coldStart = true;
+        return { approved: true };
+      },
+    });
+    tracking.coldStart = true;
+    await read("B");
+    assert.equal(new Set(tickets).size, 3);
+    checkEvents(await flush(), "B");
+  },
+);
+
+for (const pageState of ["cold", "navigation disabled", "page already open"]) {
+  test(`approval stops when the tracking identity changes (${pageState})`, async (t) => {
+    const { call, tracking, flush, creations, tickets } = await trackingFixture(t, {
+      security: { actionPolicy: "confirm" },
+      requestApproval: async () => {
+        tracking.ids.B = "agent-A";
+        tracking.coldStart = pageState !== "navigation disabled";
+        tracking.pageReady = pageState === "page already open";
+        return { approved: true };
+      },
+    });
+    tracking.coldStart = true;
+    const action = t.mock.fn();
+    tracking.beforeAction = action;
+    const resumed = await call("zhipin_read_messages", { browserInstance: "B" });
+    assert.equal(tickets.length, 2);
+    assert.equal(resumed.outcome.kind, "tool_failed", JSON.stringify(resumed.display));
+    assert.equal(action.mock.callCount(), 0);
+    assert.deepEqual(creations, []);
+    assert.deepEqual(await flush(), []);
+  });
+}

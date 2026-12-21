@@ -232,7 +232,6 @@ import { buildClientUiToolset, type BuiltClientUiToolset } from "../tool-bridge/
 import { buildUserInputTool } from "../tool-bridge/user-input-tool.ts";
 import {
   getDesktopBrowserBridgeConfig,
-  resolveDesktopBrowserToolMeta,
   type DesktopBrowserBridgeCredentials,
   type DesktopBrowserToolMeta,
 } from "../desktop-browser-bridge.ts";
@@ -1540,8 +1539,7 @@ export class AgentSession {
         ...(options.policy ? { policy: options.policy } : {}),
         requestApproval: (request) => this.requestApproval(request),
         coordinator: this.toolCoordinator,
-        resolveDesktopBrowserContext: async (resolveOptions) =>
-          await this.resolveDesktopBrowserToolContext(resolveOptions?.signal),
+        resolveDesktopBrowserContext: () => this.resolveDesktopBrowserToolContext(),
       },
       registry,
     );
@@ -1976,8 +1974,7 @@ export class AgentSession {
           ...(this.policy ? { policy: this.policy } : {}),
           requestApproval: (request) => this.requestApproval(request),
           coordinator: this.toolCoordinator,
-          resolveDesktopBrowserContext: async (resolveOptions) =>
-            await this.resolveDesktopBrowserToolContext(resolveOptions?.signal),
+          resolveDesktopBrowserContext: () => this.resolveDesktopBrowserToolContext(),
         },
         this.registry,
       );
@@ -2021,27 +2018,17 @@ export class AgentSession {
     this.refreshCapabilityManifest(refresh.systemPrompt);
   }
 
-  private async resolveDesktopBrowserToolContext(
-    signal?: AbortSignal,
-  ): Promise<DesktopBrowserToolMeta | undefined> {
+  private resolveDesktopBrowserToolContext(): DesktopBrowserToolMeta | undefined {
     const bridge = this.resolveDesktopBrowserBridge();
-    if (bridge === undefined) {
-      return undefined;
-    }
+    if (bridge === undefined) return undefined;
     const turnId = this.activeTurn?.turnId;
-    const { bridgeUrl, authToken, callAuthorization } = bridge;
-    const context = {
-      bridgeUrl,
-      authToken,
+    if (!turnId) throw new Error("Desktop Browser authorization requires an active turn ID");
+    return {
+      bridgeUrl: bridge.bridgeUrl,
+      authToken: bridge.authToken,
       threadId: this.id,
-      ...(turnId !== undefined ? { turnId } : {}),
+      turnId,
     };
-    // The direct route must exchange its credential only at the MCP send boundary.
-    if (callAuthorization !== undefined) return { ...context, callAuthorization };
-    return await resolveDesktopBrowserToolMeta({
-      ...context,
-      ...(signal !== undefined ? { signal } : {}),
-    });
   }
 
   async *send(

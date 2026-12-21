@@ -136,10 +136,11 @@ test("A → B → A restores the original binding and refs, including identical 
       runtime: active.adapter,
     });
     assert.equal(page.targetId, "original");
-    const turn = active.hostContext.turnId ?? "";
+    assert.equal(active.grant.kind, "instance");
+    const turn = active.hostContext.turnId;
     previous.push(browserElementRefStore.getRef(page.targetId, "@e1")?.name);
     browserElementRefStore.saveSnapshot(page.targetId, {
-      browserInstance: active.instanceId,
+      browserInstance: active.grant.instanceId,
       pageId: page.targetId,
       snapshotId: turn,
       documentId: "doc",
@@ -249,7 +250,7 @@ test("rejects implicit recruitment selection, mismatched phases, unscoped refs a
       ...context("legacy"),
       hostContext: { desktopBrowser: { ...legacy, authToken: "legacy" } },
     }),
-    isCode("browser_instance_not_found"),
+    isCode("UNAUTHORIZED"),
   );
   assert.deepEqual(seen, ["ordinary", "filtered", "diagnose", "ref"]);
 });

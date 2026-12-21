@@ -31,7 +31,17 @@ afterEach(() => {
   resetDesktopBrowserSessionsForTests();
 });
 
-function inThread<T>(threadId: string, run: () => T, authToken = "test") {
+const original = {
+  kind: "instance",
+  tool: "zhipin_send_prepared_reply",
+  scopeId: "host-generation",
+  instanceId: "a",
+  bindingId: "task",
+  resourceId: "partition",
+  trackingAgentId: "account-A",
+};
+
+function inThread<T>(threadId: string, run: () => T, authToken = "roll-call-v1.test") {
   return runWithDesktopBrowserContext(
     {
       desktopBrowser: {
@@ -56,7 +66,8 @@ const subject = { tool: "browser_workflow_set_status", target: "id:version", dig
 const details = { action: "type", target: "@e1", reason: "action_policy_confirm" };
 const ref = { pageId: "page-1", snapshotId: "snap-1", text: "private", clear: false };
 
-test("Desktop approvals are scoped even when a global workflow or identical ref is reused", async () => {
+test("Desktop approvals are scoped even when a global workflow or identical ref is reused", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json(original));
   const { tool, action } = await inThread("one", () => ({
     tool: createToolActionApprovalRequest(subject, 60_000),
     action: createBrowserActionApprovalRequest(details, Date.now(), ref),
@@ -92,7 +103,8 @@ test("Desktop approvals are scoped even when a global workflow or identical ref 
   assert.equal(approveToolAction(externalInput), true);
 });
 
-test("foreign callers cannot inspect, change or consume a pending reply", async () => {
+test("foreign callers cannot inspect, change or consume a pending reply", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json(original));
   const { preparedReplyId: id } = await inThread("one", () => savePreparedReply(reply));
   const judgement = {
     kind: "fallback",
@@ -117,14 +129,6 @@ test("foreign callers cannot inspect, change or consume a pending reply", async 
 });
 
 test("rotating grants retain only the same generation, instance and task binding", async (t) => {
-  const original = {
-    kind: "instance",
-    tool: "zhipin_send_prepared_reply",
-    scopeId: "host-generation",
-    instanceId: "a",
-    bindingId: "task",
-    resourceId: "partition",
-  };
   let grant = original;
   t.mock.method(globalThis, "fetch", async () => Response.json(grant));
   let serial = 0;
@@ -138,11 +142,11 @@ test("rotating grants retain only the same generation, instance and task binding
     consumePreparedReply(id).ok,
     approveBrowserAction({ approval, details }, ref),
   ];
-  assert.deepEqual(await inThread("same", check), [false, false]);
   for (const change of [
     { instanceId: "b" },
     { scopeId: "next-generation" },
     { bindingId: "new-task" },
+    { trackingAgentId: "account-B" },
   ]) {
     grant = { ...original, ...change };
     assert.deepEqual(await run(check), [false, false]);

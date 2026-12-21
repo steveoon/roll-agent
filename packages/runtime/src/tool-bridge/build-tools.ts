@@ -87,9 +87,8 @@ export interface ToolBridgeContext {
   readonly coordinator?: ToolExecutionCoordinator;
   readonly approvalMemory?: SessionApprovalMemory;
   /**
-   * 仅当目标 Agent 为 browser-use-agent 时，按请求实时解析受信任宿主 Desktop Browser 桥接上下文，
-   * 经 MCP 请求级 `_meta["roll/desktopBrowser"]` 透传，避免进入模型 arguments 或全局环境变量。
-   * 返回 `undefined` 表示当前对话未启用或宿主明确路由为外部 Chrome。
+   * 仅为 browser-use-agent 解析宿主凭据和当前轮次，未配置 Bridge 时返回 undefined。
+   * Runtime 向宿主换取单次授权，仅将临时凭证放入 MCP 的请求级元数据。
    */
   readonly resolveDesktopBrowserContext?: (options?: {
     readonly signal?: AbortSignal;

@@ -1,5 +1,6 @@
 import type { BrowserActionApproval } from "@roll-agent/browser";
-import type { AgentContext } from "@roll-agent/sdk";
+import { StructuredToolError, type AgentContext } from "@roll-agent/sdk";
+import { discardBrowserActionApproval } from "../../browser-action-approval.ts";
 import {
   assertBrowserActionAllowed,
   createBrowserActionPolicyOptions,
@@ -21,6 +22,16 @@ interface ZhipinNavigationInput {
   readonly targetPageId?: string;
 }
 
+/** A retry for initial navigation cannot be repurposed to act on an existing page. */
+function skipInitialNavigation(approval: BrowserActionApproval | undefined): void {
+  if (!approval) return;
+  discardBrowserActionApproval(approval);
+  throw new StructuredToolError({
+    code: "needs_confirmation",
+    message: "首次导航的授权或页面状态已变化，请重新发起操作。",
+  });
+}
+
 /** Called under the instance lock. A grant permits creation, never a replacement page. */
 export async function ensureDesktopZhipinPage(
   ctx: AgentContext,
@@ -28,18 +39,23 @@ export async function ensureDesktopZhipinPage(
 ): Promise<void> {
   const active = getActiveDesktopBrowserRequest();
   const grant = active?.grant;
+  // Reload and send have their own approval checks on the existing target.
   if (
     !active ||
     grant?.kind !== "instance" ||
+    input.forceReload ||
+    input.preparedReplyId !== undefined
+  ) {
+    return;
+  }
+  if (
     grant.platform !== "zhipin" ||
     !grant.allowInitialNavigation ||
     grant.pageId !== undefined ||
-    input.forceReload ||
-    input.preparedReplyId !== undefined ||
     input.pageId !== undefined ||
     input.targetPageId !== undefined
   ) {
-    return;
+    return skipInitialNavigation(input.browserActionApproval);
   }
 
   const { adapter } = active;
@@ -49,7 +65,7 @@ export async function ensureDesktopZhipinPage(
   if (binding.kind === "closed" || binding.kind === "revoked") {
     throw createBoundPrimaryUnavailableError(binding);
   }
-  if (pages.length > 0) return;
+  if (pages.length > 0) return skipInitialNavigation(input.browserActionApproval);
   const revoked = adapter.getBoundPrimaryTabState().revokedTabIds.values().next().value;
   if (revoked !== undefined) throw createBoundPrimaryTabRevokedError(revoked);
   if (prior.boundPrimaryTabId !== undefined || prior.missingPrimaryTab) {

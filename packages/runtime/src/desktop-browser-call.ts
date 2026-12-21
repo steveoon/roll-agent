@@ -9,7 +9,6 @@ import {
 } from "@roll-agent/protocol";
 import {
   snapshotDesktopBrowserBridgeCredentials,
-  DEFAULT_DESKTOP_BROWSER_MODE_TIMEOUT_MS,
   type DesktopBrowserToolMeta,
 } from "./desktop-browser-bridge.ts";
 
@@ -17,14 +16,7 @@ type ResolveContext = (options?: {
   readonly signal?: AbortSignal;
 }) => DesktopBrowserToolMeta | undefined | Promise<DesktopBrowserToolMeta | undefined>;
 
-function wireMeta(context: DesktopBrowserToolMeta, authToken: string): DesktopBrowserToolMeta {
-  return {
-    bridgeUrl: context.bridgeUrl,
-    authToken,
-    threadId: context.threadId,
-    ...(context.turnId !== undefined ? { turnId: context.turnId } : {}),
-  };
-}
+const CALL_TIMEOUT_MS = 2_000;
 
 const refusalMessages = {
   needs_input: "请通过 browser_status 查询可用实例，并明确指定 browserInstance。",
@@ -50,7 +42,7 @@ async function authorize(
   args: Record<string, unknown>,
   signal: AbortSignal | undefined,
 ): Promise<DesktopBrowserCallResponse | DesktopBrowserCallError | undefined> {
-  const timeout = AbortSignal.timeout(DEFAULT_DESKTOP_BROWSER_MODE_TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(CALL_TIMEOUT_MS);
   try {
     // Never forward tool payloads (scripts, form fields, approvals) to the host.
     const { browserInstance, platform, phase } = args;
@@ -92,7 +84,7 @@ export function createDesktopBrowserCall(
   let first:
     | {
         context: DesktopBrowserToolMeta | undefined;
-        mode: "external" | "embedded" | "legacy";
+        mode: DesktopBrowserCallResponse["mode"] | "unconfigured";
         token?: string;
       }
     | undefined;
@@ -108,23 +100,22 @@ export function createDesktopBrowserCall(
         : {
             ...snapshotDesktopBrowserBridgeCredentials(resolved),
             threadId: resolved.threadId,
-            ...(resolved.turnId === undefined ? {} : { turnId: resolved.turnId }),
+            turnId: resolved.turnId,
           };
     if (
       first &&
       (first.context?.bridgeUrl !== context?.bridgeUrl ||
         first.context?.authToken !== context?.authToken ||
         first.context?.threadId !== context?.threadId ||
-        first.context?.turnId !== context?.turnId ||
-        first.context?.callAuthorization !== context?.callAuthorization)
+        first.context?.turnId !== context?.turnId)
     ) {
       throw new Error("Desktop Browser authorization changed during approval");
     }
-    if (context?.callAuthorization === undefined) {
-      first = { context, mode: "legacy" };
-      return await send(context ? wireMeta(context, context.authToken) : undefined);
+    if (!context) {
+      first = { context, mode: "unconfigured" };
+      return await send();
     }
-    if (!context.turnId?.trim() || !context.threadId.trim()) {
+    if (!context.turnId?.trim() || !context.threadId?.trim()) {
       throw new Error("Invalid Desktop Browser authorization context");
     }
     const url = context.bridgeUrl.replace(/\/+$/, "") + DESKTOP_BROWSER_CALLS_PATH;
@@ -167,7 +158,7 @@ export function createDesktopBrowserCall(
         method: "DELETE",
         redirect: "error",
         headers: { ...headers, Authorization: "Bearer " + grant.authToken },
-        signal: AbortSignal.timeout(DEFAULT_DESKTOP_BROWSER_MODE_TIMEOUT_MS),
+        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
       })
         .then(async (response) => {
           await response.body?.cancel();
@@ -182,7 +173,7 @@ export function createDesktopBrowserCall(
         throw new Error("Desktop Browser mode changed during approval");
       }
       if (previous?.token === grant.authToken) return refused("DESKTOP_BRIDGE_UNAVAILABLE");
-      return await send(wireMeta(context, grant.authToken));
+      return await send({ ...context, authToken: grant.authToken });
     } finally {
       signal?.removeEventListener("abort", revoke);
       await revoke();

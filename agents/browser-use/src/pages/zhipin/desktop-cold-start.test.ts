@@ -88,8 +88,7 @@ for (const security of [{ domainAllowlist: ["example.org"] }, { actionPolicy: "d
   });
 }
 
-test("Desktop cold start consumes a single navigation approval before entering the page tool", async (t) => {
-  const { read, state, opened, grant } = fixture(t, { actionPolicy: "confirm" });
+async function requestNavigationApproval(read: ReturnType<typeof fixture>["read"]) {
   let id: string | undefined;
   await assert.rejects(read(), (error) => {
     assert.ok(error instanceof StructuredToolError);
@@ -103,6 +102,12 @@ test("Desktop cold start consumes a single navigation approval before entering t
     return true;
   });
   assert.ok(id);
+  return id;
+}
+
+test("Desktop cold start consumes a single navigation approval before entering the page tool", async (t) => {
+  const { read, state, opened, grant } = fixture(t, { actionPolicy: "confirm" });
+  const id = await requestNavigationApproval(read);
   assert.equal(state.calls, 0);
   assert.deepEqual(opened, []);
   grant.scopeId = "other-host";
@@ -117,6 +122,25 @@ test("Desktop cold start consumes a single navigation approval before entering t
   await assert.rejects(read(id), hasCode("needs_confirmation"));
   assert.equal(opened.length, 1);
 });
+
+for (const pageOpened of [false, true]) {
+  test(`a stale navigation approval cannot be retried after ${pageOpened ? "page creation" : "permission withdrawal"}`, async (t) => {
+    const { read, state, opened, grant } = fixture(t, { actionPolicy: "confirm" });
+    const id = await requestNavigationApproval(read);
+    if (pageOpened) {
+      state.listing = { tabs: [{ tabId: "A1", url: ZHIPIN_CHAT_URL, boundPrimary: true }] };
+    } else {
+      grant.allowInitialNavigation = false;
+    }
+    await assert.rejects(read(id), hasCode("needs_confirmation"));
+    grant.allowInitialNavigation = true;
+    state.listing = { tabs: [] };
+    resetDesktopBrowserSessionsForTests();
+    await assert.rejects(read(id), hasCode("needs_confirmation"));
+    assert.deepEqual(opened, []);
+    assert.equal(state.calls, 0);
+  });
+}
 
 test("existing pages and missing creation grants never trigger implicit navigation", async (t) => {
   const { grant, opened, read, state } = fixture(t);

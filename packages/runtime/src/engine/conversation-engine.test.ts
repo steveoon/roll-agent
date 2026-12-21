@@ -460,7 +460,6 @@ test("ConversationEngine rejects invalid explicit Desktop credentials at constru
     {
       bridgeUrl: "https://remote.example",
       authToken: "secret",
-      callAuthorization: "required" as const,
     },
   ]) {
     assert.throws(
@@ -481,10 +480,12 @@ test("ConversationEngine pins getter-backed Desktop authorization to its live se
   const store = new ThreadStore(dir);
   const bridgeUrl = "http://127.0.0.1:4000";
   class HostBridge {
-    bridgeUrl = bridgeUrl;
-    authToken = "host-secret";
-    get callAuthorization() {
-      return "required" as const;
+    token = "host-secret";
+    get bridgeUrl() {
+      return bridgeUrl;
+    }
+    get authToken() {
+      return this.token;
     }
   }
   const desktopBrowserBridge = new HostBridge();
@@ -521,7 +522,7 @@ test("ConversationEngine pins getter-backed Desktop authorization to its live se
     ],
   });
   try {
-    desktopBrowserBridge.authToken = "changed-after-construction";
+    desktopBrowserBridge.token = "changed-after-construction";
     const session = await engine.createSession();
     const events: SessionEvent[] = [];
     for await (const event of session.send("check browser", { turnId: "turn-A" })) {

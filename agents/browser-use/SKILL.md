@@ -59,9 +59,9 @@ metadata:
 - `browser_status.primaryInstanceId` 表示顶层 `running/headless/mode/security` 所采用的 primary bundle；多实例详情请看 `instances[]`。`endpointReachable` / `availableTabsCount` 与 `playwrightAttached` 分开报告，避免原生 CDP 懒连阶段误判为未运行。
 - 通用网页浏览（`list_pages`、`navigate_active_tab`、`browser_snapshot`、`click_ref`、`type_ref`、`browser_execute`、`browser_operate` 等）及 Desktop 内置浏览器受控桥接模式均**不要求**配置招聘环境变量，零招聘配置下可直接安装、启动与使用。
 - Desktop 多实例模式用 `browser_status` 获取当前获准的 `instances[].id`，操作目标时传 `browserInstance`。实例名不证明网站登录身份。普通网页不隐式切到招聘环境。返回原实例时继续操作任务原页，前台切换不改变目标。原页关闭或接管后中断。内嵌多实例的 `click_ref` 和 `type_ref` 需提供同一快照的 `pageId`、`snapshotId` 和 `ref`。
-- Desktop 旧宿主通过 `GET /v1/browser-mode` 维持单实例。启用按次授权后，仅宿主明确选择 `external` 时才走外部 Chrome。桥接异常不得自动切换，内嵌模式仅支持受控单页 CDP。详见 [Desktop Bridge 接入](references/desktop-bridge.md)。
+- Desktop 配置 Bridge 后每次工具调用都需要宿主授权，仅宿主明确选择 `external` 时才走外部 Chrome。桥接异常时停止调用，内嵌模式仅支持受控单页 CDP。详见 [Desktop Bridge 接入](references/desktop-bridge.md)。
 - 内嵌多实例下，首次创建 BOSS 沟通页遇到 `actionPolicy=confirm` 时，由 Runtime 请求用户批准并续接一次。拒绝、取消或目标失效时停止，禁止自行重放。
-- `REPLY_AUTHORITY_URL` / `REPLY_AUTHORITY_BEARER_TOKEN` 仅在调用招聘智能回复预览、读取冻结 rubric 和回传双稿终态时需要；调用方 token 必须能访问目标租户并具备 `reply-feedback:write`。`REPLY_AUTHORITY_KEYS_URL` 仅在发送签名预备回复前验签时需要（未配置时跳过启动预热，调用对应招聘发送工具时给出明确提示）。`RECRUITMENT_EVENTS_DEFAULT_AGENT_ID` / `RECRUITMENT_EVENTS_API_TOKEN` 仅在启用招聘事件上报时需要。客户端默认 `REPLY_AUTHORITY_TIMEOUT_MS=60000`，保持大于 RFC 的完整请求截止时间；生产启用招聘链路时仍建议显式声明，`roll doctor` 会通过 `references/env.yaml` 和 `browser_status.effectiveEnvSources` 检查配置是否在运行态生效。
+- `REPLY_AUTHORITY_URL` / `REPLY_AUTHORITY_BEARER_TOKEN` 仅在调用招聘智能回复预览、读取冻结 rubric 和回传双稿终态时需要；调用方 token 必须能访问目标租户并具备 `reply-feedback:write`。`REPLY_AUTHORITY_KEYS_URL` 仅在发送签名预备回复前验签时需要（未配置时跳过启动预热，调用对应招聘发送工具时给出明确提示）。`RECRUITMENT_EVENTS_API_TOKEN` 仅在启用招聘事件上报时需要。客户端默认 `REPLY_AUTHORITY_TIMEOUT_MS=60000`，保持大于 RFC 的完整请求截止时间；生产启用招聘链路时仍建议显式声明，`roll doctor` 会通过 `references/env.yaml` 和 `browser_status.effectiveEnvSources` 检查配置是否在运行态生效。
 - 当前双稿闭环要求 Reply Authority RFC V3（支持 `feedbackOutcome`、`decisionSource`、`feedbackExpiresAt`）；部署顺序必须是 **Reply Authority V3 → 新版 browser-use-agent**，不要将新版 agent 连接到旧服务。
 - 双稿 feedback outbox 默认写入 `~/.roll-agent/browser/reply-feedback-outbox.sqlite`，默认保留 7 天、每 30 秒刷新；可用 `REPLY_FEEDBACK_OUTBOX_DB_PATH`、`REPLY_FEEDBACK_OUTBOX_RETENTION_SECONDS`、`REPLY_FEEDBACK_OUTBOX_FLUSH_INTERVAL_MS` 覆盖。实际重试截止时间取服务端 `feedbackExpiresAt` 与本地 retention 的较早值。
 - `BROWSER_SECURITY_JSON` 可选配置浏览器硬安全策略；`browser_status.security` 会返回实际加载后的 `domainAllowlist`、`maxPageContentBytes`、`maxSnapshotNodes`、`actionPolicy` 和 `foregroundPolicy`。`foregroundPolicy` 默认 `when-minimized`，普通后台窗口不抢桌面焦点；仅需要旧行为时才显式设为 `always`。
@@ -115,7 +115,7 @@ orchestrator 规则：
 
 1. 多账号托管时，把 `browserInstance` 当作浏览器环境的路由键；连续操作同一实例的页面工具调用必须传同一个 `browserInstance`。经验列表、保存草稿和状态管理使用全局经验库，不传该参数。
 2. 不要把 `boss-a` 产生的 `pageId`、`@eN`、`@cN`、`@jN`、`preparedReplyId` 或当前页面状态传给 `boss-b`。
-3. `browserInstance` 只标识浏览器/profile；内嵌模式使用宿主为当前 Worker 配置的 `RECRUITMENT_EVENTS_DEFAULT_AGENT_ID`。外部模式的业务归因使用该实例的 `trackingAgentId`，缺失时才 fallback 到 `RECRUITMENT_EVENTS_DEFAULT_AGENT_ID`，仍缺失则跳过招聘事件上报并 warn。
+3. `browserInstance` 只标识浏览器环境。内嵌模式由宿主在本次实例授权中提供 `trackingAgentId`，缺失时跳过事件并告警，不接受工具参数指定统计身份。外部 Chrome 优先使用实例的 `trackingAgentId`，缺失时沿用 `RECRUITMENT_EVENTS_DEFAULT_AGENT_ID`，仍缺失则跳过上报并告警。
 4. `platform` 与实例配置不一致时会返回 `platform_mismatch`。例如 `browserInstance:"boss-a"` 声明为 `zhipin`，就不要调用 `yupao_*` 工具或 `open_platform({ platform:"yupao" })`。
 5. 多实例没有 `browser.defaultInstance` 时，任何未显式传 `browserInstance` 的业务调用都会返回 `needs_input`。并行托管建议显式传，不依赖 default。
 6. `browser_status()` 可先用于读取声明态/运行态；真正启动某个账号 profile 使用 `open_platform({ browserInstance, platform:"zhipin" })`。

@@ -444,12 +444,7 @@ function parseHostContextFromMeta(
     });
   }
   return Object.freeze({
-    desktopBrowser: Object.freeze({
-      bridgeUrl: parsed.data.bridgeUrl,
-      authToken: parsed.data.authToken,
-      threadId: parsed.data.threadId,
-      ...(parsed.data.turnId !== undefined ? { turnId: parsed.data.turnId } : {}),
-    }),
+    desktopBrowser: Object.freeze(parsed.data),
   });
 }
 

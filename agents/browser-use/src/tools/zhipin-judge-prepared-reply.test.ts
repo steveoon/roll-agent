@@ -125,11 +125,27 @@ afterEach(() => {
 });
 
 describe("zhipin_judge_prepared_reply", () => {
-  it("does not share pending or cached judgments with a foreign thread", async () => {
+  it("does not share pending or cached judgments with a foreign thread", async (t) => {
+    t.mock.method(globalThis, "fetch", async () =>
+      Response.json({
+        kind: "instance",
+        tool: "zhipin_judge_prepared_reply",
+        scopeId: "host",
+        bindingId: "task",
+        instanceId: "a",
+        resourceId: "partition",
+        platform: "zhipin",
+      }),
+    );
     const inThread = <T>(threadId: string, run: () => Promise<T>) =>
       runWithDesktopBrowserContext(
         {
-          desktopBrowser: { bridgeUrl: "http://127.0.0.1:31234", authToken: "test", threadId },
+          desktopBrowser: {
+            bridgeUrl: "http://127.0.0.1:31234",
+            authToken: "roll-call-v1.test",
+            threadId,
+            turnId: "turn",
+          },
         },
         run,
       );

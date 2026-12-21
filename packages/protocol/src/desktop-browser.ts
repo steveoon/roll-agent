@@ -1,8 +1,13 @@
 import * as z from "zod/v4";
 
-/** The host opts into this contract at launch, separately from the Runtime JSON-RPC version. */
+/** Every Desktop Bridge call uses a short-lived, host-issued capability. */
 export const DESKTOP_BROWSER_CALLS_PATH = "/v1/browser-calls";
 export const DESKTOP_BROWSER_CALL_TOKEN_PREFIX = "roll-call-v1.";
+export const desktopBrowserCallTokenSchema = z
+  .string()
+  .startsWith(DESKTOP_BROWSER_CALL_TOKEN_PREFIX)
+  .min(DESKTOP_BROWSER_CALL_TOKEN_PREFIX.length + 1)
+  .regex(/^[A-Za-z0-9._~+/-]+=*$/);
 
 function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname.toLowerCase();
@@ -56,11 +61,7 @@ export const desktopBrowserCallResponseSchema = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("external") }),
   z.strictObject({
     mode: z.literal("embedded"),
-    authToken: z
-      .string()
-      .startsWith(DESKTOP_BROWSER_CALL_TOKEN_PREFIX)
-      .min(DESKTOP_BROWSER_CALL_TOKEN_PREFIX.length + 1)
-      .regex(/^[A-Za-z0-9._~+/-]+=*$/),
+    authToken: desktopBrowserCallTokenSchema,
   }),
 ]);
 export type DesktopBrowserCallResponse = z.infer<typeof desktopBrowserCallResponseSchema>;

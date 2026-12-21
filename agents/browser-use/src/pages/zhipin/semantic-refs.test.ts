@@ -176,15 +176,9 @@ describe("zhipin semantic refs", () => {
     });
     const desktop = (
       run: () => void,
-      {
-        instanceId = "a",
-        scopeId = "generation",
-        threadId = "chat",
-        bindingId = "task",
-        legacy = false,
-      } = {},
+      { instanceId = "a", scopeId = "generation", threadId = "chat", bindingId = "task" } = {},
     ) => {
-      const authToken = legacy ? "old" : "roll-call-v1." + String(grants.size);
+      const authToken = "roll-call-v1." + String(grants.size);
       grants.set("Bearer " + authToken, {
         kind: "instance",
         tool: "zhipin_get_candidate_list",
@@ -221,12 +215,7 @@ describe("zhipin semantic refs", () => {
       { instanceId: "b" },
     );
     await desktop(() => verify("desktop-a"));
-    for (const change of [
-      { threadId: "other" },
-      { scopeId: "new" },
-      { bindingId: "new" },
-      { legacy: true },
-    ]) {
+    for (const change of [{ threadId: "other" }, { scopeId: "new" }, { bindingId: "new" }]) {
       await desktop(() => {
         verify();
         remember("other");

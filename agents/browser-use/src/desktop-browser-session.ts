@@ -17,9 +17,8 @@ const MAX_DESKTOP_THREAD_SESSIONS = 256;
 
 export interface DesktopBrowserRequestContext {
   readonly hostContext: DesktopBrowserHostContext;
-  readonly instanceId: string;
   readonly scopeKey: string;
-  readonly grant?: DesktopBrowserGrant;
+  readonly grant: DesktopBrowserGrant;
   readonly refs: BrowserElementRefStore;
   readonly adapter: DesktopBridgeAdapter;
   readonly contextManager: BrowserContextManager;
@@ -110,10 +109,6 @@ function getOrCreateDesktopThreadSession(scopeKey: string): StoredDesktopThreadS
   return session;
 }
 
-export function formatDesktopBrowserInstanceId(threadId: string): string {
-  return `desktop:${threadId}`;
-}
-
 export function getActiveDesktopBrowserRequest(): DesktopBrowserRequestContext | undefined {
   return currentDesktopRequest.getStore();
 }
@@ -136,17 +131,17 @@ export async function runWithDesktopBrowserContext<T>(
     bridgeUrl,
     threadId,
     authToken,
-    ...(turnId !== undefined ? { turnId } : {}),
+    turnId,
     ...(input.signal !== undefined ? { signal: input.signal } : {}),
     ...(input.security !== undefined ? { security: input.security } : {}),
   };
   // Only the resolved host identity can select a persistent page session.
   const adapter = new DesktopBridgeAdapter(options);
   const grant = await adapter.resolveCallGrant();
-  const instance = grant?.kind === "instance" ? grant : undefined;
+  const instance = grant.kind === "instance" ? grant : undefined;
   const scopeKey = JSON.stringify([
     bridgeUrl,
-    grant?.scopeId,
+    grant.scopeId,
     threadId,
     instance?.instanceId,
     instance?.bindingId,
@@ -156,10 +151,9 @@ export async function runWithDesktopBrowserContext<T>(
 
   const requestContext: DesktopBrowserRequestContext = {
     hostContext: input.desktopBrowser,
-    instanceId: instance?.instanceId ?? formatDesktopBrowserInstanceId(threadId),
     scopeKey,
     refs: session.refs,
-    ...(grant ? { grant } : {}),
+    grant,
     adapter,
     contextManager: session.contextManager,
     threadState,

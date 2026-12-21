@@ -48,6 +48,8 @@ export const desktopBrowserGrantSchema = z.discriminatedUnion("kind", [
     instanceId: id,
     resourceId: id,
     bindingId: id,
+    // Host-resolved event attribution. Never a model argument or visible instance property.
+    trackingAgentId: id.max(50).optional(),
     pageId: id.optional(),
     phase: desktopBrowserCallPhaseSchema.optional(),
     platform: z.literal("zhipin").optional(),

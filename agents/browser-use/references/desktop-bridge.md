@@ -4,12 +4,11 @@
 
 例如，某个对话只能使用 A、B。调用 `browser_status({})` 后得到这两个实例，分别用 `zhipin_read_messages({browserInstance:"A"})` 和 `zhipin_read_messages({browserInstance:"B"})` 查看消息。下一轮继续 A 时，宿主返回 A 原来的绑定，即使前台正在查看 B。原页关闭或被接管就中断，等待用户重新选择。
 
-## 兼容和启用
+## 升级和启用
 
-- **旧宿主**继续通过 `GET /v1/browser-mode` 探测，每个对话仅有一个 `desktop:<threadId>`。无法满足显式选择时返回错误。已有代理层若已为目标签发单次授权，维持原有传递路径。旧版无法可靠区分宿主代际时，按宿主和凭证范围隔离进程。
-- **新宿主**在启动前核对 Runtime 导出的 `DESKTOP_BROWSER_BRIDGE_CALL_AUTHORIZATION_ENV`、Agent 的 MCP 工具能力和宿主的按次授权支持。全部具备后，向 Runtime 独占提供回环地址 `ROLL_DESKTOP_BROWSER_BRIDGE_URL`、宿主凭证 `ROLL_DESKTOP_BROWSER_BRIDGE_TOKEN` 和 `ROLL_DESKTOP_BROWSER_BRIDGE_CALL_AUTHORIZATION=required`。直接嵌入 ConversationEngine 时可传 `desktopBrowserBridge: { bridgeUrl, authToken, callAuthorization: "required" }`。缺少能力时保留已验证的旧通道或提示升级。不得向不支持新契约的 Runtime 配置直连。
-- **按调用路由**时，只有宿主明确返回 `external` 才允许该次调用进入外部实例池。授权失败、超时、异常响应和重定向均中断，禁止重试旧版或连接外部 Chrome。普通 CLI 不配置 Bridge 时沿用原行为。
-- 新旧宿主显式配置 Bridge 时都必须同时提供有效的回环地址和非空凭证。缺项、值冲突或授权模式无效时，Runtime 清除环境中的桥接变量并中止启动。
+1. 将 Runtime、Protocol、SDK、Browser 和 browser-use-agent 升级到支持本协议的配套版本，宿主实现下表中的授权接口。旧版 Runtime 可能把宿主凭证传给 Agent，旧版 Agent 也可能拒绝新增的严格授权字段。先在隔离环境验证整套版本，再一起切换。已配置 Bridge 的旧版单实例宿主也需要升级。
+2. 仅向 Runtime 提供回环地址 `ROLL_DESKTOP_BROWSER_BRIDGE_URL` 和宿主凭证 `ROLL_DESKTOP_BROWSER_BRIDGE_TOKEN`。嵌入 ConversationEngine 时可传 `desktopBrowserBridge: { bridgeUrl, authToken }`。配置 Bridge 即启用按次授权，无需额外开关。环境变量缺项或值冲突时清除桥接变量并中止启动。
+3. 通过标准 MCP 将 Runtime 直连 browser-use-agent。只有宿主明确返回 `external` 才允许该次调用进入外部实例池。授权失败、超时、异常响应和重定向均中断。普通 CLI 不配置 Bridge 时沿用原行为。
 
 ## 单次调用
 
@@ -37,7 +36,7 @@ GET 返回 `desktopBrowserGrantSchema`。以下示例为三个独立响应。实
 ```
 
 ```json
-{"kind":"instance","tool":"zhipin_read_messages","scopeId":"s1","browserInstance":"A","instanceId":"A","resourceId":"partition-A","bindingId":"task-A","platform":"zhipin","allowInitialNavigation":true}
+{"kind":"instance","tool":"zhipin_read_messages","scopeId":"s1","browserInstance":"A","instanceId":"A","resourceId":"partition-A","bindingId":"task-A","platform":"zhipin","trackingAgentId":"agent-A","allowInitialNavigation":true}
 ```
 
 ```json
@@ -45,10 +44,10 @@ GET 返回 `desktopBrowserGrantSchema`。以下示例为三个独立响应。实
 ```
 
 - `scopeId` 由宿主提供，区分用户、配置来源和 Runtime 代际。换代或更换凭证范围时必须更新。它和下面的内部 ID 均不含密钥。
-- `status` 只含当前对话可见实例，可附带显示名、平台、占用、待登录和页数。默认和主实例 ID 必须在列表内，不存在时省略。允许空列表，不依赖普通页、默认 Worker 或招聘配置。工具结果中的桥接可达性不代表网站已登录。此路径不从 Worker 汇总环境指纹或密钥状态。
+- `status` 只含当前对话可见实例，可附带显示名、平台、占用、待登录和页数。默认和主实例 ID 必须在列表内，不存在时省略。允许空列表，不依赖普通页、默认实例或招聘配置。工具结果中的桥接可达性不代表网站已登录。此路径不汇总环境指纹、密钥状态或统计身份。
 - `instance` 将原请求中的 `browserInstance` 和 `pageId` 按是否提供原样回显，`instanceId` 为可信规范身份，招聘实例须标记 `platform:"zhipin"`。同一实际受控资源在不同线程、别名和默认路由下使用同一 `resourceId`。宿主负责跨进程、跨对话仲裁，独立分区可以并行。
 - `bindingId` 在同一任务的同一实例中跨轮稳定。用户明确切换目标时才更换。每次 `GET /v1/tabs` 必须给出正确的 `boundPrimaryTabId`，切换前台标签不能改写它。同一绑定的原页关闭或撤权时，报告 `BOUND_PRIMARY_TAB_CLOSED` 或 `TAB_REVOKED`。禁止用同名、同网址的其他标签替代。
-- Worker 重启后同样需要宿主确认绑定。列表中即便只有一个页面，缺少绑定时也只允许枚举或操作宿主明确授权的指定页面。创建响应必须直接标识新页，禁止按 URL 推断。
+- Agent 重启后同样需要宿主确认绑定。列表中即便只有一个页面，缺少绑定时也只允许枚举或操作宿主明确授权的指定页面。创建响应必须直接标识新页，禁止按 URL 推断。
 - 仅在允许首次创建 BOSS 沟通页时授予 `allowInitialNavigation:true`。宿主不能提前导航。Agent 检查域名、动作和批准后才请求 `POST /v1/tabs`。新页必须返回 `boundPrimary:true`。内嵌多实例下 `click_ref`、`type_ref` 需同时携带原 `pageId` 和 `snapshotId`。候选人和岗位引用仅对当前绑定的最近一次对应列表有效。
 - `global` 仅用于工作流列表、保存和状态管理，不授予页面控制权。验证和执行仍需实例与页面授权。
 
@@ -60,13 +59,22 @@ MCP `listTools` 可先于对话建立。使用 `desktopBrowserToolCapabilitySche
 
 首次导航遇到 `actionPolicy=confirm` 时，Agent 在动作前返回 `executionState: "not_executed"`。Runtime 通过用户确认通道处理一次性批准，拒绝或取消时不建页。批准只允许原工具在原目标上续接一次，过期、工具变更或再次要求确认时停止。已经执行过步骤的工具不得依此重放。
 
-每次 MCP 发送使用新凭证。Runtime 等待批准前撤销上一次凭证。自动续接沿用同一调用 ID，宿主须验证原实例、页面和授权代际不变。调用结束、人工接管、取消、超时和 Runtime 换代均需撤销权限。宿主必须处理 DELETE 丢失、申请凭证时响应丢失和进程断连，设置有效期并在轮次结束时清理。正常的调用结束不应解除整轮资源占用或删除任务原页绑定。
+每次 MCP 发送使用新凭证。Runtime 等待批准前撤销上一次凭证。自动续接沿用同一调用 ID，宿主须验证原实例、页面、统计身份和授权代际不变。调用结束、人工接管、取消、超时和 Runtime 换代均需撤销权限。宿主必须处理 DELETE 丢失、申请凭证时响应丢失和进程断连，设置有效期并在轮次结束时清理。正常的调用结束不应解除整轮资源占用或删除任务原页绑定。
 
-## 用户经验库和独立凭证
+## 招聘统计和进程隔离
 
-默认经验库为 `~/.roll-agent/browser/workflows`。为使用独立 HOME 的同用户 Worker 设置相同的绝对路径 `BROWSER_WORKFLOW_ROOT`，置于 Worker 临时目录之外。启动时校验目录权限，配置错误会中止启动。每个进程只服务一个用户库，不接受模型参数修改目录。
+同一用户、同一配置下，多个招聘账号可以共用一个 browser-use-agent 进程和一条 MCP 连接。仅统计身份不同时，无需自定义 MCP Gateway、为每个实例启动 Worker 或切换环境变量。
 
-仅共享工作流模板、验证摘要和版本状态。启用与停用影响所有使用该库的进程。一次性批准、快照、待发回复和反馈队列分别隔离。不同租户密钥、事件归因或反馈重试身份应使用独立 Worker、各自的 `RECRUITMENT_EVENTS_DEFAULT_AGENT_ID` 和独立的 `REPLY_FEEDBACK_OUTBOX_DB_PATH`。派发前按宿主确认的真实资源选择 Worker，保留原选择器供 Agent 核对。不要自动合并旧 Worker 的历史启用状态。
+- 宿主先校验权限，将默认路由、显式选择或别名解析到真实实例，再从受信配置读取账号映射。在该实例的每次 `GET /v1/browser-calls/current` 响应中返回相同的 `trackingAgentId`。此字段仅允许出现在 `instance` 授权中。模型参数、`browser_status`、MCP 元数据均不传递该字段。账号或登录分区变更时，宿主须撤销旧授权、更新任务绑定，并核实新映射。Agent 无法从页面名称判断配置中的账号是否正确。
+- 开启统计时为进程配置 `RECRUITMENT_EVENTS_API_TOKEN`。事件发出前按请求固定 `events[].agentId`。例如 A、B 分别使用 `agent-A` 和 `agent-B`，即使两个事件的幂等键相同，统计服务也按 `(agentId, idempotencyKey)` 分别去重。
+- 普通网页可以省略统计配置。需上报的事件缺少映射时，Agent 告警并跳过上报。字段存在时必须是长度 1 至 50、首尾无空白的字符串，非法值会使授权失败。排队后授权变化会中止操作，统计身份变化后旧审批和待发回复失效。内嵌调用不会借用外部实例池或进程默认 ID。外部 Chrome 继续优先使用实例的 `trackingAgentId`，未配置时沿用 `RECRUITMENT_EVENTS_DEFAULT_AGENT_ID` 规则。
+- 需要独立的服务凭证、租户权限或反馈重试队列时，按配置隔离进程，并为每个反馈队列分别设置 `REPLY_FEEDBACK_OUTBOX_DB_PATH`。统计 ID 不授予这些权限。
+
+## 用户经验库
+
+默认经验库为 `~/.roll-agent/browser/workflows`。同一用户的多个进程使用独立 HOME 时，将 `BROWSER_WORKFLOW_ROOT` 设为相同的绝对路径，置于进程临时目录之外。启动时校验目录权限，配置错误会中止启动。每个进程只服务一个用户库，不接受模型参数修改目录。
+
+仅共享工作流模板、验证摘要和版本状态。启用与停用影响所有使用该库的进程。一次性批准、快照和待发回复按调用范围隔离。不要自动合并旧进程的历史启用状态。
 
 ## 联调验收
 
@@ -80,4 +88,4 @@ node --experimental-strip-types --experimental-sqlite --test \
   agents/browser-use/src/desktop-multi-instance.test.ts
 ```
 
-这些测试使用本机模拟宿主，分别检查 Runtime 到 MCP 的授权和回收、Agent 经过 HTTP 与单页 WebSocket 实际操作的页签，以及排队撤权后的动作数。接入真实 Electron 宿主时，还要验证登录分区、人工接管、Runtime 重启后旧连接失效、跨进程资源占用和 Worker 分发，再启用直连。
+这些测试使用本机模拟宿主和统计服务，检查按次授权与回收、HTTP 与单页 WebSocket 操作、排队撤权，以及同一 MCP 连接下 A → B → A、并发和审批续接时实际发出的事件请求体。接入真实 Electron 宿主时，还要验证登录分区、账号映射、人工接管、Runtime 重启后旧连接失效和跨进程资源占用。

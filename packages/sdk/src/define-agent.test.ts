@@ -539,8 +539,9 @@ describe("opt-in appOutput MCP contract", () => {
     });
     const desktopBrowser = {
       bridgeUrl: "http://127.0.0.1:3000",
-      authToken: "secret-ticket",
+      authToken: "roll-call-v1.secret-ticket",
       threadId: "private-thread",
+      turnId: "private-turn",
     };
     await withClient(tool, async (client) => {
       const request = { name: tool.name, arguments: {} };
@@ -551,6 +552,9 @@ describe("opt-in appOutput MCP contract", () => {
         { ...desktopBrowser, bridgeUrl: "http://example.org/" },
         { ...desktopBrowser, bridgeUrl: "http://127.0.0.1/?token=secret" },
         { ...desktopBrowser, authToken: " " },
+        { ...desktopBrowser, authToken: "secret-ticket" },
+        { ...desktopBrowser, turnId: undefined },
+        { ...desktopBrowser, turnId: " " },
         { ...desktopBrowser, threadId: "" },
       ]) {
         const result = await client.callTool({
@@ -651,7 +655,7 @@ describe("opt-in appOutput MCP contract", () => {
         _meta: {
           "roll/desktopBrowser": {
             bridgeUrl: "http://127.0.0.1:45123",
-            authToken: "trusted-token",
+            authToken: "roll-call-v1.trusted-token",
             threadId: "thread-trusted",
             turnId: "turn-9",
           },
@@ -663,7 +667,7 @@ describe("opt-in appOutput MCP contract", () => {
       assert.deepEqual(trustedHostContext, {
         desktopBrowser: {
           bridgeUrl: "http://127.0.0.1:45123",
-          authToken: "trusted-token",
+          authToken: "roll-call-v1.trusted-token",
           threadId: "thread-trusted",
           turnId: "turn-9",
         },

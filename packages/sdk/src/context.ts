@@ -1,4 +1,7 @@
-import { isValidDesktopBrowserBridgeUrl } from "@roll-agent/protocol";
+import {
+  desktopBrowserCallTokenSchema,
+  isValidDesktopBrowserBridgeUrl,
+} from "@roll-agent/protocol";
 import { z } from "zod";
 
 /** Agent 日志级别 */
@@ -35,9 +38,9 @@ export const ROLL_DESKTOP_BROWSER_META_KEY = "roll/desktopBrowser" as const;
 export const DesktopBrowserHostContextSchema = z
   .object({
     bridgeUrl: z.string().refine(isValidDesktopBrowserBridgeUrl),
-    authToken: z.string().regex(/\S/),
+    authToken: desktopBrowserCallTokenSchema,
     threadId: z.string().regex(/\S/),
-    turnId: z.string().regex(/\S/).optional(),
+    turnId: z.string().regex(/\S/),
   })
   .strict();
 

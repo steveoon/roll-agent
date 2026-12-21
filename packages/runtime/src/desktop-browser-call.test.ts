@@ -2,11 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDesktopBrowserCall } from "./desktop-browser-call.ts";
 import {
-  captureDesktopBrowserBridgeConfigFromEnv,
-  getDesktopBrowserBridgeConfig,
   isValidDesktopBrowserBridgeUrl,
-  resolveDesktopBrowserToolMeta,
-  setDesktopBrowserBridgeConfigForTests,
   type DesktopBrowserToolMeta,
 } from "./desktop-browser-bridge.ts";
 import { buildAgentToolset } from "./tool-bridge/build-tools.ts";
@@ -16,39 +12,23 @@ const context = {
   authToken: "host-secret",
   threadId: "T1",
   turnId: "turn1",
-  callAuthorization: "required",
 } as const;
 
-test("required launch mode scrubs credentials and rejects incomplete, unknown or legacy probes", async (t) => {
-  t.after(() => setDesktopBrowserBridgeConfigForTests(undefined));
-  const env = {
-    ROLL_DESKTOP_BROWSER_BRIDGE_URL: context.bridgeUrl,
-    ROLL_DESKTOP_BROWSER_BRIDGE_TOKEN: context.authToken,
-    ROLL_DESKTOP_BROWSER_BRIDGE_CALL_AUTHORIZATION: "required",
-  };
-  const valid = { ...env };
-  assert.deepEqual(captureDesktopBrowserBridgeConfigFromEnv(valid), {
-    bridgeUrl: context.bridgeUrl,
-    authToken: context.authToken,
-    callAuthorization: "required",
+test("a CLI call with no host needs no grant and cannot switch into Desktop during approval", async (t) => {
+  let attempts = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    attempts++;
+    return Response.json({ mode: "external" });
   });
-  assert.deepEqual(valid, {});
-  await assert.rejects(resolveDesktopBrowserToolMeta(context), /per-call/);
-  for (const bad of [
-    { ...env, ROLL_DESKTOP_BROWSER_BRIDGE_CALL_AUTHORIZATION: "optional" },
-    { ...env, ROLL_DESKTOP_BROWSER_BRIDGE_CALL_AUTHORIZATION: "  " },
-    { ...env, ROLL_DESKTOP_BROWSER_BRIDGE_CALL_AUTHORIZATION: "" },
-    { ...env, roll_desktop_browser_bridge_call_authorization: "legacy" },
-    { ...env, roll_desktop_browser_bridge_call_authorization: " " },
-    { ...env, roll_desktop_browser_bridge_token: "different" },
-    { ...env, roll_desktop_browser_bridge_url: "http://localhost" },
-    { ...env, ROLL_DESKTOP_BROWSER_BRIDGE_TOKEN: "" },
-    { ...env, ROLL_DESKTOP_BROWSER_BRIDGE_URL: "https://remote.example" },
-  ]) {
-    assert.throws(() => captureDesktopBrowserBridgeConfigFromEnv(bad), /authorization|credentials/);
-    assert.deepEqual(bad, {});
-    assert.throws(getDesktopBrowserBridgeConfig, /authorization|credentials/);
-  }
+  let configured = false;
+  const call = createDesktopBrowserCall("browser_status", () => (configured ? context : undefined));
+  await call({}, async (meta) => assert.equal(meta, undefined));
+  configured = true;
+  await assert.rejects(
+    call({}, async () => assert.fail()),
+    /changed during approval/,
+  );
+  assert.equal(attempts, 0);
 });
 
 test("bridge bases can include paths but never userinfo, query or hash before endpoint suffixes", async (t) => {
@@ -77,30 +57,27 @@ test("bridge bases can include paths but never userinfo, query or hash before en
       direct({}, async () => assert.fail()),
       /Invalid Desktop Browser/,
     );
-    await assert.rejects(
-      resolveDesktopBrowserToolMeta({ bridgeUrl, authToken: context.authToken, threadId: "T1" }),
-      /Invalid Desktop Browser/,
-    );
   }
   assert.equal(fetched, false);
 });
 
-test("explicit host contexts with blank credentials never probe or dispatch", async (t) => {
+test("explicit host contexts with blank credentials or identifiers never probe or dispatch", async (t) => {
   let attempts = 0;
   t.mock.method(globalThis, "fetch", async () => {
     attempts++;
     return Response.json({ mode: "external" });
   });
-  for (const authToken of ["", "  "]) {
-    const input = { bridgeUrl: context.bridgeUrl, authToken, threadId: "T1" };
-    await assert.rejects(resolveDesktopBrowserToolMeta(input), /Invalid Desktop Browser/);
-    for (const invalid of [input, { ...context, authToken }]) {
-      const call = createDesktopBrowserCall("browser_status", () => invalid);
-      await assert.rejects(
-        call({}, async () => attempts++),
-        /Invalid Desktop Browser/,
-      );
-    }
+  for (const invalid of [
+    { ...context, authToken: "" },
+    { ...context, authToken: "  " },
+    { ...context, threadId: "" },
+    { ...context, turnId: "  " },
+  ]) {
+    const call = createDesktopBrowserCall("browser_status", () => invalid);
+    await assert.rejects(
+      call({}, async () => attempts++),
+      /Invalid Desktop Browser/,
+    );
   }
   assert.equal(attempts, 0);
 });
@@ -224,7 +201,7 @@ test("approval retries bind to one host call ID, exchange again and revoke befor
   );
 });
 
-test("failed negotiation never selects a legacy or external route or forwards host errors", async (t) => {
+test("failed authorization never dispatches tools or forwards host errors", async (t) => {
   let next: Response | Error;
   t.mock.method(globalThis, "fetch", async () => {
     if (next instanceof Error) throw next;

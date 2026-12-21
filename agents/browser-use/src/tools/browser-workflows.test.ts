@@ -342,7 +342,6 @@ test("registered workflow tools share an active version but isolate approval acr
     grants.set("Bearer " + token, { scopeId, threadId, tool });
     return desktop(token, threadId);
   }
-  const legacy = desktop("legacy", "t1");
   const { id, version } = f.input;
   const activate = (caller: AgentContext, token?: string) =>
     setStatus.execute(
@@ -364,21 +363,21 @@ test("registered workflow tools share an active version but isolate approval acr
     return token;
   }
 
-  const [ticket, oldTicket, externalTicket] = await Promise.all([
+  const [ticket, externalTicket] = await Promise.all([
     challenge(current("library-a")),
-    challenge(legacy),
     challenge(ctx),
   ]);
   await assert.rejects(
     activate(current("library-a", "t1", list.name), ticket),
     errorCode("FORBIDDEN"),
   );
-  for (const other of [current("library-b"), current("library-a", "t2"), legacy, ctx]) {
+  for (const other of [current("library-b"), current("library-a", "t2"), ctx]) {
     await assert.rejects(activate(other, ticket), errorCode("needs_confirmation"));
   }
-  await assert.rejects(activate(ctx, oldTicket), errorCode("needs_confirmation"));
-  await assert.rejects(activate(legacy, externalTicket), errorCode("needs_confirmation"));
-  await assert.rejects(activate(current("library-a"), oldTicket), errorCode("needs_confirmation"));
+  await assert.rejects(
+    activate(current("library-a"), externalTicket),
+    errorCode("needs_confirmation"),
+  );
   assert.equal((await f.store.getVersion(id, version)).state.status, "draft");
   await activate(current("library-a"), ticket);
   await assert.rejects(activate(current("library-a"), ticket), errorCode("needs_confirmation"));
@@ -389,7 +388,7 @@ test("registered workflow tools share an active version but isolate approval acr
     workflows.map((item) => item.version),
     [version],
   );
-  for (const caller of [ctx, legacy, current("library-b", "t2", list.name)]) {
+  for (const caller of [ctx, current("library-b", "t2", list.name)]) {
     assert.deepEqual(await list.execute({ url } as never, caller), { workflows });
   }
   assert.equal(f.executionCalls(), 1);

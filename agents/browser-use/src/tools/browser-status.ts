@@ -39,68 +39,46 @@ async function buildDesktopBridgeStatus(
   active: DesktopBrowserRequestContext,
 ): Promise<z.infer<typeof BrowserUseStatusSchema>> {
   const { grant } = active;
-  if (grant && (grant.kind !== "status" || grant.tool !== "browser_status")) {
+  if (grant.kind !== "status" || grant.tool !== "browser_status") {
     throw new StructuredToolError({ code: "FORBIDDEN", message: "缺少实例发现权限。" });
   }
-  // A scoped discovery call must not enumerate tabs or report credentials from a catalog worker.
-  const health = grant
-    ? {
-        reachable: true,
-        endpoint: active.adapter.getBridgeEndpoint(),
-        port: active.adapter.getBridgePort(),
-        availableTabsCount: grant.instances.reduce(
-          (n, item) => n + (item.availableTabsCount ?? 0),
-          0,
-        ),
-      }
-    : await active.adapter.probeHealth();
+  // Discovery is limited to the host-provided catalog. Never enumerate tabs or expose credentials.
   const { security } = active.adapter.getConfig();
   const toolPolicy = getBrowserUsePolicy();
-  const instanceStatus: BrowserInstanceStatus = {
-    id: active.instanceId,
+  const port = active.adapter.getBridgePort();
+  const instances: BrowserInstanceStatus[] = grant.instances.map((item) => ({
+    ...item,
     mode: "desktop-bridge",
     cdp: {
-      endpoint: health.endpoint,
-      ...(health.port !== undefined ? { port: health.port } : {}),
+      endpoint: active.adapter.getBridgeEndpoint(),
+      ...(port !== undefined ? { port } : {}),
       versionReachable: false,
-      listReachable: health.reachable,
+      listReachable: true,
     },
-    endpointReachable: health.reachable,
-    availableTabsCount: health.availableTabsCount,
+    endpointReachable: true,
     playwrightAttached: false,
-    profile: {
-      exists: false,
-      writable: false,
-    },
-    tracking: {
-      source: "missing",
-    },
-  };
+    profile: { exists: false, writable: false },
+    tracking: { source: "missing" },
+  }));
 
   return {
-    running: health.reachable,
-    endpointReachable: health.reachable,
-    availableTabsCount: health.availableTabsCount,
+    running: true,
+    endpointReachable: true,
+    availableTabsCount: instances.reduce((n, item) => n + (item.availableTabsCount ?? 0), 0),
     playwrightAttached: false,
     headless: false,
     mode: "desktop-bridge",
     activeSessions: [],
-    defaultInstanceId: grant ? grant.defaultInstanceId : active.instanceId,
-    primaryInstanceId: grant ? grant.primaryInstanceId : active.instanceId,
-    instances: grant
-      ? grant.instances.map((item) => ({
-          ...instanceStatus,
-          ...item,
-          availableTabsCount: item.availableTabsCount,
-        }))
-      : [instanceStatus],
-    replyAuthorityKeysLoaded: grant ? false : getReplyAuthorityKeysLoaded(),
+    defaultInstanceId: grant.defaultInstanceId,
+    primaryInstanceId: grant.primaryInstanceId,
+    instances,
+    replyAuthorityKeysLoaded: false,
     visualCursorEnabled: isVisualCursorEnabled(),
     visualActivityEnabled: isVisualActivityEnabled(),
     security,
     toolPolicy,
     policyWarnings: collectBrowserUsePolicyWarnings({ browserSecurity: security, toolPolicy }),
-    effectiveEnvSources: grant ? {} : collectEffectiveEnvSources(BROWSER_USE_DECLARED_ENV_KEYS),
+    effectiveEnvSources: {},
   };
 }
 

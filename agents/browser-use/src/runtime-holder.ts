@@ -102,7 +102,10 @@ export function getContextManager(): BrowserContextManager {
 export function getCurrentBrowserInstanceId(): string {
   const desktopRequest = getActiveDesktopBrowserRequest();
   if (desktopRequest !== undefined) {
-    return desktopRequest.instanceId;
+    if (desktopRequest.grant.kind !== "instance") {
+      throw new Error("Desktop tool requires an instance grant");
+    }
+    return desktopRequest.grant.instanceId;
   }
   return instancePool?.getBundle().id ?? "default";
 }
@@ -148,10 +151,10 @@ export function isConfiguredMultiBrowserInstancePool(): boolean {
 }
 
 export function resolveRecruitmentTrackingAgentId(defaultAgentId?: string): string | undefined {
-  // Desktop's worker owns its tracking credentials. The external pool may belong to a different tenant.
-  if (getActiveDesktopBrowserRequest() !== undefined || !instancePool) {
-    return defaultAgentId;
-  }
+  // A shared Desktop process can serve multiple recruiting accounts concurrently.
+  const grant = getActiveDesktopBrowserRequest()?.grant;
+  if (grant) return grant.kind === "instance" ? grant.trackingAgentId : undefined;
+  if (!instancePool) return defaultAgentId;
 
   let bundle: BrowserRuntimeBundle;
   try {

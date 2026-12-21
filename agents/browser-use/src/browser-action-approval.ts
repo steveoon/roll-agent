@@ -76,7 +76,7 @@ export function createBrowserActionApprovalRequest(
   const id = randomUUID();
   const expiresAtMs = nowMs + BROWSER_ACTION_APPROVAL_TTL_MS;
   const pendingApproval: PendingBrowserActionApproval = {
-    tool: getActiveDesktopBrowserRequest()?.grant?.tool,
+    tool: getActiveDesktopBrowserRequest()?.grant.tool,
     refDigest: refDigest(refTarget),
     id,
     action: details.action,
@@ -98,27 +98,33 @@ export function createBrowserActionApprovalRequest(
   };
 }
 
+function findPendingApproval(approval: BrowserActionApproval) {
+  pruneExpiredApprovals();
+  const key = browserOperationKey(approval.id);
+  const pending = pendingApprovals.get(key);
+  if (!pending || pending.tool !== getActiveDesktopBrowserRequest()?.grant.tool) return undefined;
+  return { key, pending };
+}
+
+export function discardBrowserActionApproval(approval: BrowserActionApproval): void {
+  const match = findPendingApproval(approval);
+  if (match) pendingApprovals.delete(match.key);
+}
+
 export function approveBrowserAction(
   input: BrowserActionApprovalValidationInput,
   refTarget?: RefApprovalTarget,
 ): boolean {
-  pruneExpiredApprovals();
-
-  const key = browserOperationKey(input.approval.id);
-  const pendingApproval = pendingApprovals.get(key);
+  const match = findPendingApproval(input.approval);
   if (
-    pendingApproval === undefined ||
-    pendingApproval.tool !== getActiveDesktopBrowserRequest()?.grant?.tool ||
-    pendingApproval.refDigest !== refDigest(refTarget)
+    !match ||
+    match.pending.refDigest !== refDigest(refTarget) ||
+    !detailsMatchApproval(input.details, match.pending)
   ) {
     return false;
   }
 
-  if (!detailsMatchApproval(input.details, pendingApproval)) {
-    return false;
-  }
-
-  pendingApprovals.delete(key);
+  pendingApprovals.delete(match.key);
   return true;
 }
 
