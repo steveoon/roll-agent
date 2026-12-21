@@ -1,5 +1,20 @@
 # @roll-agent/core
 
+## 4.0.0
+
+### Major Changes
+
+- [#367](https://github.com/steveoon/roll-agent/pull/367) [`a9ea807`](https://github.com/steveoon/roll-agent/commit/a9ea807bf6cb337ad81d2cc289ebbea911af949e) Thanks [@steveoon](https://github.com/steveoon)! - Desktop Bridge 宿主请同步升级请求校验。Core 从 browser-use-agent 的 MCP 工具声明读取能力，Runtime 在每次 `POST /v1/browser-calls` 授权请求中附带已校验的 `capability`。使用 `@roll-agent/protocol@0.16.0` 严格校验的宿主会拒绝新字段。请按 [Desktop Bridge 接入说明](https://github.com/steveoon/roll-agent/blob/main/agents/browser-use/references/desktop-bridge.md) 升级并拒绝缺少有效支持声明的内嵌调用。普通 CLI 无需调整配置，模型可见工具和 Runtime JSON-RPC 保持不变。
+
+### Patch Changes
+
+- Updated dependencies [[`a9ea807`](https://github.com/steveoon/roll-agent/commit/a9ea807bf6cb337ad81d2cc289ebbea911af949e)]:
+  - @roll-agent/protocol@0.17.0
+  - @roll-agent/runtime@3.0.0
+  - @roll-agent/client-node@0.11.2
+  - @roll-agent/companion@1.1.3
+  - @roll-agent/relay-protocol@0.6.3
+
 ## 3.0.0
 
 ### Major Changes

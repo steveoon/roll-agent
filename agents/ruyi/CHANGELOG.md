@@ -1,5 +1,12 @@
 # @roll-agent/ruyi-agent
 
+## 0.1.2
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @roll-agent/sdk@2.0.1
+
 ## 0.1.1
 
 ### Patch Changes

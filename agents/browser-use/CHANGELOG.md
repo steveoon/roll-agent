@@ -1,5 +1,13 @@
 # @roll-agent/browser-use-agent
 
+## 1.0.1
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @roll-agent/browser@2.0.1
+  - @roll-agent/sdk@2.0.1
+
 ## 1.0.0
 
 ### Major Changes
