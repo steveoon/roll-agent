@@ -30,7 +30,7 @@ export function isValidDesktopBrowserBridgeUrl(rawUrl: string): boolean {
   }
 }
 
-/** Static tool discovery only. A descriptor does not confer authority over any page. */
+/** Static tool declaration from MCP discovery. It does not confer authority over any page. */
 export const DESKTOP_BROWSER_CAPABILITY_META_KEY = "roll/desktopBrowserCapability";
 export const desktopBrowserToolCapabilitySchema = z.discriminatedUnion("supported", [
   z.strictObject({ supported: z.literal(false) }),
@@ -50,6 +50,8 @@ export const desktopBrowserCallPhaseSchema = z
   .regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/);
 export const desktopBrowserCallRequestSchema = z.strictObject({
   tool: selector,
+  /** Missing or unsupported declarations cannot authorize an embedded call. */
+  capability: desktopBrowserToolCapabilitySchema.optional(),
   browserInstance: selector.optional(),
   pageId: selector.optional(),
   platform: selector.optional(),

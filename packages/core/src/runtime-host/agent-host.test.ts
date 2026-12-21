@@ -547,3 +547,54 @@ test("CoreAgentHost projects tool resource and observation metadata without losi
   assert.deepEqual(tool?.tool.inputSchema.required, ["path"]);
   await host.dispose();
 });
+
+test("CoreAgentHost validates Desktop capabilities only for browser-use-agent on prepare and refresh", async (t) => {
+  const key = "roll/desktopBrowserCapability";
+  const capability = {
+    supported: true,
+    target: "instance",
+    pageAccess: "control",
+    platforms: ["zhipin"],
+  };
+  const inputSchema = { type: "object" } as const;
+  const tools: Tool[] = [
+    { name: "read", inputSchema, _meta: { [key]: capability, unrelated: "private-data" } },
+    { name: "stop", inputSchema, _meta: { [key]: { supported: false } } },
+    { name: "legacy", inputSchema },
+    {
+      name: "invalid",
+      inputSchema,
+      _meta: { [key]: { ...capability, unexpected: "private-data" } },
+    },
+  ];
+  const issues: string[] = [];
+  const host = new CoreAgentHost(
+    options({
+      agents: [agent("browser-use-agent"), agent("other")],
+      clientManager: { connectScoped: async () => acquisition(client(tools)) },
+      onAgentBootstrapIssue: ({ agentName, message }) => issues.push(`${agentName}: ${message}`),
+    }),
+  );
+  t.after(() => host.dispose());
+
+  const { sources } = await host.prepare(operation());
+  assert.deepEqual(
+    sources[0]?.tools.map((tool) => tool.desktopBrowserCapability),
+    [capability, { supported: false }, undefined, undefined],
+  );
+  capability.platforms.push("changed-after-discovery");
+  assert.deepEqual(sources[0]?.tools[0]?.desktopBrowserCapability, {
+    ...capability,
+    platforms: ["zhipin"],
+  });
+  assert.ok(sources[1]?.tools.every((tool) => tool.desktopBrowserCapability === undefined));
+  assert.doesNotMatch(JSON.stringify(sources[0]?.tools), /private-data|_meta/u);
+  assert.equal(issues.length, 1);
+  assert.match(issues[0] ?? "", /browser-use-agent: .*invalid.*roll\/desktopBrowserCapability/u);
+  assert.doesNotMatch(issues[0] ?? "", /private-data/u);
+
+  tools[0] = { name: "read", inputSchema, _meta: { [key]: { supported: false } } };
+  const { source } = await host.refresh("browser-use-agent", operation());
+  assert.deepEqual(source.tools[0]?.desktopBrowserCapability, { supported: false });
+  assert.equal(issues.length, 2);
+});

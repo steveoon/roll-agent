@@ -6938,6 +6938,41 @@ test("applyAgentRefresh 后新 agent 工具与新 system prompt 从下一轮生�
   assert.ok(toolResult && toolResult.type === "tool-result" && toolResult.isError === false);
 });
 
+test("a newly installed browser agent supplies its discovered capability on the next turn", async (t) => {
+  const bodies: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    bodies.push(await new Request(url, init).json());
+    return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });
+  });
+  const session = new AgentSession({
+    id: "refresh-browser",
+    maxSteps: 4,
+    model: sequencedModel([
+      toolCallStep("browser-use-agent__browser_stop", { q: "test" }),
+      textStep("done"),
+    ]),
+    sources: [],
+    resolveDesktopBrowserBridge: () => ({
+      bridgeUrl: "http://127.0.0.1:4000",
+      authToken: "host-secret",
+    }),
+  });
+  const dispatch = t.mock.fn();
+  const agent = source("browser-use-agent", "browser_stop", dispatch);
+  session.applyAgentRefresh({
+    source: {
+      ...agent,
+      tools: agent.tools.map((tool) => ({
+        ...tool,
+        desktopBrowserCapability: { supported: false },
+      })),
+    },
+  });
+  await collect(session.send("stop", { turnId: "after-install" }));
+  assert.deepEqual(bodies, [{ tool: "browser_stop", capability: { supported: false } }]);
+  assert.equal(dispatch.mock.callCount(), 0);
+});
+
 test("applyAgentRefresh 注入 skill library 后 roll__skill 可用", async () => {
   const model = sequencedModel([
     toolCallStep("roll__skill", { name: "new-skill", reference: null }),

@@ -94,6 +94,8 @@ test("approval retries bind to one host call ID, exchange again and revoke befor
       : Response.json({ mode: "embedded", authToken: tokens[sent.length] });
   });
   const tool = "browser_execute";
+  const capability = { supported: true, target: "instance", pageAccess: "control" } as const;
+  const discovered = { ...capability };
   const args = { browserInstance: "A", pageId: "p", source: "private script" };
   const approval = { id: "approval-1" };
   const built = buildAgentToolset(
@@ -142,6 +144,7 @@ test("approval retries bind to one host call ID, exchange again and revoke befor
               },
             },
             annotations: undefined,
+            desktopBrowserCapability: discovered,
           },
         ],
       },
@@ -152,6 +155,8 @@ test("approval retries bind to one host call ID, exchange again and revoke befor
       requestApproval: async (request) => {
         assert.equal(calls.at(-1)?.method, "DELETE");
         assert.deepEqual(request.input, args);
+        // A source object changing while the prompt is open must not change the retry.
+        Object.assign(discovered, { pageAccess: "none" });
         return { approved: true };
       },
     },
@@ -181,7 +186,7 @@ test("approval retries bind to one host call ID, exchange again and revoke befor
     assert.equal(req.headers.get("X-Roll-Turn-Id"), context.turnId);
     assert.equal(req.headers.get("X-Roll-Call-Id"), callId);
     if (req.method === "POST") {
-      assert.deepEqual(await req.json(), { tool, browserInstance: "A", pageId: "p" });
+      assert.deepEqual(await req.json(), { tool, browserInstance: "A", pageId: "p", capability });
     }
   }
   assert.deepEqual(
@@ -199,6 +204,52 @@ test("approval retries bind to one host call ID, exchange again and revoke befor
       },
     })),
   );
+});
+
+test("only browser discovery supplies capability, never tool arguments or another agent", async (t) => {
+  const bodies: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    bodies.push(await new Request(url, init).json());
+    return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });
+  });
+  const dispatched: string[] = [];
+  const declaration = { supported: false } as const;
+  const { tools } = buildAgentToolset(
+    ["browser-use-agent", "other-agent"].map((agentName) => ({
+      agentName,
+      client: {
+        callTool: async ({ name }) => {
+          dispatched.push(agentName + "/" + name);
+          return { content: [{ type: "text", text: "ok" }] };
+        },
+      },
+      tools: ["browser_stop", "undeclared"].map((name) => ({
+        tool: {
+          name,
+          inputSchema: { type: "object", properties: { capability: { type: "object" } } },
+        },
+        annotations: undefined,
+        ...(name === "browser_stop" ? { desktopBrowserCapability: declaration } : {}),
+      })),
+    })),
+    {
+      resolveDesktopBrowserContext: () => context,
+      requestApproval: async () => ({ approved: false }),
+    },
+  );
+  const forged = { supported: true, target: "global", pageAccess: "none" };
+  for (const [id, tool] of Object.entries(tools)) {
+    assert.ok(tool.execute);
+    await tool.execute(
+      { capability: forged },
+      { toolCallId: id, messages: [], context: undefined },
+    );
+  }
+  assert.deepEqual(bodies, [
+    { tool: "browser_stop", capability: { supported: false } },
+    { tool: "undeclared" },
+  ]);
+  assert.deepEqual(dispatched, ["other-agent/browser_stop", "other-agent/undeclared"]);
 });
 
 test("failed authorization never dispatches tools or forwards host errors", async (t) => {

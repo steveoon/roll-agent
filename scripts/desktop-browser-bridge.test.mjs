@@ -8,8 +8,11 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import {
   DESKTOP_BROWSER_CAPABILITY_META_KEY,
+  desktopBrowserCallRequestSchema,
   desktopBrowserToolCapabilitySchema,
 } from "../packages/protocol/src/index.ts";
+import { rollConfigSchema } from "../packages/core/src/config/schema.ts";
+import { CoreAgentHost } from "../packages/core/src/runtime-host/agent-host.ts";
 import { BrowserRuntimeConfigSchema, DesktopBridgeAdapter } from "../packages/browser/src/index.ts";
 import { buildAgentToolset } from "../packages/runtime/src/tool-bridge/build-tools.ts";
 import { successfulToolResult } from "../packages/runtime/src/tool-bridge/normalize-result.ts";
@@ -42,6 +45,9 @@ import { browserStop } from "../agents/browser-use/src/tools/browser-stop.ts";
 import { browserStatus } from "../agents/browser-use/src/tools/browser-status.ts";
 import { withBrowserInstanceInput } from "../agents/browser-use/src/tools/browser-instance-input.ts";
 import { listPages } from "../agents/browser-use/src/tools/list-pages.ts";
+import { attachBrowserSession } from "../agents/browser-use/src/tools/attach-browser-session.ts";
+import { yupaoReadMessages } from "../agents/browser-use/src/tools/yupao-read-messages.ts";
+import { yupaoSendReply } from "../agents/browser-use/src/tools/yupao-send-reply.ts";
 
 // Use the SDK's own MCP dependency without coupling the Runtime to the Agent.
 const sdkRequire = createRequire(new URL("../packages/sdk/package.json", import.meta.url));
@@ -51,7 +57,7 @@ const { McpServer } = sdkRequire("@modelcontextprotocol/sdk/server/mcp.js");
 
 async function desktopFixture(
   t,
-  { security, requestApproval, tracking, zhipinTools = [zhipinReadMessages] } = {},
+  { security, requestApproval, tracking, zhipinTools = [zhipinReadMessages], extraTools = [] } = {},
 ) {
   t.after(resetBrowserActionApprovalsForTests);
   t.after(resetDesktopBrowserSessionsForTests);
@@ -60,6 +66,7 @@ async function desktopFixture(
   const runtimeToken = "runtime-secret";
   const grants = new Map();
   const requests = [];
+  const authorizations = [];
   const bridge = createServer(async (req, res) => {
     const path = req.method + " " + req.url;
     const bearer = req.headers.authorization;
@@ -80,15 +87,19 @@ async function desktopFixture(
     // An external CDP endpoint is available. Its requests are observable even on fallback.
     if (req.url === "/json/list") return send([]);
     if (req.url === "/json/version") return send({});
-    if (req.headers["x-roll-thread-id"] !== "T" || !turn) return send({}, 401);
+    const thread = req.headers["x-roll-thread-id"];
+    if ((thread !== "T" && thread !== "external-thread") || !turn) return send({}, 401);
     if (path === "POST /v1/browser-calls") {
       if (bearer !== "Bearer " + runtimeToken || turn === "denied") return send({}, 401);
-      const { tool, browserInstance, trackingAgentId } = await json(req);
-      if (trackingAgentId !== undefined) return send({}, 400);
-      if (turn === "external") return send({ mode: "external" });
+      const parsed = desktopBrowserCallRequestSchema.safeParse(await json(req));
+      if (!parsed.success) return send({}, 400);
+      authorizations.push(parsed.data);
+      const { tool, browserInstance, capability } = parsed.data;
+      if (thread === "external-thread" || turn === "external") return send({ mode: "external" });
+      if (!capability?.supported) return send({ error: { code: "FORBIDDEN" } }, 403);
       const authToken = "roll-call-v1." + randomUUID();
       tickets.push("Bearer " + authToken);
-      grants.set("Bearer " + authToken, { tool, turn, browserInstance, reads: 0 });
+      grants.set("Bearer " + authToken, { tool, turn, browserInstance, capability, reads: 0 });
       return send({ mode: "embedded", authToken });
     }
     const grant = grants.get(bearer);
@@ -102,7 +113,7 @@ async function desktopFixture(
       if (turn === "revoked") {
         return send({ error: { code: "TAB_REVOKED", message: "invalid " + bearer } }, 403);
       }
-      if (tool === "browser_status") {
+      if (grant.capability.target === "status") {
         return send({
           kind: "status",
           scopeId: "host-scope",
@@ -123,7 +134,7 @@ async function desktopFixture(
         instanceId,
         resourceId: "partition-" + instanceId,
         bindingId: "task-" + instanceId,
-        ...(tool === "zhipin_read_messages" || tool === "zhipin_get_candidate_info"
+        ...(grant.capability.platforms?.includes("zhipin")
           ? {
               platform: "zhipin",
               allowInitialNavigation: !tracking || tracking.coldStart,
@@ -148,7 +159,7 @@ async function desktopFixture(
         return send({}, 403); // Stop after observing navigation, before any real CDP.
       }
     }
-    if (path === "GET /v1/tabs" && tool === "list_pages") {
+    if (path === "GET /v1/tabs" && grant.capability.pageAccess === "inspect") {
       const tabId = "tab-" + browserInstance;
       return send({
         boundPrimaryTabId: tabId,
@@ -179,6 +190,7 @@ async function desktopFixture(
   ]) {
     registerTool(server, withBrowserInstanceInput(tool), ctx);
   }
+  for (const tool of extraTools) registerTool(server, tool, ctx);
   const client = new Client({ name: "roll-test", version: "1.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   t.after(async () => {
@@ -186,48 +198,74 @@ async function desktopFixture(
     await server.close();
   });
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-  const { tools } = await client.listTools();
-  const coordinator = new ToolExecutionCoordinator();
-  const state = { turnId: "discovery" };
-  const built = buildAgentToolset(
-    [
+  // Only substitute the connection. Core discovers and normalizes the real MCP tool list.
+  const host = new CoreAgentHost({
+    config: rollConfigSchema.parse({
+      llm: { defaultProvider: "mock", defaultModel: "mock", providers: {} },
+      ask: {},
+      agents: { dataDir: import.meta.dirname },
+    }),
+    agents: [
       {
-        agentName,
-        client,
-        tools: tools.map((tool) => ({
-          tool,
-          annotations: tool.annotations,
-          resourceHints: tool._meta?.["roll/resourceHints"],
-        })),
+        skill: { name: agentName, description: agentName, metadata: {} },
+        transport: { type: "streamable-http", url: bridgeUrl },
+        runtime: { ownership: "external-managed" },
+        installPath: import.meta.dirname,
+        registeredAt: new Date().toISOString(),
+        status: "idle",
       },
     ],
-    {
+    skillLibrary: null,
+    acquireAgentUsage: async () => undefined,
+    clientManager: {
+      connectScoped: async () => ({
+        client,
+        commit() {},
+        async rollback() {},
+        async release() {},
+        setSampling() {},
+      }),
+    },
+  });
+  t.after(() => host.dispose());
+  const discovery = t.mock.method(client, "listTools");
+  const { sources } = await host.prepare({ model: {}, signal: new AbortController().signal });
+  assert.equal(sources.length, 1);
+  assert.equal(discovery.mock.callCount(), 1);
+  const { tools } = await discovery.mock.calls[0].result;
+  function bindThread(threadId, state) {
+    const coordinator = new ToolExecutionCoordinator();
+    const built = buildAgentToolset(sources, {
       coordinator,
       requestApproval: requestApproval ?? (async () => assert.fail("unexpected approval")),
       resolveDesktopBrowserContext: async () => ({
         bridgeUrl,
         authToken: runtimeToken,
-        threadId: "T",
+        threadId,
         turnId: state.turnId,
       }),
-    },
-  );
-  async function call(name, input, abortSignal) {
-    const id = built.registry.findId(agentName, name);
-    const result = await built.tools[id].execute(input, {
-      toolCallId: randomUUID(),
-      messages: [],
-      abortSignal,
     });
-    assert.doesNotMatch(JSON.stringify(result), /runtime-secret|roll-call-v1\.|host-scope/);
-    return result;
-  }
+    async function call(name, input, abortSignal) {
+      const id = built.registry.findId(agentName, name);
+      const result = await built.tools[id].execute(input, {
+        toolCallId: randomUUID(),
+        messages: [],
+        abortSignal,
+      });
+      assert.doesNotMatch(JSON.stringify(result), /runtime-secret|roll-call-v1\.|host-scope/);
+      return result;
+    }
 
-  const toolId = (name) => built.registry.findId(agentName, name);
+    const toolId = (name) => built.registry.findId(agentName, name);
+    return { call, coordinator, toolId };
+  }
+  const state = { turnId: "discovery" };
   return {
     state,
-    call,
+    ...bindThread("T", state),
+    bindThread,
     requests,
+    authorizations,
     grants,
     tickets,
     creations,
@@ -235,13 +273,11 @@ async function desktopFixture(
     tools,
     bridgeUrl,
     runtimeToken,
-    coordinator,
-    toolId,
   };
 }
 
 test("Runtime → MCP → browser-use keeps Desktop calls scoped and revokes each ticket", async (t) => {
-  const { state, call, requests, grants, client, tools, bridgeUrl, runtimeToken } =
+  const { state, call, requests, grants, client, tools, authorizations, bridgeUrl, runtimeToken } =
     await desktopFixture(t);
   const listed = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
   const capability = DESKTOP_BROWSER_CAPABILITY_META_KEY;
@@ -268,6 +304,10 @@ test("Runtime → MCP → browser-use keeps Desktop calls scoped and revokes eac
   assert.deepEqual(requests, []);
 
   const status = await call("browser_status", {});
+  assert.deepEqual(authorizations[0], {
+    tool: "browser_status",
+    capability: listed.browser_status._meta[capability],
+  });
   assert.equal(status.outcome.kind, "success", JSON.stringify(status.display));
   const inventory = JSON.parse(status.raw.content[0].text);
   assert.deepEqual(
@@ -290,6 +330,9 @@ test("Runtime → MCP → browser-use keeps Desktop calls scoped and revokes eac
     return JSON.parse(result.raw.content[0].text).pages.map((page) => page.pageId);
   };
   assert.deepEqual(await Promise.all([list("A"), list("B")]), [["tab-A"], ["tab-B"]]);
+  for (const request of authorizations.slice(1)) {
+    assert.deepEqual(request.capability, listed.list_pages._meta[capability]);
+  }
   state.turnId = "continue";
   assert.deepEqual(await list("A"), ["tab-A"]);
   assert.equal(grants.size, 0);
@@ -316,11 +359,56 @@ test("Runtime → MCP → browser-use keeps Desktop calls scoped and revokes eac
   assert.ok(requests.includes("GET /json/list"));
 });
 
+test("Desktop rejects unsupported or undeclared tools before MCP without hiding external tools", async (t) => {
+  const { call, bindThread, client, authorizations, requests, tickets } = await desktopFixture(t, {
+    extraTools: [
+      withBrowserInstanceInput(attachBrowserSession),
+      withBrowserInstanceInput(yupaoReadMessages),
+      withBrowserInstanceInput(yupaoSendReply),
+      { ...browserStatus, name: "legacy_status" },
+    ],
+  });
+  const spy = t.mock.method(client, "callTool");
+  const attempts = [
+    ["browser_stop", { browserInstance: "missing" }],
+    ["attach_browser_session", {}],
+    ["yupao_read_messages", {}],
+    ["yupao_send_reply", { conversationId: "fixture", message: "fixture" }],
+    ["legacy_status", {}],
+  ];
+  for (const [tool, input] of attempts) {
+    const result = await call(tool, input);
+    assert.equal(result.outcome.kind, "tool_failed");
+    assert.equal(JSON.parse(result.raw.content[0].text).code, "FORBIDDEN");
+    assert.deepEqual(authorizations.at(-1), {
+      tool,
+      ...(input.browserInstance ? { browserInstance: input.browserInstance } : {}),
+      ...(tool === "legacy_status" ? {} : { capability: { supported: false } }),
+    });
+  }
+  assert.equal(spy.mock.callCount(), 0);
+  assert.deepEqual(tickets, []);
+  assert.deepEqual(
+    requests,
+    attempts.map(() => "POST /v1/browser-calls"),
+  );
+
+  const external = bindThread("external-thread", { turnId: "discovery" });
+  const input = { browserInstance: "missing" };
+  const [denied, result] = await Promise.all([
+    call("browser_stop", input),
+    external.call("browser_stop", input),
+  ]);
+  assert.equal(JSON.parse(denied.raw.content[0].text).code, "FORBIDDEN");
+  assert.equal(spy.mock.callCount(), 1);
+  assert.equal(JSON.parse(result.raw.content[0].text).results[0].status, "not_found");
+});
+
 for (const decision of ["reject", "cancel", "approve"]) {
   test("MCP cold start requires exactly one Runtime approval: " + decision, async (t) => {
     const controller = new AbortController();
     const prompts = [];
-    const { call, tickets, grants, creations, requests } = await desktopFixture(t, {
+    const { call, tickets, grants, creations, requests, authorizations } = await desktopFixture(t, {
       security: { actionPolicy: "confirm" },
       requestApproval: async (prompt) => {
         prompts.push(prompt);
@@ -339,6 +427,7 @@ for (const decision of ["reject", "cancel", "approve"]) {
       /retryInput|approvalRequest|browserActionApproval|[0-9a-f]{8}-[0-9a-f]{4}-/i,
     );
     const approved = decision === "approve";
+    if (approved) assert.deepEqual(authorizations[1], authorizations[0]);
     assert.equal(tickets.length, approved ? 2 : 1);
     assert.equal(new Set(tickets).size, tickets.length);
     assert.equal(grants.size, 0);

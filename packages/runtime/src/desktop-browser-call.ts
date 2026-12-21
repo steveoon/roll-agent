@@ -6,6 +6,7 @@ import {
   desktopBrowserCallRequestSchema,
   desktopBrowserCallResponseSchema,
   type DesktopBrowserCallResponse,
+  type DesktopBrowserToolCapability,
 } from "@roll-agent/protocol";
 import {
   snapshotDesktopBrowserBridgeCredentials,
@@ -39,6 +40,7 @@ async function authorize(
   url: string,
   headers: Record<string, string>,
   tool: string,
+  capability: DesktopBrowserToolCapability | undefined,
   args: Record<string, unknown>,
   signal: AbortSignal | undefined,
 ): Promise<DesktopBrowserCallResponse | DesktopBrowserCallError | undefined> {
@@ -49,6 +51,7 @@ async function authorize(
     const pageId = args["pageId"] ?? args["targetPageId"];
     const body = desktopBrowserCallRequestSchema.parse({
       tool,
+      capability,
       browserInstance,
       pageId,
       platform,
@@ -79,6 +82,7 @@ export function createDesktopBrowserCall(
   tool: string,
   resolve: ResolveContext,
   signal?: AbortSignal,
+  capability?: DesktopBrowserToolCapability,
 ) {
   const callId = randomUUID();
   let first:
@@ -128,6 +132,7 @@ export function createDesktopBrowserCall(
       url,
       { ...headers, Authorization: "Bearer " + context.authToken },
       tool,
+      capability,
       args,
       signal,
     );

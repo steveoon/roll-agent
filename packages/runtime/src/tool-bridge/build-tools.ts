@@ -6,7 +6,7 @@ import {
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { jsonSchema, tool, type ToolExecutionOptions, type ToolSet } from "ai";
 import type { JSONSchema7 } from "@ai-sdk/provider";
-import type { FileChangeDiff } from "@roll-agent/protocol";
+import type { DesktopBrowserToolCapability, FileChangeDiff } from "@roll-agent/protocol";
 import type { ObservationRetentionDeclaration } from "@roll-agent/protocol/observation-retention";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { preflightToolCall } from "../tool-contracts/preflight.ts";
@@ -57,6 +57,7 @@ export interface SourceTool {
   readonly annotations: ToolAnnotations | undefined;
   readonly resourceHints?: readonly ToolResourceHint[];
   readonly observationRetention?: ObservationRetentionDeclaration;
+  readonly desktopBrowserCapability?: DesktopBrowserToolCapability;
 }
 
 export interface AgentToolSource {
@@ -493,12 +494,21 @@ export function buildAgentToolset(
 
   for (const source of sources) {
     const { client, agentName, agentSource, transport, runtimeOwnership, resourceBaseDir } = source;
+    const resolveBrowserContext =
+      agentName === DESKTOP_BROWSER_TARGET_AGENT_NAME
+        ? ctx.resolveDesktopBrowserContext
+        : undefined;
     for (const {
       tool: listedTool,
       annotations,
       resourceHints,
       observationRetention,
+      desktopBrowserCapability,
     } of source.tools) {
+      const capability =
+        resolveBrowserContext && desktopBrowserCapability
+          ? structuredClone(desktopBrowserCapability)
+          : undefined;
       const inlined = inlineAcyclicLocalJsonSchemaReferences(listedTool.inputSchema);
       const schemaIssues = mergeSchemaIssues(listedTool.schemaIssues, inlined.unresolved);
       const agentTool: AgentTool = {
@@ -567,14 +577,14 @@ export function buildAgentToolset(
                       ...(timeout === undefined ? {} : { timeout }),
                     }
                   : undefined;
-              const browserCall =
-                agentName === DESKTOP_BROWSER_TARGET_AGENT_NAME && ctx.resolveDesktopBrowserContext
-                  ? createDesktopBrowserCall(
-                      agentTool.name,
-                      ctx.resolveDesktopBrowserContext,
-                      options.abortSignal,
-                    )
-                  : undefined;
+              const browserCall = resolveBrowserContext
+                ? createDesktopBrowserCall(
+                    agentTool.name,
+                    resolveBrowserContext,
+                    options.abortSignal,
+                    capability,
+                  )
+                : undefined;
               return executeWithToolApproval({
                 input: args,
                 agentName,
