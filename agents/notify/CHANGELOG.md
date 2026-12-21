@@ -1,5 +1,12 @@
 # notify-agent
 
+## 0.1.20
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @roll-agent/sdk@2.0.1
+
 ## 0.1.19
 
 ### Patch Changes

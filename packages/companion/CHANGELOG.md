@@ -1,5 +1,14 @@
 # @roll-agent/companion
 
+## 1.1.3
+
+### Patch Changes
+
+- Updated dependencies [[`a9ea807`](https://github.com/steveoon/roll-agent/commit/a9ea807bf6cb337ad81d2cc289ebbea911af949e)]:
+  - @roll-agent/protocol@0.17.0
+  - @roll-agent/client-node@0.11.2
+  - @roll-agent/relay-protocol@0.6.3
+
 ## 1.1.2
 
 ### Patch Changes

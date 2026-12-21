@@ -1,5 +1,12 @@
 # smart-reply-agent
 
+## 1.3.25
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @roll-agent/sdk@2.0.1
+
 ## 1.3.24
 
 ### Patch Changes
