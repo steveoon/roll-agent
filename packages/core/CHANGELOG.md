@@ -1,5 +1,20 @@
 # @roll-agent/core
 
+## 3.0.0
+
+### Major Changes
+
+- [#365](https://github.com/steveoon/roll-agent/pull/365) [`ee2e640`](https://github.com/steveoon/roll-agent/commit/ee2e6407f6e160f37b8ed5b4396673655f5ae1f2) Thanks [@steveoon](https://github.com/steveoon)! - 通过 `roll runtime serve --stdio` 接入 Desktop Browser Bridge 的宿主需要升级。Runtime 在每次浏览器工具调用前通过 `POST /v1/browser-calls` 申请授权，已移除旧的 `GET /v1/browser-mode` 探测。请将宿主、Roll 和 browser-use-agent 配套升级，按 [Desktop Bridge 接入说明](https://github.com/steveoon/roll-agent/blob/main/agents/browser-use/references/desktop-bridge.md) 实现授权、查询与撤销。未配置 Bridge 的普通 CLI 和外部 Chrome 无需调整配置。
+
+### Patch Changes
+
+- Updated dependencies [[`fd38bca`](https://github.com/steveoon/roll-agent/commit/fd38bca450f909580dfb87832ae2e6b6385eb27a)]:
+  - @roll-agent/protocol@0.16.0
+  - @roll-agent/runtime@2.0.0
+  - @roll-agent/client-node@0.11.1
+  - @roll-agent/companion@1.1.2
+  - @roll-agent/relay-protocol@0.6.2
+
 ## 2.8.0
 
 ### Minor Changes

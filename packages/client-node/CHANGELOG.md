@@ -1,5 +1,12 @@
 # @roll-agent/client-node
 
+## 0.11.1
+
+### Patch Changes
+
+- Updated dependencies [[`fd38bca`](https://github.com/steveoon/roll-agent/commit/fd38bca450f909580dfb87832ae2e6b6385eb27a)]:
+  - @roll-agent/protocol@0.16.0
+
 ## 0.11.0
 
 ### Minor Changes

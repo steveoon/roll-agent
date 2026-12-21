@@ -1,5 +1,12 @@
 # @roll-agent/relay-client
 
+## 0.4.2
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @roll-agent/relay-protocol@0.6.2
+
 ## 0.4.1
 
 ### Patch Changes

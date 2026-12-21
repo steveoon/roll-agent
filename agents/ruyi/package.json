@@ -1,6 +1,6 @@
 {
   "name": "@roll-agent/ruyi-agent",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "如意 (Ruyi) — 通用桌面操控 Agent，融合 OS 无障碍树、本地 Vision OCR 与多模态视觉闭环",
   "license": "FSL-1.1-ALv2",
   "type": "module",
