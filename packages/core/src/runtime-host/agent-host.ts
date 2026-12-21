@@ -1,9 +1,14 @@
 import type { LanguageModelV4, SharedV4ProviderOptions } from "@ai-sdk/provider";
 import {
+  DESKTOP_BROWSER_CAPABILITY_META_KEY,
+  desktopBrowserToolCapabilitySchema,
+} from "@roll-agent/protocol";
+import {
   OBSERVATION_RETENTION_META_KEY,
   observationRetentionDeclarationSchema,
   type ObservationRetentionDeclaration,
 } from "@roll-agent/protocol/observation-retention";
+import { DESKTOP_BROWSER_TARGET_AGENT_NAME } from "@roll-agent/runtime/desktop-browser";
 import {
   AGENT_BOOTSTRAP_MAX_CONCURRENCY,
   mapWithBoundedConcurrency,
@@ -542,6 +547,17 @@ export class CoreAgentHost implements AgentHost {
       const sourceTools: SourceTool[] = normalized.map((tool, index) => {
         const resource = extractResourceHints(listed[index]);
         const observation = extractObservationRetention(listed[index]);
+        const rawCapability = listed[index]?._meta?.[DESKTOP_BROWSER_CAPABILITY_META_KEY];
+        const capability =
+          agent.skill.name === DESKTOP_BROWSER_TARGET_AGENT_NAME && rawCapability !== undefined
+            ? desktopBrowserToolCapabilitySchema.safeParse(rawCapability)
+            : undefined;
+        if (capability && !capability.success) {
+          reportIssue({
+            agentName: agent.skill.name,
+            message: `Tool "${tool.name}" 的 ${DESKTOP_BROWSER_CAPABILITY_META_KEY} 无效，已忽略该声明`,
+          });
+        }
         if (resource.issue !== undefined) {
           reportIssue({
             agentName: agent.skill.name,
@@ -557,6 +573,7 @@ export class CoreAgentHost implements AgentHost {
         return {
           tool,
           annotations: extractAnnotations(listed[index]),
+          ...(capability?.success ? { desktopBrowserCapability: capability.data } : {}),
           ...(resource.hints ? { resourceHints: resource.hints } : {}),
           ...(observation.declaration ? { observationRetention: observation.declaration } : {}),
         };

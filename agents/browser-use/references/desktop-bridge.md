@@ -10,6 +10,8 @@
 2. 仅向 Runtime 提供回环地址 `ROLL_DESKTOP_BROWSER_BRIDGE_URL` 和宿主凭证 `ROLL_DESKTOP_BROWSER_BRIDGE_TOKEN`。嵌入 ConversationEngine 时可传 `desktopBrowserBridge: { bridgeUrl, authToken }`。配置 Bridge 即启用按次授权，无需额外开关。环境变量缺项或值冲突时清除桥接变量并中止启动。
 3. 通过标准 MCP 将 Runtime 直连 browser-use-agent。只有宿主明确返回 `external` 才允许该次调用进入外部实例池。授权失败、超时、异常响应和重定向均中断。普通 CLI 不配置 Bridge 时沿用原行为。
 
+从 `@roll-agent/protocol@0.16.0` 升级时，请同步更新宿主的 `desktopBrowserCallRequestSchema`。旧版严格校验会拒绝带有 `capability` 的请求。启用内嵌浏览器前，请在安装或注册时确认 browser-use-agent 支持工具声明（从 1.0.0 起提供），版本不符时提示升级。此变更只涉及本机 Bridge，不改变 Runtime JSON-RPC 的 `turn.start`。
+
 ## 单次调用
 
 协议定义由 `@roll-agent/protocol` 导出。下表中所有请求均携带 `Authorization: Bearer …`、`X-Roll-Thread-Id` 和 `X-Roll-Turn-Id`。POST 和 DELETE 另带 `X-Roll-Call-Id`。宿主校验每个对应关系，并在本机提供可撤销的受控 HTTP 和 WebSocket 通道。
@@ -21,7 +23,22 @@
 | 现有 `/v1/tabs` 与单页 CDP | Agent，临时凭证 | 每次操作和等待结束时复核目标、操作权限与接管状态。仅转发已获授权的标签页。 |
 | `DELETE /v1/browser-calls` | Runtime，临时凭证 | 幂等撤销本次调用，关闭关联连接，停止排队操作。成功可返回 204。 |
 
-POST 请求符合 `desktopBrowserCallRequestSchema`，包含 `tool`，按需携带 `browserInstance`、`pageId`（也接受工具输入中的 `targetPageId` 并归一）、`platform`、`phase`。不转发网页脚本、表单、消息或批准内容。所有选择器只表达意图，宿主独立校验。普通网页省略实例时不能选到招聘实例。平台工具只采用有效默认或唯一明确实例。原目标失效后不得自动改选。
+POST 请求符合 `desktopBrowserCallRequestSchema`，包含 `tool`、可选的静态工具声明 `capability`，按需携带 `browserInstance`、`pageId`（也接受工具输入中的 `targetPageId` 并归一）、`platform`、`phase`。不转发网页脚本、表单、消息或批准内容。所有选择器只表达意图，宿主独立校验。普通网页省略实例时不能选到招聘实例。平台工具只采用有效默认或唯一明确实例。原目标失效后不得自动改选。
+
+例如，Runtime 为实例 A 申请读取消息的授权时发送以下请求体。
+
+```json
+{
+  "tool": "zhipin_read_messages",
+  "browserInstance": "A",
+  "capability": {
+    "supported": true,
+    "target": "instance",
+    "pageAccess": "control",
+    "platforms": ["zhipin"]
+  }
+}
+```
 
 HTTP 200 响应必须符合 `desktopBrowserCallResponseSchema`。内嵌模式返回 `{"mode":"embedded","authToken":"roll-call-v1.example"}`，临时凭证必须随机、逐次唯一。外部模式返回 `{"mode":"external"}`。拒绝时返回非 200 和 `{"error":{"code":"needs_input"}}` 等结构，允许的业务错误见 `desktopBrowserCallErrorSchema`。未知错误统一报告 `DESKTOP_BRIDGE_UNAVAILABLE`。
 
@@ -53,7 +70,11 @@ GET 返回 `desktopBrowserGrantSchema`。以下示例为三个独立响应。实
 
 ## 工具发现、审批与撤权
 
-MCP `listTools` 可先于对话建立。使用 `desktopBrowserToolCapabilitySchema` 校验工具声明，从 `_meta["roll/desktopBrowserCapability"]` 读取 `supported`、`target`、`pageAccess` 和可选的 `platforms`。只缓存静态能力。外部连接、浏览器停止与鱼泡工具不支持内嵌模式。页面写操作通过 `roll/resourceHints` 声明实例资源，缺少可靠提示时 Runtime 保守调度。宿主仍须校验最终目标。
+Core 在 MCP 工具发现时用 `desktopBrowserToolCapabilitySchema` 校验 browser-use-agent 的 `_meta["roll/desktopBrowserCapability"]`。声明非法时 Core 发出告警。声明缺失或非法时，Runtime 省略 `capability`。每次申请授权（含审批续接）都使用工具注册时的声明，模型参数不能覆盖它。宿主无需再建立 MCP 连接或缓存工具目录。
+
+- 宿主先按本轮授权范围判断路由。内嵌调用必须有 `capability.supported === true`，否则返回 HTTP 403 和 `{"error":{"code":"FORBIDDEN"}}`，不签发凭证，不自动改走外部 Chrome。`browser_stop`、`attach_browser_session` 和鱼泡工具声明 `{"supported":false}`，在明确允许的外部模式下仍可使用。此规则不改变模型可见的工具列表。
+- 根据 `target` 选择上方的授权记录类型，结合 `pageAccess`、`phase` 和实际权限限制页面访问。声明只描述工具能力。宿主仍要核对实例、原页绑定、接管状态和首次建页许可，不能从 `control` 直接推断允许建页。普通网页首次建页仅允许 `navigate_active_tab`。
+- `platforms` 表示支持的内嵌平台。`select_page` 和 `open_platform` 必须传入 `platform`，宿主拒绝不在支持范围内的平台。页面写操作通过 `roll/resourceHints` 声明实例资源，缺少可靠提示时 Runtime 保守调度。
 
 `pageAccess` 为 `none`、`inspect`、`control` 或 `diagnostic`。`browser_status` 与 `list_pages` 声明只读。`list_pages` 的 `platform` 只筛选当前获准的页面，宿主不能据此隐式改选招聘实例。页面 ID 仅在实例内有效，不单独作为跨实例的写锁。诊断阶段需回显 `phase`，缺省视为 `native`。仅 `native` 和 `native-watch` 按枚举处理，其他阶段需页面控制权限，不能授予全局 CDP。`resume-canvas` 只连接所选目标，目标失效时停止。
 
