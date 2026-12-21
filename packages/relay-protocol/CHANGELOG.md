@@ -1,5 +1,12 @@
 # @roll-agent/relay-protocol
 
+## 0.6.2
+
+### Patch Changes
+
+- Updated dependencies [[`fd38bca`](https://github.com/steveoon/roll-agent/commit/fd38bca450f909580dfb87832ae2e6b6385eb27a)]:
+  - @roll-agent/protocol@0.16.0
+
 ## 0.6.1
 
 ### Patch Changes
