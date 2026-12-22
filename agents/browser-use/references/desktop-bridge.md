@@ -73,8 +73,9 @@ GET 返回 `desktopBrowserGrantSchema`。以下示例为三个独立响应。实
 Core 在 MCP 工具发现时用 `desktopBrowserToolCapabilitySchema` 校验 browser-use-agent 的 `_meta["roll/desktopBrowserCapability"]`。声明非法时 Core 发出告警。声明缺失或非法时，Runtime 省略 `capability`。每次申请授权（含审批续接）都使用工具注册时的声明，模型参数不能覆盖它。宿主无需再建立 MCP 连接或缓存工具目录。
 
 - 宿主先按本轮授权范围判断路由。内嵌调用必须有 `capability.supported === true`，否则返回 HTTP 403 和 `{"error":{"code":"FORBIDDEN"}}`，不签发凭证，不自动改走外部 Chrome。`browser_stop`、`attach_browser_session` 和鱼泡工具声明 `{"supported":false}`，在明确允许的外部模式下仍可使用。此规则不改变模型可见的工具列表。
-- 根据 `target` 选择上方的授权记录类型，结合 `pageAccess`、`phase` 和实际权限限制页面访问。声明只描述工具能力。宿主仍要核对实例、原页绑定、接管状态和首次建页许可，不能从 `control` 直接推断允许建页。普通网页首次建页仅允许 `navigate_active_tab`。
-- `platforms` 表示支持的内嵌平台。`select_page` 和 `open_platform` 必须传入 `platform`，宿主拒绝不在支持范围内的平台。页面写操作通过 `roll/resourceHints` 声明实例资源，缺少可靠提示时 Runtime 保守调度。
+- 宿主根据 `target` 选择授权记录类型，结合 `pageAccess`、`phase` 和实际权限限制页面访问。页面写操作通过 `roll/resourceHints` 声明实例资源，缺少可靠提示时 Runtime 保守调度。
+- **普通网页首次建页**由官方 browser-use-agent 决定何时发起。当前只有 `navigate_active_tab` 会请求创建首个普通网页。`browser_snapshot` 在没有可用页面时提示先打开目标网页，不会建页。宿主无需按工具名重复判断，也不能仅凭 `control` 建页。收到 `POST /v1/tabs` 时，宿主须复核本次授权、对话与实例归属、资源占用及原页绑定。原页关闭、被接管或授权失效时必须中断，禁止自动补建。
+- **平台参数**由 Runtime 在申请授权前按工具的 `inputSchema` 校验。`open_platform` 和 `select_page` 缺少 `platform` 时返回 `invalid_input`，不向宿主申请授权。`platforms` 表示支持的内嵌平台，不能据此推断参数必填。宿主无需维护必填工具名单，仍须拒绝不支持的平台，并核对平台工具与目标实例是否匹配。
 
 `pageAccess` 为 `none`、`inspect`、`control` 或 `diagnostic`。`browser_status` 与 `list_pages` 声明只读。`list_pages` 的 `platform` 只筛选当前获准的页面，宿主不能据此隐式改选招聘实例。页面 ID 仅在实例内有效，不单独作为跨实例的写锁。诊断阶段需回显 `phase`，缺省视为 `native`。仅 `native` 和 `native-watch` 按枚举处理，其他阶段需页面控制权限，不能授予全局 CDP。`resume-canvas` 只连接所选目标，目标失效时停止。
 

@@ -32,6 +32,9 @@ export async function resolveNativePageForBrowserTool(input: {
   if (boundPrimary.kind === "present") {
     return boundPrimary.page;
   }
+  if (pages.length === 0) {
+    throw new Error("当前没有可用页面。请先打开目标网页，再调用 browser_snapshot 获取快照。");
+  }
 
   const selectedPages = pages.filter((page) =>
     input.ctxManager.isNativePageSelected(page.targetId),

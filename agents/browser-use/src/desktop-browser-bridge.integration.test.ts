@@ -947,6 +947,19 @@ describe("Desktop Browser Bridge integration (a/c/d/e)", () => {
     assert.deepEqual([...new Set(host.cdpCommands.map((c) => c.tabId))], ["B"]);
   });
 
+  it("reports an empty browser without creating a page for browser_snapshot", async () => {
+    bridge = new LocalMockDesktopBrowserBridge();
+    await bridge.start();
+    const snapshot = withBrowserInstanceInput(browserSnapshot);
+    const ctx = bridge.turn("empty", "turn")(snapshot);
+    await assert.rejects(snapshot.execute({} as never, ctx), /当前没有可用页面/);
+    assert.deepEqual(
+      bridge.httpRequests.map(({ method, path }) => `${method} ${path}`),
+      ["GET /v1/browser-calls/current", "GET /v1/tabs"],
+    );
+    assert.equal(bridge.cdpCommands.length, 0);
+  });
+
   it("consumes one navigation approval when opening a new ordinary tab with fresh per-call grants", async () => {
     const host = new LocalMockDesktopBrowserBridge();
     bridge = host;
