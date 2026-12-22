@@ -11,6 +11,8 @@ roll agent add|install|remove|list|start|stop|info|health   Agent 管理
 roll run <agent> <tool> [args]               声明式调用
 roll ask "<message>"                         LLM 智能路由
 roll chat [message]                          会话式入口（Ink TUI；--server 为旧兼容入口）
+roll login|logout|whoami                     Roll 统一产品账号登录、登出与状态查看
+roll auth chatgpt <login|status|...>         外部模型订阅账号授权
 roll runtime serve --stdio                   Runtime Protocol stdio 服务
 roll skills list|get|path|install            Skill 发现、读取与安装
 roll browser stop|clear-data                 Browser Runtime 运维
