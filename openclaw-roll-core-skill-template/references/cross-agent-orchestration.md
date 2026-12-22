@@ -104,7 +104,7 @@ roll run browser-use-agent zhipin_read_messages \
 
 Variant-specific rules:
 
-- `zhipin_judge_prepared_reply` is a global/no-runtime helper. Do not add `browserInstance` to its input.
+- `zhipin_judge_prepared_reply` has no browser page side effects (`pageAccess: "none"`). External CLI calls may omit `browserInstance`, while host-managed multi-instance runtimes follow the live `inputSchema` from `roll agent tools browser-use-agent --json`.
 - Keep `preparedReplyId` scoped to the workflow that created it; resume browser-runtime calls with the original `browserInstance`.
 - If judge returns `fallback:true`, omit `variantDecision`; the sender uses the recommended draft and submits `not_learned`, closing Pending without adding Beta evidence.
 - If orchestrator chooses manually, `variantDecision` must include `chosenOption` (`option_1` or `option_2`) and a concrete audit `reason`; `confirmedFindingCodes` / `judgeModel` remain optional. “Only neutral options” means do not infer hidden draft labels from preview text.

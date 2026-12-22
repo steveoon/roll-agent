@@ -7,7 +7,7 @@ Use this sequence when `roll` is not installed yet:
 ```bash
 # 1. Check Node.js
 node --version
-# Must be >= 22.6.0
+# Core requires >= 22.6.0; >= 22.13.0 is recommended (required by browser-use-agent 1.0+ and repo dev)
 
 # 2. Install roll-core
 npm install -g @roll-agent/core
@@ -32,8 +32,11 @@ roll doctor --fix-plan --json
 roll doctor --fix --json
 
 # 7. Register the target subagent
-# Published package:
-roll agent install <package-name>
+# Discover official catalog short names (e.g. browser-use, smart-reply, reply-policy-tuner, octopus, ruyi):
+roll agent list --available --json
+
+# Published package or official short name:
+roll agent install <short-name-or-package>
 
 # OR local source directory:
 roll agent add /path/to/agent
@@ -75,6 +78,7 @@ roll config explain install.registry
 roll config setup llm
 roll config setup install
 roll config setup agent <agent-name>
+roll config setup shell
 ```
 
 Rules:
@@ -82,7 +86,7 @@ Rules:
 - `roll setup` — one-shot interactive onboarding for a fresh machine (LLM config, official agent install, environment check); **requires a TTY**.
   - In non-interactive shells, bootstrap the config file first: `roll config init` (non-TTY form reads provider / model / API-key env var name as three lines from stdin, each defaulting when blank) or write `roll.config.yaml` directly. Only then use `roll config set` + `roll agent install` — `roll config set` on its own exits 1 with `未找到配置文件。请先运行 roll config init` when no config file exists anywhere in the discovery chain.
 - `roll config explain [path]` — shows purpose, default behavior, examples, and the matching `roll config setup` command when available.
-- `roll config setup [llm|install|agent] [agent-name]` — interactive wizard; **requires a TTY**.
+- `roll config setup [llm|install|agent|shell] [agent-name]` — interactive wizard; **requires a TTY**.
   - In CI, pipes, or other non-interactive shells: use `roll config set <key> <value>` or edit `roll.config.yaml` directly; use `roll config explain <path>` for guidance.
   - User cancellation exits with a **non-zero** exit code; treat as failure in scripts.
   - Overwriting an existing file creates `roll.config.yaml.bak.<timestamp>` first.
@@ -103,19 +107,21 @@ roll agent add /path/to/agent
 
 This is the correct path for source directories that contain `SKILL.md`, `package.json`, and source files.
 
-### B. Published npm package
+### B. Published npm package or official short name
 
-If the agent is published as an npm package, use:
+If the agent is published as an npm package or listed in `roll agent list --available --json`, use:
 
 ```bash
-roll agent install <package-name>
+roll agent install <short-name-or-package> [--skip-browser-setup] [--no-start] [--force]
 ```
 
 Examples:
 
 ```bash
+roll agent install browser-use
+roll agent install smart-reply
+roll agent install ruyi
 roll agent install @roll-agent/browser-use-agent
-roll agent install @roll-agent/smart-reply-agent
 ```
 
 ### C. Install network config

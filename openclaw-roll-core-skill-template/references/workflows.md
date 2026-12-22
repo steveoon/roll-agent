@@ -109,7 +109,7 @@ Decision branch:
 |----------------|-----------|
 | `preparedReplyId` only | Call send. It may be a single draft or a preview-degraded dual group that send will close as `not_learned`. |
 | `preparedReplyId` + `replyVariantSelection` | Default: call send with only `preparedReplyId`; send internally runs and caches the required Judge. |
-| Optional decision preview | Call `zhipin_judge_prepared_reply({ preparedReplyId })`; it does not take `browserInstance`. |
+| Optional decision preview | Call `zhipin_judge_prepared_reply({ preparedReplyId })`; it has no page side effects (`browserInstance` is optional in external CLI mode — follow the live schema in `roll agent tools browser-use-agent --json`). |
 | Orchestrator chooses manually | Build `variantDecision` with `chosenOption: "option_1"|"option_2"` plus a concrete audit `reason`; optional fields follow the target schema. Do not infer hidden draft labels. |
 
 Send and verify:
@@ -386,7 +386,7 @@ Use this to inspect available updates before applying. For `installed-package` a
 To apply all updates:
 
 ```bash
-roll update
+roll update [--skip-browser-setup]
 ```
 
 For `installed-package` + `core-managed` agents, the update lifecycle is: stop → npm install → re-discover → setup → update store → restart. Note: setup may fail (e.g. browser runtime install), in which case the agent is marked `error` and a retry command is printed. For `pinned-behind` agents, `npm install` uses the original fixed spec — it will not auto-upgrade to latest.
@@ -553,7 +553,7 @@ Goal: run bounded unattended `roll chat` rounds on an interval or daily/weekly c
      approval:
        default: guarded
        overrides:
-         browser-use-agent.zhipin_send_reply: auto   # example key format: <agent>.<tool>
+         browser-use-agent.zhipin_send_prepared_reply: auto   # example key format: <agent>.<tool>
    ```
 
    Anything left at `confirm` is denied during the run and reported in `pendingActions`; it does not block the schedule.
@@ -584,7 +584,9 @@ Goal: run bounded unattended `roll chat` rounds on an interval or daily/weekly c
 
    Use exactly one of `--every`, `--daily`, `--weekly`. `--start-at` is optional for all three:
    for an interval it is the first execution; for a calendar rule it is a lower bound for matching
-   local clock times. `--now` cannot be combined with `--start-at` or calendar rules. Check the
+   local clock times. `--now` cannot be combined with `--start-at` or calendar rules. Pass optional
+   `--notify-on-complete <inherit|on|off>` (default `inherit`) to control automatic completion
+   notifications per schedule. Check the
    installed help for these flags; unsupported flags require an upgrade, not a lossy approximation.
    A daily/weekly rule runs once per matching date, not a new group of 20 half-hour rounds each day.
 
@@ -600,9 +602,10 @@ Goal: run bounded unattended `roll chat` rounds on an interval or daily/weekly c
    In interactive chat, `roll__schedule_create` uses a single `recurrence` object:
    `{ kind: "interval", every: "30m" }`, `{ kind: "daily", time: "08:00", timeZone: null }`,
    or `{ kind: "weekly", time: "08:00", timeZone: "Asia/Shanghai", weekdays: [1, 3, 5] }`
-   (Monday = 1, Sunday = 7). `startAt` and `rounds` are independent top-level fields.
-   Do not send top-level `every/calendar`. The strict model contract requires `startAt`, `cwd`,
-   `rounds`, `maxRun` and calendar `timeZone`; use `null` for their defaults. CLI flags are unchanged.
+   (Monday = 1, Sunday = 7). `startAt`, `rounds`, `maxRun`, and `notifyOnComplete` are independent
+   top-level fields. Do not send top-level `every/calendar`. The strict model contract requires
+   `startAt`, `cwd`, `rounds`, `maxRun`, `notifyOnComplete` (`"inherit"|"on"|"off"|null`), and
+   calendar `timeZone`; use `null` for their defaults. CLI flags are unchanged.
    “Today at 14:20, two rounds” supplies no interval: ask how far apart the rounds should be;
    do not turn it into a daily task. Once information is complete, use the single built-in
    confirmation, including first execution, estimated second execution, saved zone and total quota.
@@ -649,7 +652,7 @@ Goal: run bounded unattended `roll chat` rounds on an interval or daily/weekly c
 
    Use `roll schedule daemon --foreground` only for interactive debugging.
 
-6. Monitor:
+6. Monitor, handle approvals, and prune retention:
 
    ```bash
    roll schedule status --json              # daemon.liveness, daemon.requiresRestart, schedule counts, nextWakeAt
@@ -657,6 +660,11 @@ Goal: run bounded unattended `roll chat` rounds on an interval or daily/weekly c
    roll schedule runs <id> --json           # recent invocations and their results
    roll schedule list --status completed --json
    roll schedule inspect <invocation-id> --json
+   roll schedule approvals --json           # pending / running / uncertain approval records (--all for history)
+   roll schedule approve <approval-id> --yes --json          # human-authorized deterministic replay + continuation (--skip-continuation to skip model wrap-up)
+   roll schedule reject <approval-id> --reason "..." --json  # decline a pending approval
+   roll schedule test-notification --json   # verify desktop and Webhook (e.g. Feishu) notification channels
+   roll schedule prune --json               # prune expired runs/threads and compact libraries (--max-age-days / --max-per-schedule / --skip-compact)
    # Human follow-up in a separate discussion:
    roll chat --from-run <invocation-id>     # optional --attempt N
    ```
@@ -701,7 +709,8 @@ Goal: run bounded unattended `roll chat` rounds on an interval or daily/weekly c
 Rules:
 
 - Never start `daemon --foreground` or `service install` from batch mode or a tool loop.
-- Before upgrading a pre-v9 scheduler ledger, stop the old daemon and settle active runs and process trees. Then migrate through the new writable CLI entrypoint and start the new service; do not deliberately mix old and new writers. Migration retains tasks, runs, thread references and tree metadata; tasks from pre-v7 ledgers stay unlimited and their new counter starts at zero. v7/v8 limits, counters and extension receipts are preserved. v9 adds calendar rules and blocks writes from already-open old connections. `list/show/status/runs --json` and history readers support older ledgers without migrating them, even when an old daemon blocks writable commands. `status` exposes `daemon.requiresRestart`; use that diagnostic to arrange a restart, never bypass the fence.
+- Before upgrading an older scheduler ledger (current schema is `v12`), stop the old daemon and settle active runs and process trees. Then migrate through the new writable CLI entrypoint and start the new service; do not deliberately mix old and new writers. Migration retains tasks, runs, thread references, tree metadata, finite-round limits/counters/extension receipts, calendar rules, approval records, and completion-notification settings. Read-only queries (`list/show/status/runs/approvals --json` and history readers) support older readable ledgers (`v5–v12`) without migrating them, even when an old daemon blocks writable commands. `status` exposes `daemon.requiresRestart`; use that diagnostic to arrange a restart, never bypass the fence.
+- If the SQLite conversation thread library itself reports `needs_migration`, stop all old and new CLI, desktop, and scheduler clients using that library, then run `roll runtime migrate --confirm-stopped-clients [--threads-dir <dir>] --json` to create a verified backup and upgrade it.
 - On Node 22.6–22.11, query connections use `query_only` SQL write protection because native `readOnly` is unavailable; this is not an OS-level read-only file handle. Query paths do not create or migrate the ledger. Newer Node versions also use native `readOnly`.
 - After upgrading roll or changing the Node install, run `roll schedule service restart` (refuses while a run is live; `--force` interrupts daemon-owned runs, while `run-now --inline` continues). `roll update` does this automatically after Agent maintenance when no run is live, preserves the installed scheduler data-dir, and prints a hint otherwise. Check `roll schedule service status --json` -> `binary.status` or the `Scheduler service` line of `roll doctor --json` when a schedule stops firing after a reboot.
 - Do not use `--abandon` as a shortcut for `remove` or `cancel`; it leaves processes running.
