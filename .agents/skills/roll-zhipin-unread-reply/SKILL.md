@@ -13,7 +13,7 @@ description: >-
 
 ## CRITICAL
 
-- **NEVER** use Cursor `browser_` / IDE browser MCP for BOSS. **ALWAYS** `roll run browser-use-agent …`.
+- **NEVER** use built-in `browser_` tools or any IDE browser MCP for BOSS. **ALWAYS** `roll run browser-use-agent …`.
 - **NEVER** hand-write tight `for` loops over `roll run`. Use the bundled script only:
   - macOS/Linux: `scripts/reply-unread-safely.sh`
   - Windows PowerShell: `scripts/reply-unread-safely.ps1`
@@ -21,8 +21,8 @@ description: >-
 
 ## Skill root and Roll chat execution
 
-- `roll__skill` returns `SKILL_ROOT=<absolute-path>`. Treat it as authoritative; never search
-  `.roll/skills`, `.claude/skills`, editor-specific directories, or the whole drive for this skill.
+- `roll__skill` returns `SKILL_ROOT=<absolute-path>`. Use this path directly.
+  Never scan other skill directories, editor settings, or the drive for this skill.
 - Resolve every path below relative to `SKILL_ROOT`, and execute with `workdir=SKILL_ROOT`.
 - The batch can run for several minutes. If `roll.exec_command` / `roll__exec_command` is present in
   the current tool catalog, use it and poll with `roll.exec_poll` / `roll__exec_poll` instead of a

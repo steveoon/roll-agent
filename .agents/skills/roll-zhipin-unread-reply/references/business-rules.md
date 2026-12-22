@@ -4,7 +4,7 @@
 
 ## 工具边界
 
-**CRITICAL:** 禁止用内置 `browser_` / Cursor 浏览器 MCP 操作 BOSS。一律 `roll run browser-use-agent …`。
+**CRITICAL:** 禁止用内置 `browser_` 工具或任何 IDE 的浏览器 MCP 操作 BOSS。一律 `roll run browser-use-agent …`。
 
 ## 单条处理
 

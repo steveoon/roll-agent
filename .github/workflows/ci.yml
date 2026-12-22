@@ -117,7 +117,7 @@ jobs:
           packages/core/src/cli/utils/current-cli-windows-lifecycle.test.ts
           packages/core/src/cli/utils/current-cli-windows.test.ts
           packages/core/src/cli/utils/current-cli-shim.test.ts
-          .claude/skills/roll-zhipin-unread-reply/scripts/reply-unread-safely.powershell.e2e.test.mjs
+          .agents/skills/roll-zhipin-unread-reply/scripts/reply-unread-safely.powershell.e2e.test.mjs
           packages/runtime/src/bash/powershell-smoke.test.ts
           packages/runtime/src/bash/powershell-session-smoke.test.ts
           packages/runtime/src/bash/profile.test.ts
