@@ -14,16 +14,12 @@ __pycache__/
 .env.*
 !.env.example
 
-# 根目录的 Claude Code 本地指导文件可能由 GitNexus 重新生成
+# 本地 Claude Code 配置和 GitNexus 生成物
 /CLAUDE.md
+/.claude/
 
 # 本地 skill symlink / 生成物（不随仓库分发）
-.claude/skills/roll-core
-.claude/skills/gitnexus/
-.claude/skills/generated/
-.claude/scheduled_tasks.lock
-/.claude/worktrees/
-.agents/skills/roll-zhipin-unread-reply
+.agents/skills/roll-core
 .agents/skills/benchmark-code-review
 .agents/skills/roll-release-changelog
 
