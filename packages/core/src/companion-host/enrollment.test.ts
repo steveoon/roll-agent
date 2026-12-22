@@ -134,3 +134,135 @@ test("pairing code stdin reader accepts a small piped value and rejects oversize
     /too large/,
   );
 });
+
+test("revoke sends Bearer deviceCredential to /v1/device-enrollments/revoke and treats 401 as already revoked", async () => {
+  const previousOverride = process.env[RELAY_HOST_OVERRIDE_ENV];
+  process.env[RELAY_HOST_OVERRIDE_ENV] = "127.0.0.1:8787";
+  try {
+    const calls: Array<{ url: string; auth: string | null; body: string }> = [];
+    let statusToReturn = 200;
+    const client = new OfficialDeviceEnrollmentClient(async (input, init) => {
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url: String(input),
+        auth: headers.get("authorization"),
+        body: String(init?.body ?? ""),
+      });
+      return new Response(JSON.stringify({ ok: statusToReturn === 200 }), {
+        status: statusToReturn,
+      });
+    });
+
+    const input = {
+      deviceId: deviceIdSchema.parse("11111111-1111-4111-8111-111111111111"),
+      workspaceId: workspaceIdSchema.parse("22222222-2222-4222-8222-222222222222"),
+      deviceCredential: "device-credential-secret-value",
+    };
+
+    await client.revoke(input);
+    statusToReturn = 401;
+    await client.revoke(input);
+
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0]?.url, "http://127.0.0.1:8787/v1/device-enrollments/revoke");
+    assert.equal(calls[0]?.auth, "Bearer device-credential-secret-value");
+    assert.deepEqual(JSON.parse(calls[0]?.body ?? "{}"), {
+      deviceId: input.deviceId,
+      workspaceId: input.workspaceId,
+    });
+
+    statusToReturn = 503;
+    await assert.rejects(client.revoke(input), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /HTTP 503/);
+      assert.equal(error.message.includes(input.deviceCredential), false);
+      return true;
+    });
+  } finally {
+    if (previousOverride === undefined) {
+      delete process.env[RELAY_HOST_OVERRIDE_ENV];
+    } else {
+      process.env[RELAY_HOST_OVERRIDE_ENV] = previousOverride;
+    }
+  }
+});
+
+test("unenroll revokes on Relay before deleting local credentials and still cleans up locally on remote failure", async () => {
+  const root = await mkdtemp(join(tmpdir(), "roll-companion-unenroll-"));
+  try {
+    const workspace = join(root, "workspace");
+    await mkdir(workspace);
+    const configStore = new FileCompanionConfigStore(join(root, "config.yaml"));
+    const events: string[] = [];
+    const deviceId = deviceIdSchema.parse("11111111-1111-4111-8111-111111111111");
+    const workspaceId = workspaceIdSchema.parse("22222222-2222-4222-8222-222222222222");
+    let failRemote = false;
+
+    const credentialStore = {
+      async put() {
+        return "keychain:11111111-1111-4111-8111-111111111111" as never;
+      },
+      async get() {
+        events.push("credential.get");
+        return "device-credential-secret-value";
+      },
+      async delete() {
+        events.push("credential.delete");
+      },
+    };
+
+    const service = new CompanionEnrollmentService({
+      configStore,
+      credentialStore,
+      enrollmentClient: {
+        async redeem() {
+          return {
+            deviceId,
+            workspaceId,
+            deviceCredential: "device-credential-secret-value",
+          };
+        },
+        async revoke(input) {
+          events.push(`relay.revoke:${input.workspaceId}`);
+          if (failRemote) {
+            throw new Error("relay offline");
+          }
+        },
+      },
+    });
+
+    await service.enroll({ pairingCode: "code-1", workspace });
+    const first = await service.unenroll();
+    assert.deepEqual(first, {
+      removed: true,
+      workspaceId,
+      deviceId,
+      remoteRevocationConfirmed: true,
+    });
+    assert.deepEqual(events, [
+      "credential.get",
+      `relay.revoke:${workspaceId}`,
+      "credential.delete",
+    ]);
+    assert.equal(await configStore.load(), null);
+
+    events.length = 0;
+    failRemote = true;
+    await service.enroll({ pairingCode: "code-2", workspace });
+    const second = await service.unenroll();
+    assert.deepEqual(second, {
+      removed: true,
+      workspaceId,
+      deviceId,
+      remoteRevocationConfirmed: false,
+    });
+    assert.deepEqual(events, [
+      "credential.get",
+      `relay.revoke:${workspaceId}`,
+      "credential.delete",
+    ]);
+    assert.equal(await configStore.load(), null);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
