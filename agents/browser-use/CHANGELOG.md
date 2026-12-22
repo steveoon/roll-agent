@@ -1,5 +1,11 @@
 # @roll-agent/browser-use-agent
 
+## 1.0.2
+
+### Patch Changes
+
+- [#371](https://github.com/steveoon/roll-agent/pull/371) [`6c60ec5`](https://github.com/steveoon/roll-agent/commit/6c60ec54e83fed0c270569510da5fef783d22b9f) Thanks [@steveoon](https://github.com/steveoon)! - 修复 `browser_snapshot` 在没有可用页面时误报已打开多个页面的问题。现在会提示先打开目标网页，快照操作不会自动建页。
+
 ## 1.0.1
 
 ### Patch Changes
