@@ -45,6 +45,8 @@ import { browserStop } from "../agents/browser-use/src/tools/browser-stop.ts";
 import { browserStatus } from "../agents/browser-use/src/tools/browser-status.ts";
 import { withBrowserInstanceInput } from "../agents/browser-use/src/tools/browser-instance-input.ts";
 import { listPages } from "../agents/browser-use/src/tools/list-pages.ts";
+import { openPlatform } from "../agents/browser-use/src/tools/open-platform.ts";
+import { selectPage } from "../agents/browser-use/src/tools/select-page.ts";
 import { attachBrowserSession } from "../agents/browser-use/src/tools/attach-browser-session.ts";
 import { yupaoReadMessages } from "../agents/browser-use/src/tools/yupao-read-messages.ts";
 import { yupaoSendReply } from "../agents/browser-use/src/tools/yupao-send-reply.ts";
@@ -357,6 +359,17 @@ test("Runtime → MCP → browser-use keeps Desktop calls scoped and revokes eac
   assert.equal(external.outcome.kind, "success", JSON.stringify(external.display));
   assert.equal(JSON.parse(external.raw.content[0].text).mode, "existing-session");
   assert.ok(requests.includes("GET /json/list"));
+});
+
+test("Runtime rejects a missing required platform before Desktop authorization or MCP dispatch", async (t) => {
+  const { call, client, requests } = await desktopFixture(t, {
+    extraTools: [withBrowserInstanceInput(openPlatform), withBrowserInstanceInput(selectPage)],
+  });
+  const spy = t.mock.method(client, "callTool");
+  assert.equal((await call("open_platform", {})).outcome.kind, "invalid_input");
+  assert.equal((await call("select_page", { pageId: "tab-A" })).outcome.kind, "invalid_input");
+  assert.deepEqual(requests, []);
+  assert.equal(spy.mock.callCount(), 0);
 });
 
 test("Desktop rejects unsupported or undeclared tools before MCP without hiding external tools", async (t) => {
