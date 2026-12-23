@@ -45,6 +45,7 @@ import {
   normalizeListedTools,
 } from "../cli/utils/agent-tools.ts";
 import { getAgentEnv } from "../config/helpers.ts";
+import { resolveAgentRuntimeEnv, wrapClientWithToolCallPrep } from "../mcp/agent-runtime-env.ts";
 import {
   catalogPackageSpec,
   getAgentCatalog,
@@ -501,7 +502,17 @@ export class CoreAgentHost implements AgentHost {
     this.assertOpen(options.signal);
     throwIfDeadlineExpired(options.deadlineAt);
     const transport = resolveTransportWithDevSpawnSpec(agent);
-    const env = getAgentEnv(this.config, agent.skill.name);
+    const resolvedEnv = await resolveAgentRuntimeEnv(agent, {
+      config: this.config,
+      signal: options.signal,
+      softFail: true,
+      onIssue: (message) =>
+        reportIssue({
+          agentName: agent.skill.name,
+          message,
+        }),
+    });
+    const env = resolvedEnv.env;
     let acquiredLease: AgentUsageLease | undefined;
     let acquisition: McpScopedConnectionAcquisition | undefined;
     try {
@@ -608,9 +619,13 @@ export class CoreAgentHost implements AgentHost {
       }
       if (acquiredLease !== undefined) this.agentUsageLeases.set(agent.skill.name, acquiredLease);
       connectSpan.end({ ok: true, toolCount: sourceTools.length });
+      const client =
+        resolvedEnv.refreshBeforeToolCall === undefined
+          ? acquisition.client
+          : wrapClientWithToolCallPrep(acquisition.client, resolvedEnv.refreshBeforeToolCall);
       return {
         agentName: agent.skill.name,
-        client: acquisition.client,
+        client,
         tools: sourceTools,
         ...(agent.source ? { agentSource: agent.source.type } : {}),
         transport: transport.type,

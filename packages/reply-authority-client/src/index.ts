@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
 import type { ZodType } from "zod";
 import { z } from "zod";
 
@@ -493,6 +494,60 @@ function resolveRequestTimeoutMs(configuredTimeoutMs: number | undefined): numbe
   return parsed;
 }
 
+const ReplyAuthorityTokenFileSchema = z.object({
+  accessToken: z.string().min(1),
+  expiresAt: z.union([z.number().positive(), z.string().min(1)]).optional(),
+});
+
+function parseTokenFileExpiryMs(raw: number | string | undefined): number | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw : undefined;
+  }
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+const MAX_TOKEN_FILE_BYTES = 64 * 1024;
+
+function readBearerTokenFromFile(filePath: string): string {
+  let rawText: string;
+  try {
+    const stat = lstatSync(filePath);
+    if (!stat.isFile() || stat.size > MAX_TOKEN_FILE_BYTES) {
+      throw new Error("invalid token file");
+    }
+    rawText = readFileSync(filePath, "utf8");
+  } catch {
+    throw new Error(
+      "无法读取 REPLY_AUTHORITY_TOKEN_FILE 中的短期访问票据，请重新运行 roll login。",
+    );
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(rawText);
+  } catch {
+    throw new Error("REPLY_AUTHORITY_TOKEN_FILE 内容不是有效的 JSON。");
+  }
+
+  const parsed = ReplyAuthorityTokenFileSchema.safeParse(parsedJson);
+  if (!parsed.success) {
+    throw new Error("REPLY_AUTHORITY_TOKEN_FILE 缺少有效的 accessToken。");
+  }
+
+  const expiresAtMs = parseTokenFileExpiryMs(parsed.data.expiresAt);
+  if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+    throw new Error(
+      "REPLY_AUTHORITY_TOKEN_FILE 中的短期访问票据已过期，请重新触发请求或运行 roll login。",
+    );
+  }
+
+  return parsed.data.accessToken;
+}
+
 function getRequiredEnv(name: "REPLY_AUTHORITY_URL" | "REPLY_AUTHORITY_BEARER_TOKEN"): string {
   const value = process.env[name]?.trim();
   if (!value) {
@@ -501,10 +556,21 @@ function getRequiredEnv(name: "REPLY_AUTHORITY_URL" | "REPLY_AUTHORITY_BEARER_TO
   return value;
 }
 
+function resolveBearerToken(explicitBearerToken: string | undefined): string {
+  if (explicitBearerToken !== undefined) {
+    return explicitBearerToken;
+  }
+  const tokenFile = process.env.REPLY_AUTHORITY_TOKEN_FILE?.trim();
+  if (tokenFile) {
+    return readBearerTokenFromFile(tokenFile);
+  }
+  return getRequiredEnv("REPLY_AUTHORITY_BEARER_TOKEN");
+}
+
 function loadReplyAuthorityConfig(config?: ReplyAuthorityConfig): ResolvedReplyAuthorityConfig {
   return {
     baseUrl: config?.baseUrl ?? getRequiredEnv("REPLY_AUTHORITY_URL"),
-    bearerToken: config?.bearerToken ?? getRequiredEnv("REPLY_AUTHORITY_BEARER_TOKEN"),
+    bearerToken: resolveBearerToken(config?.bearerToken),
     timeoutMs: resolveRequestTimeoutMs(config?.timeoutMs),
   };
 }

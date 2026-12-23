@@ -1,9 +1,9 @@
-import { getAgentEnv, getAgentEnvFromAgentsConfig } from "../config/helpers.ts";
 import {
   AgentRuntimeEnvDiagnosticPayloadSchema,
   DIAGNOSTIC_TOOL_CANDIDATES,
   type AgentRuntimeEnvInspection,
 } from "../config/runtime-env.ts";
+import { resolveAgentRuntimeEnv } from "./agent-runtime-env.ts";
 import { getAgentPid } from "../registry/process-manager.ts";
 import type { RegisteredAgent } from "../types/agent.ts";
 import type { RollConfig } from "../config/schema.ts";
@@ -36,10 +36,11 @@ export async function inspectAgentRuntimeEnv(
   const connectionScope = new ManagedAgentConnectionScope(agentsConfig.dataDir, "diagnostics");
 
   try {
-    const agentEnv =
-      options.config !== undefined
-        ? getAgentEnv(options.config, agent.skill.name)
-        : getAgentEnvFromAgentsConfig(agentsConfig, agent.skill.name);
+    const { env: agentEnv } = await resolveAgentRuntimeEnv(agent, {
+      ...(options.config !== undefined ? { config: options.config } : {}),
+      agentsConfig,
+      softFail: true,
+    });
     const client = await connectionScope.connect(agent, {
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(agentEnv ? { env: agentEnv } : {}),

@@ -84,6 +84,14 @@ export class RollAccountCredentialStore {
   }
 
   clear(): boolean {
+    const tokenPath = this.replyAuthorityTokenPath();
+    if (existsSync(tokenPath)) {
+      try {
+        unlinkSync(tokenPath);
+      } catch {
+        // Best-effort cleanup of cached Reply Authority token file.
+      }
+    }
     const target = this.sessionPath();
     if (!existsSync(target)) {
       return false;
@@ -92,14 +100,22 @@ export class RollAccountCredentialStore {
     return true;
   }
 
-  async withLock<T>(operation: () => T | Promise<T>, signal?: AbortSignal): Promise<T> {
+  replyAuthorityTokenPath(): string {
+    return resolve(this.directory, "reply-authority-token.json");
+  }
+
+  async withLock<T>(
+    operation: () => T | Promise<T>,
+    signal?: AbortSignal,
+    lockName = "roll-account",
+  ): Promise<T> {
     this.ensure();
     const deadline = Date.now() + 60_000;
     while (true) {
       signal?.throwIfAborted();
       let lock;
       try {
-        lock = acquireAgentLifecycleLock(this.directory, "roll-account");
+        lock = acquireAgentLifecycleLock(this.directory, lockName);
       } catch (error) {
         if (!(error instanceof AgentLifecycleBusyError)) {
           throw error;

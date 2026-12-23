@@ -109,6 +109,10 @@ export class RollAccountService {
     return this.issuer;
   }
 
+  getCredentialDirectory(): string {
+    return this.store.directory;
+  }
+
   async beginLogin(): Promise<RollAccountLoginProgress> {
     const metadata = await this.metadata();
     const id = randomUUID();

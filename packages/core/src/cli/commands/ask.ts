@@ -1,10 +1,10 @@
 import { defineCommand } from "citty";
 import { loadConfig } from "../../config/loader.ts";
 import {
-  getAgentEnv,
   getMissingAgentEnvRuntimeIssues,
   inspectAgentEnvRequirements,
 } from "../../config/helpers.ts";
+import { resolveAgentRuntimeEnv } from "../../mcp/agent-runtime-env.ts";
 import { shouldSkipRuntimeReadinessForTool } from "../../config/runtime-env.ts";
 import { resolveLLMCall, toSamplingConnectOptions } from "../../llm/providers.ts";
 import { apiSamplingThinkingLevel } from "../../llm/thinking-levels.ts";
@@ -195,7 +195,7 @@ export default defineCommand({
     let failureStage: "connect" | "execute" = "connect";
     try {
       log.info(`连接 Agent "${agent.skill.name}"...`);
-      const agentEnv = getAgentEnv(config, agent.skill.name);
+      const { env: agentEnv } = await resolveAgentRuntimeEnv(agent, { config });
       const client = await connectionScope.connect(agent, {
         ...toSamplingConnectOptions(samplingCall),
         ...(agentEnv ? { env: agentEnv } : {}),
@@ -229,10 +229,14 @@ export default defineCommand({
       );
       const finalDecision = { ...decision, input: extractedInput };
 
+      const effectiveEnvMap =
+        agentEnv !== undefined
+          ? { ...config.agents.env, [agent.skill.name]: agentEnv }
+          : config.agents.env;
       const envReport = inspectAgentEnvRequirements(
         agent.skill.name,
         agent.skill.env,
-        config.agents.env,
+        effectiveEnvMap,
       );
       const runtimeIssues = shouldSkipRuntimeReadinessForTool(targetTool.name)
         ? []

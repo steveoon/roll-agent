@@ -4,11 +4,11 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { defineCommand } from "citty";
 import { loadConfig } from "../../config/loader.ts";
 import {
-  getAgentEnv,
   type AgentEnvCheckReport,
   getMissingAgentEnvRuntimeIssues,
   inspectAgentEnvRequirements,
 } from "../../config/helpers.ts";
+import { resolveAgentRuntimeEnv } from "../../mcp/agent-runtime-env.ts";
 import { AgentStore } from "../../registry/store.ts";
 import { apiSamplingThinkingLevel } from "../../llm/thinking-levels.ts";
 import { ManagedAgentConnectionScope } from "../../mcp/managed-agent-connection.ts";
@@ -202,6 +202,7 @@ interface ConnectedAgent {
   readonly client: Client;
   readonly tools: readonly AgentTool[];
   readonly envReport: AgentEnvCheckReport | undefined;
+  readonly refreshBeforeToolCall?: (signal?: AbortSignal) => Promise<void>;
 }
 
 interface RunToolCallOptions {
@@ -604,7 +605,8 @@ async function getConnectedAgent(options: RunToolCallOptions): Promise<Connected
   }
 
   log.info(`连接 Agent "${agent.skill.name}"...`);
-  const agentEnv = getAgentEnv(options.config, agent.skill.name);
+  const resolvedEnv = await resolveAgentRuntimeEnv(agent, { config: options.config });
+  const agentEnv = resolvedEnv.env;
   const client = await options.connectionScope.connect(agent, {
     ...toSamplingConnectOptions(options.samplingCall),
     ...(agentEnv ? { env: agentEnv } : {}),
@@ -613,12 +615,20 @@ async function getConnectedAgent(options: RunToolCallOptions): Promise<Connected
     onSchemaIssue: (issue) => log.warn(formatToolSchemaIssue(agent.skill.name, issue)),
     onAppOutputIssue: (issue) => log.warn(formatAppOutputDiscoveryIssue(agent.skill.name, issue)),
   });
-  const envReport = inspectAgentEnvRequirements(
-    agent.skill.name,
-    agent.skill.env,
-    options.config.agents.env,
-  );
-  const connectedAgent = { agent, client, tools, envReport };
+  const effectiveEnvMap =
+    agentEnv !== undefined
+      ? { ...options.config.agents.env, [agent.skill.name]: agentEnv }
+      : options.config.agents.env;
+  const envReport = inspectAgentEnvRequirements(agent.skill.name, agent.skill.env, effectiveEnvMap);
+  const connectedAgent: ConnectedAgent = {
+    agent,
+    client,
+    tools,
+    envReport,
+    ...(resolvedEnv.refreshBeforeToolCall === undefined
+      ? {}
+      : { refreshBeforeToolCall: resolvedEnv.refreshBeforeToolCall }),
+  };
   options.agentConnections.set(options.item.agent, connectedAgent);
   return connectedAgent;
 }
@@ -666,6 +676,7 @@ async function runToolCall(options: RunToolCallOptions): Promise<RunToolResult> 
 
     log.info(`调用 ${connectedAgent.agent.skill.name}.${options.item.tool}`);
     log.debug(`调用参数: ${JSON.stringify(redactToolArgsForLog(options.item.input))}`);
+    await connectedAgent.refreshBeforeToolCall?.();
     const result = await callListedAgentTool(connectedAgent.client, targetTool, options.item.input);
     if (isToolErrorResult(result, targetTool.appOutput)) {
       return { ...base, ok: false, error: "tool 返回 isError=true", result };
