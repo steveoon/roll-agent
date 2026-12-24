@@ -33,6 +33,7 @@ import { createInteractiveChatModelControls } from "../chat/model-switch.ts";
 import { findLlmModelChoice, listLlmModelChoices } from "../../llm/model-choices.ts";
 import { writeDefaultLlm } from "../../config/default-llm-writer.ts";
 import { getChatGptAuthService } from "../../auth/chatgpt/service.ts";
+import { ensureRollCliAuthenticated, reportRollCliAuthDenied } from "../../auth/roll/cli-gate.ts";
 import {
   resolveInteractiveChatLlm,
   chatGptModelChoices,
@@ -724,6 +725,20 @@ export default defineCommand({
       return;
     }
 
+    const canPrompt = process.stdin.isTTY === true && process.stderr.isTTY === true && !args.json;
+    const authGate = await ensureRollCliAuthenticated({
+      commandName: "roll chat",
+      interactiveLogin: canPrompt,
+    });
+    if (!authGate.ok) {
+      reportRollCliAuthDenied(authGate);
+      process.exitCode = 1;
+      return;
+    }
+    if (authGate.warning) {
+      log.warn(authGate.warning);
+    }
+
     if (args.list) {
       await listSessions(config, args.json, args["all-projects"] ? undefined : workspace);
       return;
@@ -740,7 +755,6 @@ export default defineCommand({
       return;
     }
 
-    const canPrompt = process.stdin.isTTY === true && process.stderr.isTTY === true && !args.json;
     const onboardingOptions = binding.context ?? configOptions;
     if ((config.runtime.provider ?? config.llm.defaultProvider) !== "chatgpt") {
       const status = resolveChatLlmReadiness(config);

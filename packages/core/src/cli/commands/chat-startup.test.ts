@@ -5,9 +5,11 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { seedTestRollAccountSession } from "../../auth/roll/session.e2e-harness.ts";
 
 test("interactive API-key chat reaches its prompt without accessing subscription auth or networking", async () => {
   const dir = mkdtempSync(join(tmpdir(), "roll-chat-startup-"));
+  seedTestRollAccountSession(dir);
   const preload = join(dir, "preload.mjs");
   writeFileSync(
     join(dir, "loader.mjs"),
@@ -53,7 +55,11 @@ test("interactive API-key chat reaches its prompt without accessing subscription
         "--screen-mode",
         "inline",
       ],
-      { cwd: dir, stdio: ["pipe", "pipe", "pipe"] },
+      {
+        cwd: dir,
+        env: { ...process.env, HOME: dir, USERPROFILE: dir },
+        stdio: ["pipe", "pipe", "pipe"],
+      },
     );
     let stderr = "";
     let sawPrompt = false;

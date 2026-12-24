@@ -1,5 +1,6 @@
 import { loadScheduleConfig } from "../../scheduler-host/config-context.ts";
 import { defineCommand } from "citty";
+import { ensureRollCliAuthenticated, reportRollCliAuthDenied } from "../../auth/roll/cli-gate.ts";
 import { loadConfig } from "../../config/loader.ts";
 import { computeAuthorityDigest } from "../../scheduler-host/authority.ts";
 import { log } from "../utils/output.ts";
@@ -17,6 +18,16 @@ export default defineCommand({
   },
   async run({ args }) {
     await runScheduleCommand(async () => {
+      const authGate = await ensureRollCliAuthenticated({ commandName: "roll schedule resume" });
+      if (!authGate.ok) {
+        reportRollCliAuthDenied(authGate);
+        process.exitCode = 1;
+        return;
+      }
+      if (authGate.warning) {
+        log.warn(authGate.warning);
+      }
+
       const { config } = loadConfig();
       const runtime = await loadRuntime();
       const store = openScheduleStore(config, runtime);

@@ -7,6 +7,7 @@
 轻量级多模型 Agent 编排系统与终端工作台。支持多轮交互会话、自然语言工具路由、结构化管道执行与无人值守定时任务。
 
 ```bash
+roll login                                 # 首次使用时登录 Roll 账号
 roll chat                                  # 启动交互式多轮 Agent 终端工作台
 roll ask "汇总当前目录测试失败原因"          # 自然语言路由并自动提取工具参数
 roll run ops-agent check_health --json     # 直接调用指定 MCP 工具并输出 JSON
@@ -112,6 +113,10 @@ roll skills list
 若子 Agent 需要专属环境变量，可在 `roll.config.yaml` 的 `agents.env.<agent-name>` 下统一声明，由宿主在启动子进程时按需注入。
 
 ### 3. 运行与编排
+
+升级到包含统一账号登录的 4.x 版本后，`chat`、`ask`、`run` 和 `schedule add/run-now/resume` 需要登录 Roll 账号。已有模型 API Key 或 ChatGPT 订阅授权仍用于模型调用，两种登录相互独立。
+
+自动化脚本请先用运行脚本的系统用户执行一次 `roll login`，再用 `roll whoami` 确认账号。非交互调用在未登录时会以状态码 1 退出。
 
 ```bash
 # 交互式多轮会话（TTY 默认进入全屏 TUI；支持 /model、/resume、/compact、/status）

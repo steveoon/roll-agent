@@ -373,6 +373,32 @@ await import(${JSON.stringify(pathToFileURL(cli).href)});
     assert.equal(lifecycleBefore.node, lifecycleBefore.child);
     assert.ok(lifecycleBefore.node.includes(a));
     await writeFile(join(home, "user-data-marker"), "keep");
+    const authDir = join(home, ".roll-agent/auth/roll");
+    await mkdir(authDir, { recursive: true });
+    const now = Date.now();
+    await writeFile(
+      join(authDir, "session.json"),
+      `${JSON.stringify({
+        version: 1,
+        issuer: "https://roll.duliday.com",
+        clientId: "roll-cli",
+        user: {
+          id: "00000000-0000-4000-8000-000000000001",
+          displayName: "Standalone Upgrade Fixture",
+          role: "user",
+          maskedPhone: "138****0000",
+          maskedEmail: null,
+        },
+        credentials: {
+          accessToken: "test-access-token",
+          refreshToken: "test-refresh-token",
+          expiresAt: now + 60 * 60_000,
+          savedAt: now,
+          scope: "openid profile offline_access",
+        },
+      })}\n`,
+      { mode: 0o600 },
+    );
     // The production extractor alone permits 180s per tool; a deadline for the complete
     // transaction must also allow hashing, preflight, npm lifecycle and service reconciliation.
     const update = await run(a, ["update"], 360_000);

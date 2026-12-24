@@ -28,6 +28,7 @@ import {
   ThreadStore,
   inspectThreadLibrary,
 } from "@roll-agent/runtime";
+import { seedTestRollAccountSession } from "../auth/roll/session.e2e-harness.ts";
 import { createSessionOwnershipHost } from "../runtime-host/session-ownership.ts";
 import {
   cleanupSpawnedRollProcess,
@@ -397,6 +398,7 @@ globalThis.fetch = (input, options) => {
     };
     const save = (value: unknown = config) => writeFileSync(configPath, JSON.stringify(value));
     save();
+    seedTestRollAccountSession(home);
     const env: NodeJS.ProcessEnv = {
       HOME: home,
       USERPROFILE: home,

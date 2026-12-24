@@ -1,4 +1,6 @@
 import { defineCommand } from "citty";
+import { formatRollAccountIdentity } from "../../auth/roll/cli-gate.ts";
+import { getRollAccountService } from "../../auth/roll/service.ts";
 import { getExecutionEnvironment } from "../../execution-environment/index.ts";
 import { resolveSelfUpdateTarget } from "../../execution-environment/self-update.ts";
 import { existsSync, mkdirSync } from "node:fs";
@@ -356,6 +358,32 @@ export default defineCommand({
             fix: "升级 Node.js 到 22.6.0 或更高版本",
           },
     );
+
+    // 1.5 Roll 统一账号登录状态（只读本地缓存，不触发网络请求）
+    try {
+      const rollStatus = await getRollAccountService().whoami({ verifyRemote: false });
+      checks.push(
+        rollStatus.signedIn && rollStatus.user !== undefined
+          ? {
+              name: "Roll 账号",
+              status: "ok",
+              message: `已登录：${formatRollAccountIdentity(rollStatus.user)}`,
+            }
+          : {
+              name: "Roll 账号",
+              status: "warn",
+              message: "未登录（使用 chat/ask/run 等核心命令前需登录）",
+              fix: "运行 `roll login` 登录 Roll 账号",
+            },
+      );
+    } catch (error) {
+      checks.push({
+        name: "Roll 账号",
+        status: "warn",
+        message: `无法读取本地登录态：${error instanceof Error ? error.message : String(error)}`,
+        fix: "运行 `roll login` 重新登录 Roll 账号",
+      });
+    }
 
     // 2. 配置文件（只加载一次，后续复用）
     let configInspection = inspectConfigFile();

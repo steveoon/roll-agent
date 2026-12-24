@@ -234,6 +234,25 @@ test("unenroll does not delete credential or config when service stop fails", as
   assert.equal(events.includes("config.remove"), false);
 });
 
+test("unenroll returns structured removal details and exposes getEnrolledConfig", async () => {
+  const events: string[] = [];
+  const configStore = new MemoryConfigStore(initialConfig, events);
+  const service = new FakeServiceController(events);
+  const credentials = new FakeCredentialStore();
+  const app = createTestApplication({
+    configStore,
+    service,
+    control: missingControlClient,
+    credentials,
+  });
+  assert.equal((await app.getEnrolledConfig())?.workspaceId, initialConfig.workspaceId);
+  const result = await app.unenroll();
+  assert.equal(result.removed, true);
+  assert.equal(result.workspaceId, initialConfig.workspaceId);
+  assert.equal(result.deviceId, initialConfig.deviceId);
+  assert.equal(await app.getEnrolledConfig(), null);
+});
+
 test("workspace change stops old service before save and restarts enabled installed service", async () => {
   const root = await mkdtemp(join(tmpdir(), "roll-companion-workspace-"));
   try {

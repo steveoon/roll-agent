@@ -1,4 +1,5 @@
 import { defineCommand } from "citty";
+import { ensureRollCliAuthenticated, reportRollCliAuthDenied } from "../../auth/roll/cli-gate.ts";
 import { loadConfig } from "../../config/loader.ts";
 import { createBundledRollInvocation } from "../../companion-host/invocation.ts";
 import { inspectDaemon, DAEMON_LIVENESS } from "../../scheduler-host/daemon-record.ts";
@@ -41,6 +42,16 @@ export default defineCommand({
   },
   async run({ args }) {
     await runScheduleCommand(async () => {
+      const authGate = await ensureRollCliAuthenticated({ commandName: "roll schedule run-now" });
+      if (!authGate.ok) {
+        reportRollCliAuthDenied(authGate);
+        process.exitCode = 1;
+        return;
+      }
+      if (authGate.warning) {
+        log.warn(authGate.warning);
+      }
+
       const { config } = loadConfig();
       const paths = createSchedulerPaths(config.scheduler.dataDir);
       const runtime = await loadRuntime();

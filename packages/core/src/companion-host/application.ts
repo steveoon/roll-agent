@@ -21,6 +21,7 @@ import { createPlatformCredentialStore, type CompanionCredentialStore } from "./
 import {
   CompanionEnrollmentService,
   OfficialDeviceEnrollmentClient,
+  type CompanionUnenrollResult,
   type DeviceEnrollmentClient,
 } from "./enrollment.ts";
 import { DefaultCompanionSessionFactory, type CompanionSessionFactory } from "./host-session.ts";
@@ -124,6 +125,10 @@ export class CompanionApplication {
       createCompanionUserIdentityCheck({ platform: options.platform });
   }
 
+  async getEnrolledConfig(): Promise<CompanionConfig | null> {
+    return this.configStore.load();
+  }
+
   async enroll(input: {
     readonly pairingCode: string;
     readonly workspace: string;
@@ -135,9 +140,9 @@ export class CompanionApplication {
     return this.enrollment.enroll(input);
   }
 
-  async unenroll(): Promise<boolean> {
+  async unenroll(options?: { readonly signal?: AbortSignal }): Promise<CompanionUnenrollResult> {
     await this.stop();
-    return this.enrollment.unenroll();
+    return this.enrollment.unenroll(options);
   }
 
   async enable(options?: {

@@ -21,6 +21,7 @@ import {
   cleanupSpawnedRollProcess,
   exitRollChat,
   formatSpawnedRollProcess,
+  seedTestRollAccountSession,
   waitForSmokeCondition,
   type SpawnedRollProcess,
 } from "./smoke.e2e-harness.ts";
@@ -151,6 +152,7 @@ globalThis.fetch = (input, options) => {
 };
 `,
   );
+  seedTestRollAccountSession(home);
   const processes: SpawnedRollProcess[] = [];
   const start = (args: readonly string[], wizard = false): SpawnedRollProcess => {
     const child = spawn(

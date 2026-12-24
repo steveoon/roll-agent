@@ -6,12 +6,14 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { ScheduleStore } from "@roll-agent/runtime";
+import { seedTestRollAccountSession } from "../../auth/roll/session.e2e-harness.ts";
 
 const exec = promisify(execFile);
 const cli = resolve(import.meta.dirname, "../index.ts");
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "roll-finite-cli-"));
+  seedTestRollAccountSession(root);
   const dataDir = join(root, "scheduler");
   writeFileSync(
     join(root, "roll.config.yaml"),
@@ -28,7 +30,11 @@ function fixture() {
       exec(
         process.execPath,
         ["--experimental-strip-types", "--experimental-sqlite", cli, "schedule", ...args],
-        { cwd: root, env: { ...process.env, NO_COLOR: "1" }, timeout: 30_000 },
+        {
+          cwd: root,
+          env: { ...process.env, HOME: root, USERPROFILE: root, NO_COLOR: "1" },
+          timeout: 30_000,
+        },
       ),
     close: () => rmSync(root, { recursive: true, force: true }),
   };

@@ -8,12 +8,14 @@ import { mkdtempSync, writeFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ThreadStore, ScheduleStore, createIntervalTrigger } from "@roll-agent/runtime";
+import { seedTestRollAccountSession } from "../../auth/roll/session.e2e-harness.ts";
 
 const run = promisify(execFile);
 const cli = resolve(import.meta.dirname, "../index.ts");
 
 function fixture(baseUrl = "http://127.0.0.1:1") {
   const root = mkdtempSync(join(tmpdir(), "roll-schedule-cli-"));
+  seedTestRollAccountSession(root);
   const threadsDir = join(root, "threads");
   const ledgerDir = join(root, "scheduler");
   writeFileSync(
@@ -87,7 +89,7 @@ function fixture(baseUrl = "http://127.0.0.1:1") {
   const invoke = (...args: string[]) =>
     run(process.execPath, ["--experimental-strip-types", "--experimental-sqlite", cli, ...args], {
       cwd: root,
-      env: { ...process.env, NO_COLOR: "1" },
+      env: { ...process.env, HOME: root, USERPROFILE: root, NO_COLOR: "1" },
       timeout: 30_000,
       maxBuffer: 4 * 1024 * 1024,
     });

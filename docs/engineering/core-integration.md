@@ -11,10 +11,12 @@ roll agent add|install|remove|list|start|stop|info|health   Agent 管理
 roll run <agent> <tool> [args]               声明式调用
 roll ask "<message>"                         LLM 智能路由
 roll chat [message]                          会话式入口（Ink TUI；--server 为旧兼容入口）
+roll login|logout|whoami                     Roll 统一产品账号登录、登出与状态查看（logout 支持 --unenroll-companion；chat/ask/run 及 schedule add/run-now/resume 需先登录，chat 交互式终端支持引导登录；runtime serve --stdio 由上层宿主自行鉴权）
+roll auth chatgpt <login|status|...>         外部模型订阅账号授权
 roll runtime serve --stdio                   Runtime Protocol stdio 服务
 roll skills list|get|path|install            Skill 发现、读取与安装
 roll browser stop|clear-data                 Browser Runtime 运维
-roll companion <enable|disable|status|...>   Companion daemon / relay 管理
+roll companion <enroll|unenroll|enable|...>  Companion daemon / relay 管理（已登录账号时 enroll 免 --code-stdin 一键绑定）
 roll config set|get|init|migrate             配置管理
 roll setup                                   交互式初始配置
 roll ui                                      React 配置台
@@ -25,6 +27,9 @@ roll doctor                                  系统诊断
 ```
 
 ## CLI 交互约定
+
+- 登录检查未通过时，`roll ask --json` 返回 `status=failed`、`stage=auth` 和 `message`，`roll run --json`（含批量模式）返回 `ok=false`、`code` 和 `error`。两者都向 stderr 提示登录并以状态码 1 退出。
+- `roll logout` 默认保留 Companion 绑定。指定 `--unenroll-companion` 时，`companionUnenrolled` 表示本机绑定已清除，`companionRemoteRevocationConfirmed` 表示已确认远端撤销。解绑失败或无法确认远端撤销时，账号仍会退出，命令返回状态码 1。
 
 - 不要随意改变已有 CLI 交互方式；交互形态也是产品契约的一部分。
 - `roll chat` 的工具确认交互应保持 `clack` 选择式提示（键盘方向键选择，回车确认），不要改成裸 `y/N` 输入，除非用户明确要求或方案已先确认。

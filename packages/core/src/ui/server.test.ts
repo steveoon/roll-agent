@@ -1322,7 +1322,7 @@ function createFakeCompanionApplication(): FakeCompanionApplication {
       if (fake.failure !== undefined) throw fake.failure;
       return config;
     },
-    unenroll: async () => true,
+    unenroll: async () => ({ removed: true, remoteRevocationConfirmed: true }),
     enable: async () => config,
     disable: async () => config,
     setWorkspace: async () => config,

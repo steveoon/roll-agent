@@ -63,6 +63,7 @@ export interface RelayEndpoint {
   readonly source: "official" | "override";
   readonly secure: boolean;
   readonly enrollmentUrl: string;
+  readonly revocationUrl: string;
   readonly companionUrl: string;
 }
 
@@ -111,6 +112,7 @@ function buildRelayEndpoint(host: string, source: RelayEndpoint["source"]): Rela
     source,
     secure,
     enrollmentUrl: `${httpScheme}://${host}/v1/device-enrollments/redeem`,
+    revocationUrl: `${httpScheme}://${host}/v1/device-enrollments/revoke`,
     companionUrl: `${wsScheme}://${host}/v1/companion`,
   };
 }

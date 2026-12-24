@@ -1,10 +1,11 @@
 import { defineCommand } from "citty";
+import { ensureRollCliAuthenticated, reportRollCliAuthDenied } from "../../auth/roll/cli-gate.ts";
 import { loadConfig } from "../../config/loader.ts";
 import {
-  getAgentEnv,
-  getMissingAgentEnvRuntimeIssues,
-  inspectAgentEnvRequirements,
-} from "../../config/helpers.ts";
+  getAgentRuntimeIssues,
+  resolveAgentRuntimeEnv,
+  wrapClientWithToolCallPrep,
+} from "../../mcp/agent-runtime-env.ts";
 import { shouldSkipRuntimeReadinessForTool } from "../../config/runtime-env.ts";
 import { resolveLLMCall, toSamplingConnectOptions } from "../../llm/providers.ts";
 import { apiSamplingThinkingLevel } from "../../llm/thinking-levels.ts";
@@ -61,6 +62,19 @@ export default defineCommand({
     verbose: { type: "boolean", alias: "v", description: "输出调试日志", default: false },
   },
   async run({ args }) {
+    const authGate = await ensureRollCliAuthenticated({ commandName: "roll ask" });
+    if (!authGate.ok) {
+      reportRollCliAuthDenied(authGate);
+      if (args.json) {
+        printAskJson({ status: "failed", stage: "auth", message: authGate.message });
+      }
+      process.exitCode = 1;
+      return;
+    }
+    if (authGate.warning) {
+      log.warn(authGate.warning);
+    }
+
     const { config } = loadConfig();
     if (config.llm.defaultProvider === "chatgpt") {
       log.error("roll ask 暂不支持 ChatGPT 订阅。请为 llm.defaultProvider 选择 API Key provider。");
@@ -195,7 +209,11 @@ export default defineCommand({
     let failureStage: "connect" | "execute" = "connect";
     try {
       log.info(`连接 Agent "${agent.skill.name}"...`);
-      const agentEnv = getAgentEnv(config, agent.skill.name);
+      const resolvedEnv = await resolveAgentRuntimeEnv(agent, {
+        config,
+        toolName: decision.toolName,
+      });
+      const agentEnv = resolvedEnv.env;
       const client = await connectionScope.connect(agent, {
         ...toSamplingConnectOptions(samplingCall),
         ...(agentEnv ? { env: agentEnv } : {}),
@@ -229,14 +247,9 @@ export default defineCommand({
       );
       const finalDecision = { ...decision, input: extractedInput };
 
-      const envReport = inspectAgentEnvRequirements(
-        agent.skill.name,
-        agent.skill.env,
-        config.agents.env,
-      );
       const runtimeIssues = shouldSkipRuntimeReadinessForTool(targetTool.name)
         ? []
-        : getMissingAgentEnvRuntimeIssues(envReport);
+        : getAgentRuntimeIssues(agent, resolvedEnv);
       const preflightResult = preflightToolCall(targetTool, finalDecision.input, {
         runtimeIssues,
       });
@@ -261,7 +274,11 @@ export default defineCommand({
 
       log.info(`调用 ${agent.skill.name}.${decision.toolName}`);
       log.debug(`调用参数: ${JSON.stringify(redactToolArgsForLog(finalDecision.input))}`);
-      const toolResult = await callListedAgentTool(client, targetTool, finalDecision.input);
+      const toolResult = await callListedAgentTool(
+        wrapClientWithToolCallPrep(agent, client, resolvedEnv),
+        targetTool,
+        finalDecision.input,
+      );
 
       if (isToolErrorResult(toolResult, targetTool.appOutput)) {
         const message = extractTextContent(toolResult.content).join("\n") || "Tool 调用失败";

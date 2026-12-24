@@ -234,7 +234,7 @@ function createFakeApplication(
     },
     unenroll: async () => {
       await record("unenroll");
-      return true;
+      return { removed: true, remoteRevocationConfirmed: true };
     },
     enable: async () => {
       await record("enable");

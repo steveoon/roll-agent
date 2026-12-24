@@ -13,6 +13,9 @@ import { pathToFileURL } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer } from "node:net";
+import { seedTestRollAccountSession } from "../auth/roll/session.e2e-harness.ts";
+
+export { seedTestRollAccountSession };
 
 export interface CliResult {
   readonly status: number | null;
@@ -23,6 +26,7 @@ export interface CliResult {
 export interface RunRollOptions {
   readonly env?: Readonly<Record<string, string>>;
   readonly input?: string;
+  readonly skipAuthSeed?: boolean;
 }
 
 export interface SpawnedRollProcess {
@@ -103,6 +107,10 @@ export function runRoll(
   cwd: string,
   options: RunRollOptions = {},
 ): CliResult {
+  const homeDir = options.env?.["HOME"] ?? cwd;
+  if (options.skipAuthSeed !== true) {
+    seedTestRollAccountSession(homeDir);
+  }
   const cliEntry = cliTestEntrypoint(options.env);
   const result = spawnSync(
     process.execPath,
@@ -111,7 +119,13 @@ export function runRoll(
       cwd,
       encoding: "utf-8",
       // Doctor and service discovery must not inspect the developer's home directory.
-      env: { ...process.env, HOME: cwd, USERPROFILE: cwd, NO_COLOR: "1", ...(options.env ?? {}) },
+      env: {
+        ...process.env,
+        HOME: homeDir,
+        USERPROFILE: options.env?.["USERPROFILE"] ?? homeDir,
+        NO_COLOR: "1",
+        ...(options.env ?? {}),
+      },
       input: options.input,
     },
   );
@@ -128,7 +142,12 @@ export function runRollAsync(
   cwd: string,
   options: RunRollOptions = {},
 ): Promise<CliResult> {
-  const spawned = spawnRollProcess(args, cwd, options.env ?? {});
+  const spawned = spawnRollProcess(
+    args,
+    cwd,
+    options.env ?? {},
+    options.skipAuthSeed === undefined ? {} : { skipAuthSeed: options.skipAuthSeed },
+  );
   if (options.input !== undefined) {
     spawned.child.stdin.end(options.input);
   } else {
@@ -151,14 +170,25 @@ export function spawnRollProcess(
   args: readonly string[],
   cwd: string,
   env: Readonly<Record<string, string>>,
+  options: { readonly skipAuthSeed?: boolean } = {},
 ): SpawnedRollProcess {
+  const homeDir = env["HOME"] ?? cwd;
+  if (options.skipAuthSeed !== true) {
+    seedTestRollAccountSession(homeDir);
+  }
   const cliEntry = cliTestEntrypoint(env);
   const child = spawn(
     process.execPath,
     ["--experimental-strip-types", "--experimental-sqlite", cliEntry, ...args],
     {
       cwd,
-      env: { ...process.env, HOME: cwd, USERPROFILE: cwd, NO_COLOR: "1", ...env },
+      env: {
+        ...process.env,
+        HOME: homeDir,
+        USERPROFILE: env["USERPROFILE"] ?? homeDir,
+        NO_COLOR: "1",
+        ...env,
+      },
       stdio: ["pipe", "pipe", "pipe"],
     },
   );

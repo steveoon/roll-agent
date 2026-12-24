@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { seedTestRollAccountSession } from "../../auth/roll/session.e2e-harness.ts";
 
 const CASES = [
   { name: "enabled basic", tty: [true, true, true], hc: "t-fixture", args: [], enabled: true },
@@ -77,6 +78,7 @@ globalThis.fetch = async () => new Response('data: '+JSON.stringify({id:'fixture
         chat: { instructions: "off" },
       }),
     );
+    seedTestRollAccountSession(dir);
     const child = spawn(
       process.execPath,
       [

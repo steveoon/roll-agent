@@ -112,7 +112,7 @@ npm 包名：`@roll-agent/smart-reply-agent`
 ## Reply Authority 集成说明
 
 - `generate_reply` 不再保留本地 pipeline fallback
-- 若缺少 `REPLY_AUTHORITY_URL` 或 `REPLY_AUTHORITY_BEARER_TOKEN`，tool 会直接报错
+- 已登录 Roll 且账号具备租户授权时，Core 可自动提供短期票据。显式配置的静态凭据优先，缺少有效凭据时工具会报错。
 - 实际回复生成、reply-policy、FactGate、ReplyGate、年龄校验都在云端执行
 - `modelConfig.reasoning` 会透传给 Reply Authority Service；raw reasoning/thinking 文本不会作为业务输出返回
 - 返回的 `signedEnvelope` 为 v2 信封，已绑定 `tenantId + recruiterBinding + conversationId + candidateId`；浏览器发送主链路应优先使用 `browser-use-agent.zhipin_generate_reply_preview(...) -> zhipin_send_prepared_reply(preparedReplyId)`
@@ -125,8 +125,9 @@ npm 包名：`@roll-agent/smart-reply-agent`
 
 机器可读的 env 契约见 `references/env.yaml`。如果你是上层编排 Agent，请优先读取它来生成/校验 `agents.env.smart-reply-agent` 配置。
 
-- `REPLY_AUTHORITY_URL` — Reply Authority Service 基础地址（必填）
-- `REPLY_AUTHORITY_BEARER_TOKEN` — 调用 `POST /generate-signed-reply`，以及代理模式下 `POST /resolve-recruiter-binding` 的 Bearer token（必填）；必须能访问目标 tenant。本 Agent 不使用它调用 rubric 或 `/reply-feedback`，因此自身不要求 `reply-feedback:write`；外部调用方若自行完成双稿 rubric/feedback，则须另行保证对应客户端/token 具备该 scope
+- `REPLY_AUTHORITY_TOKEN_FILE` — Core 自动注入的短期票据路径。每次请求读取最新的令牌和服务地址，无需手动配置。
+- `REPLY_AUTHORITY_URL` — Reply Authority Service 基础地址（静态配置时必填，优先于票据中的地址）
+- `REPLY_AUTHORITY_BEARER_TOKEN` — 调用 `POST /generate-signed-reply`，以及代理模式下 `POST /resolve-recruiter-binding` 的 Bearer token（静态配置时必填）；必须能访问目标 tenant。本 Agent 不使用它调用 rubric 或 `/reply-feedback`，因此自身不要求 `reply-feedback:write`；外部调用方若自行完成双稿 rubric/feedback，则须另行保证对应客户端/token 具备该 scope
 - `REPLY_AUTHORITY_TIMEOUT_MS` — Reply Authority Service HTTP 请求超时毫秒数（可选，客户端默认 `60000`）。非正整数或非法值会被静默忽略并回落到默认值；该默认值高于 RFC 当前 `50000ms` 的完整请求截止时间，让服务端能先返回带 phase 证据的 `504`。生产仍建议显式声明以便 `roll doctor` 核验
 
 ## 典型跨 Agent 工作流

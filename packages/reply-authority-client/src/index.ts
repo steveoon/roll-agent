@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
 import type { ZodType } from "zod";
 import { z } from "zod";
 
@@ -493,20 +494,74 @@ function resolveRequestTimeoutMs(configuredTimeoutMs: number | undefined): numbe
   return parsed;
 }
 
-function getRequiredEnv(name: "REPLY_AUTHORITY_URL" | "REPLY_AUTHORITY_BEARER_TOKEN"): string {
-  const value = process.env[name]?.trim();
-  if (!value) {
-    throw new Error(`${name} 未配置，无法调用 Reply Authority Service。`);
+const ReplyAuthorityTokenFileSchema = z.object({
+  accessToken: z.string().min(1),
+  baseUrl: z.url().optional(),
+  expiresAt: z.union([z.number().positive(), z.string().min(1)]).optional(),
+});
+
+function parseTokenFileExpiryMs(raw: number | string | undefined): number | undefined {
+  if (raw === undefined) {
+    return undefined;
   }
-  return value;
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw : undefined;
+  }
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+const MAX_TOKEN_FILE_BYTES = 64 * 1024;
+
+function readTokenFile(filePath: string): z.infer<typeof ReplyAuthorityTokenFileSchema> {
+  let rawText: string;
+  try {
+    const stat = lstatSync(filePath);
+    if (!stat.isFile() || stat.size > MAX_TOKEN_FILE_BYTES) {
+      throw new Error("invalid token file");
+    }
+    rawText = readFileSync(filePath, "utf8");
+  } catch {
+    throw new Error(
+      "无法读取 REPLY_AUTHORITY_TOKEN_FILE 中的短期访问票据，请重新运行 roll login。",
+    );
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(rawText);
+  } catch {
+    throw new Error("REPLY_AUTHORITY_TOKEN_FILE 内容不是有效的 JSON。");
+  }
+
+  const parsed = ReplyAuthorityTokenFileSchema.safeParse(parsedJson);
+  if (!parsed.success) {
+    throw new Error("REPLY_AUTHORITY_TOKEN_FILE 票据格式无效。");
+  }
+
+  const expiresAtMs = parseTokenFileExpiryMs(parsed.data.expiresAt);
+  if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+    throw new Error(
+      "REPLY_AUTHORITY_TOKEN_FILE 中的短期访问票据已过期，请重新触发请求或运行 roll login。",
+    );
+  }
+
+  return parsed.data;
 }
 
 function loadReplyAuthorityConfig(config?: ReplyAuthorityConfig): ResolvedReplyAuthorityConfig {
-  return {
-    baseUrl: config?.baseUrl ?? getRequiredEnv("REPLY_AUTHORITY_URL"),
-    bearerToken: config?.bearerToken ?? getRequiredEnv("REPLY_AUTHORITY_BEARER_TOKEN"),
-    timeoutMs: resolveRequestTimeoutMs(config?.timeoutMs),
-  };
+  const path = process.env.REPLY_AUTHORITY_TOKEN_FILE?.trim();
+  const ticket = path && config?.bearerToken === undefined ? readTokenFile(path) : undefined;
+  const baseUrl = config?.baseUrl ?? (process.env.REPLY_AUTHORITY_URL?.trim() || ticket?.baseUrl);
+  if (!baseUrl) {
+    throw new Error("REPLY_AUTHORITY_URL 未配置，无法调用 Reply Authority Service。");
+  }
+  const bearerToken =
+    config?.bearerToken ?? ticket?.accessToken ?? process.env.REPLY_AUTHORITY_BEARER_TOKEN?.trim();
+  if (!bearerToken) {
+    throw new Error("REPLY_AUTHORITY_BEARER_TOKEN 未配置，无法调用 Reply Authority Service。");
+  }
+  return { baseUrl, bearerToken, timeoutMs: resolveRequestTimeoutMs(config?.timeoutMs) };
 }
 
 function buildEndpoint(baseUrl: string, pathname: string): string {

@@ -6,12 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ChatGptCredentialStore } from "../../auth/chatgpt/storage.ts";
+import { seedTestRollAccountSession } from "../../auth/roll/session.e2e-harness.ts";
 
 test(
   "actual CLI enters basic chat with expired credentials offline and stays alive after reconnect failure",
   { timeout: 20000 },
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "roll-cli-offline-"));
+    seedTestRollAccountSession(dir);
     const authStore = new ChatGptCredentialStore(join(dir, ".roll-agent", "auth", "chatgpt"));
     const hostId = await authStore.hostId();
     const id = "00000000-0000-4000-8000-000000000001";

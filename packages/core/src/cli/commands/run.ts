@@ -2,13 +2,13 @@ import type { CompletedAppOutputStatus } from "@roll-agent/protocol/app-output";
 import { readFileSync } from "node:fs";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { defineCommand } from "citty";
+import { ensureRollCliAuthenticated, reportRollCliAuthDenied } from "../../auth/roll/cli-gate.ts";
 import { loadConfig } from "../../config/loader.ts";
 import {
-  getAgentEnv,
-  type AgentEnvCheckReport,
-  getMissingAgentEnvRuntimeIssues,
-  inspectAgentEnvRequirements,
-} from "../../config/helpers.ts";
+  getAgentRuntimeIssues,
+  resolveAgentRuntimeEnv,
+  wrapClientWithToolCallPrep,
+} from "../../mcp/agent-runtime-env.ts";
 import { AgentStore } from "../../registry/store.ts";
 import { apiSamplingThinkingLevel } from "../../llm/thinking-levels.ts";
 import { ManagedAgentConnectionScope } from "../../mcp/managed-agent-connection.ts";
@@ -35,6 +35,7 @@ import {
 import { log, redactToolArgsForLog } from "../utils/output.ts";
 import { shouldSkipRuntimeReadinessForTool } from "../../config/runtime-env.ts";
 import type { AgentTool, RegisteredAgent } from "../../types/agent.ts";
+import type { AskRuntimeIssue } from "../../types/ask.ts";
 import type { RollConfig } from "../../config/schema.ts";
 
 export default defineCommand({
@@ -72,6 +73,20 @@ export default defineCommand({
     },
   },
   async run({ args, rawArgs }) {
+    const authGate = await ensureRollCliAuthenticated({ commandName: "roll run" });
+    if (!authGate.ok) {
+      reportRollCliAuthDenied(authGate);
+      if (args.json) {
+        const failure = { ok: false, error: authGate.message, code: authGate.reason };
+        console.log(JSON.stringify(failure, null, 2));
+      }
+      process.exitCode = 1;
+      return;
+    }
+    if (authGate.warning) {
+      log.warn(authGate.warning);
+    }
+
     const { config } = loadConfig();
     const store = new AgentStore(config.agents.dataDir);
     const connectionScope = new ManagedAgentConnectionScope(config.agents.dataDir, "run");
@@ -199,9 +214,9 @@ export interface RunBatchItem {
 
 interface ConnectedAgent {
   readonly agent: RegisteredAgent;
-  readonly client: Client;
+  readonly client: Pick<Client, "callTool">;
   readonly tools: readonly AgentTool[];
-  readonly envReport: AgentEnvCheckReport | undefined;
+  readonly runtimeIssues: readonly AskRuntimeIssue[];
 }
 
 interface RunToolCallOptions {
@@ -604,7 +619,11 @@ async function getConnectedAgent(options: RunToolCallOptions): Promise<Connected
   }
 
   log.info(`连接 Agent "${agent.skill.name}"...`);
-  const agentEnv = getAgentEnv(options.config, agent.skill.name);
+  const resolvedEnv = await resolveAgentRuntimeEnv(agent, {
+    config: options.config,
+    toolName: options.item.tool,
+  });
+  const agentEnv = resolvedEnv.env;
   const client = await options.connectionScope.connect(agent, {
     ...toSamplingConnectOptions(options.samplingCall),
     ...(agentEnv ? { env: agentEnv } : {}),
@@ -613,12 +632,12 @@ async function getConnectedAgent(options: RunToolCallOptions): Promise<Connected
     onSchemaIssue: (issue) => log.warn(formatToolSchemaIssue(agent.skill.name, issue)),
     onAppOutputIssue: (issue) => log.warn(formatAppOutputDiscoveryIssue(agent.skill.name, issue)),
   });
-  const envReport = inspectAgentEnvRequirements(
-    agent.skill.name,
-    agent.skill.env,
-    options.config.agents.env,
-  );
-  const connectedAgent = { agent, client, tools, envReport };
+  const connectedAgent: ConnectedAgent = {
+    agent,
+    client: wrapClientWithToolCallPrep(agent, client, resolvedEnv),
+    tools,
+    runtimeIssues: getAgentRuntimeIssues(agent, resolvedEnv),
+  };
   options.agentConnections.set(options.item.agent, connectedAgent);
   return connectedAgent;
 }
@@ -647,7 +666,7 @@ async function runToolCall(options: RunToolCallOptions): Promise<RunToolResult> 
 
     const runtimeIssues = shouldSkipRuntimeReadinessForTool(targetTool.name)
       ? []
-      : getMissingAgentEnvRuntimeIssues(connectedAgent.envReport);
+      : connectedAgent.runtimeIssues;
     const preflightResult = preflightToolCall(targetTool, options.item.input, {
       runtimeIssues,
     });
