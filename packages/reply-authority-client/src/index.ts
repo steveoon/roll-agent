@@ -512,6 +512,93 @@ function parseTokenFileExpiryMs(raw: number | string | undefined): number | unde
 }
 
 const MAX_TOKEN_FILE_BYTES = 64 * 1024;
+const REPLY_AUTHORITY_KEYS_PATH = ".well-known/reply-authority-keys";
+const LOOPBACK_IPV4_PATTERN = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u;
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  if (normalized === "localhost" || normalized === "[::1]" || normalized === "::1") {
+    return true;
+  }
+  const match = LOOPBACK_IPV4_PATTERN.exec(normalized);
+  if (match === null) {
+    return false;
+  }
+  return match.slice(1).every((octet) => Number(octet) <= 255);
+}
+
+function normalizeHttpBaseUrl(raw: string, requireHttpsOrLoopback: boolean): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return undefined;
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    return undefined;
+  }
+  if (url.protocol === "https:") {
+    return url.toString();
+  }
+  if (url.protocol === "http:" && (!requireHttpsOrLoopback || isLoopbackHostname(url.hostname))) {
+    return url.toString();
+  }
+  return undefined;
+}
+
+function readTokenFileRecord(
+  filePath: string,
+): z.infer<typeof ReplyAuthorityTokenFileSchema> | undefined {
+  try {
+    const stat = lstatSync(filePath);
+    if (!stat.isFile() || stat.size > MAX_TOKEN_FILE_BYTES) {
+      return undefined;
+    }
+    const parsedJson: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+    const parsed = ReplyAuthorityTokenFileSchema.safeParse(parsedJson);
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 解析 Reply Authority 公钥端点 URL。
+ *
+ * 优先级：
+ * 1. 显式 `REPLY_AUTHORITY_KEYS_URL`
+ * 2. `REPLY_AUTHORITY_URL` 推导 `${baseUrl}/.well-known/reply-authority-keys`
+ * 3. `REPLY_AUTHORITY_TOKEN_FILE` 中的 `baseUrl` 推导（仅读取非敏感服务地址，不要求 accessToken 未过期）
+ */
+export function resolveReplyAuthorityKeysUrl(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const explicitKeysUrl = env.REPLY_AUTHORITY_KEYS_URL?.trim();
+  if (explicitKeysUrl) {
+    return explicitKeysUrl;
+  }
+
+  const explicitBaseUrl = env.REPLY_AUTHORITY_URL?.trim();
+  if (explicitBaseUrl) {
+    const normalized = normalizeHttpBaseUrl(explicitBaseUrl, false);
+    if (normalized) {
+      return buildEndpoint(normalized, REPLY_AUTHORITY_KEYS_PATH);
+    }
+  }
+
+  const tokenFilePath = env.REPLY_AUTHORITY_TOKEN_FILE?.trim();
+  if (!tokenFilePath) {
+    return undefined;
+  }
+
+  const record = readTokenFileRecord(tokenFilePath);
+  if (!record?.baseUrl) {
+    return undefined;
+  }
+
+  const normalized = normalizeHttpBaseUrl(record.baseUrl, true);
+  return normalized ? buildEndpoint(normalized, REPLY_AUTHORITY_KEYS_PATH) : undefined;
+}
 
 function readTokenFile(filePath: string): z.infer<typeof ReplyAuthorityTokenFileSchema> {
   let rawText: string;

@@ -1,13 +1,14 @@
+import { resolveReplyAuthorityKeysUrl } from "@roll-agent/reply-authority-client";
 import { ReplyAuthorityPublicKeysResponseSchema, type ReplyAuthorityPublicKey } from "./schemas.ts";
 
 let keyStore = new Map<string, ReplyAuthorityPublicKey>();
 let inflightRefresh: Promise<ReadonlyMap<string, ReplyAuthorityPublicKey>> | null = null;
 
 function getReplyAuthorityKeysUrl(): string {
-  const url = process.env.REPLY_AUTHORITY_KEYS_URL?.trim();
+  const url = resolveReplyAuthorityKeysUrl(process.env);
   if (!url) {
     throw new Error(
-      "REPLY_AUTHORITY_KEYS_URL 未配置，browser-use-agent 无法拉取 Reply Authority 公钥。",
+      "REPLY_AUTHORITY_KEYS_URL 未配置，且未从 REPLY_AUTHORITY_URL 或 REPLY_AUTHORITY_TOKEN_FILE 解析到服务地址，browser-use-agent 无法拉取 Reply Authority 公钥。",
     );
   }
   return url;

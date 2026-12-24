@@ -66,11 +66,15 @@ export default defineCommand({
         agent,
         config !== undefined ? { config } : { agentsConfig },
       );
+      const comparableAgentEnv =
+        runtimeInspection.status === "verified" && runtimeInspection.expectedEnv !== undefined
+          ? runtimeInspection.expectedEnv
+          : config !== undefined
+            ? getAgentEnv(config, agent.skill.name)
+            : getAgentEnvFromAgentsConfig(agentsConfig, agent.skill.name);
       const runtimeReport = inspectAgentRuntimeEnvRequirements(
         envReport,
-        config !== undefined
-          ? getAgentEnv(config, agent.skill.name)
-          : getAgentEnvFromAgentsConfig(agentsConfig, agent.skill.name),
+        comparableAgentEnv,
         runtimeInspection,
       );
 

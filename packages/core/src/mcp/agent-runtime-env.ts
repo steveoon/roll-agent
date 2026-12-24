@@ -21,12 +21,27 @@ import { getRollAccountService, type RollAccountService } from "../auth/roll/ser
 const REPLY_AUTHORITY_BEARER_ENV = "REPLY_AUTHORITY_BEARER_TOKEN";
 const REPLY_AUTHORITY_TOKEN_FILE_ENV = "REPLY_AUTHORITY_TOKEN_FILE";
 const REPLY_AUTHORITY_URL_ENV = "REPLY_AUTHORITY_URL";
+const REPLY_AUTHORITY_KEYS_URL_ENV = "REPLY_AUTHORITY_KEYS_URL";
+const BROWSER_USE_AGENT_NAME = "browser-use-agent";
+
+const BROWSER_USE_REQUIRED_REPLY_AUTHORITY_TOOLS = new Set<string>([
+  "zhipin_generate_reply_preview",
+  "zhipin_judge_prepared_reply",
+  "zhipin_send_prepared_reply",
+]);
+const BROWSER_USE_KEYS_ONLY_REPLY_AUTHORITY_TOOLS = new Set<string>(["zhipin_send_reply"]);
+const BROWSER_USE_BEST_EFFORT_REPLY_AUTHORITY_TOOLS = new Set<string>([
+  "zhipin_get_candidate_info",
+]);
+
+type OptionalReplyAuthorityToolMode = "skip" | "best-effort" | "required";
 
 export interface ResolvedAgentRuntimeEnv {
   readonly env: Readonly<Record<string, string>> | undefined;
   /** Only legacy stdio agents need a fresh process when their startup token changes. */
   readonly prepareToolCall?: (
     signal?: AbortSignal,
+    toolName?: string,
   ) => Promise<Readonly<Record<string, string>> | undefined>;
 }
 
@@ -54,6 +69,55 @@ export function agentRequiresReplyAuthorityToken(agent: RegisteredAgent): boolea
   return required.some((entry) => entry.name === REPLY_AUTHORITY_BEARER_ENV);
 }
 
+export function agentSupportsOptionalReplyAuthorityToken(agent: RegisteredAgent): boolean {
+  if (agentRequiresReplyAuthorityToken(agent)) {
+    return false;
+  }
+  if (agent.skill.name === BROWSER_USE_AGENT_NAME) {
+    return true;
+  }
+  const optional = agent.skill.env?.optional ?? [];
+  return optional.some((entry) => entry.name === REPLY_AUTHORITY_TOKEN_FILE_ENV);
+}
+
+function getOptionalReplyAuthorityToolMode(
+  agent: RegisteredAgent,
+  toolName: string | undefined,
+  hasStaticKeysSource: boolean,
+): OptionalReplyAuthorityToolMode {
+  if (agent.skill.name !== BROWSER_USE_AGENT_NAME) {
+    return "best-effort";
+  }
+  if (!toolName) {
+    return "skip";
+  }
+  if (BROWSER_USE_REQUIRED_REPLY_AUTHORITY_TOOLS.has(toolName)) {
+    return "required";
+  }
+  if (BROWSER_USE_KEYS_ONLY_REPLY_AUTHORITY_TOOLS.has(toolName)) {
+    return hasStaticKeysSource ? "skip" : "required";
+  }
+  if (BROWSER_USE_BEST_EFFORT_REPLY_AUTHORITY_TOOLS.has(toolName)) {
+    return "best-effort";
+  }
+  return "skip";
+}
+
+async function isRollAccountSignedIn(
+  accountService: Pick<RollAccountService, "whoami">,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    const status = await accountService.whoami({
+      verifyRemote: false,
+      ...(signal ? { signal } : {}),
+    });
+    return status.signedIn;
+  } catch {
+    return false;
+  }
+}
+
 function hasConfiguredValue(value: string | undefined): boolean {
   if (value === undefined) {
     return false;
@@ -73,7 +137,9 @@ export async function resolveAgentRuntimeEnv(
         ? getAgentEnvFromAgentsConfig(options.agentsConfig, agent.skill.name)
         : undefined;
 
-  if (!agentRequiresReplyAuthorityToken(agent)) {
+  const requiresToken = agentRequiresReplyAuthorityToken(agent);
+  const supportsOptionalToken = agentSupportsOptionalReplyAuthorityToken(agent);
+  if (!requiresToken && !supportsOptionalToken) {
     return { env: baseEnv };
   }
 
@@ -89,22 +155,45 @@ export async function resolveAgentRuntimeEnv(
   }
 
   const accountService = options.accountService ?? getRollAccountService();
-  let signedIn = false;
-  try {
-    const status = await accountService.whoami({
-      verifyRemote: false,
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
-    signedIn = status.signedIn;
-  } catch {
-    signedIn = false;
+  const tokenProvider = options.tokenProvider ?? getRollReplyAuthorityTokenProvider();
+
+  if (supportsOptionalToken) {
+    const hasStaticKeysSource =
+      hasConfiguredValue(baseEnv?.[REPLY_AUTHORITY_KEYS_URL_ENV]) ||
+      hasConfiguredValue(processEnv[REPLY_AUTHORITY_KEYS_URL_ENV]) ||
+      hasConfiguredValue(baseEnv?.[REPLY_AUTHORITY_URL_ENV]) ||
+      hasConfiguredValue(processEnv[REPLY_AUTHORITY_URL_ENV]);
+    const env = { ...baseEnv, [REPLY_AUTHORITY_TOKEN_FILE_ENV]: tokenProvider.getTokenFilePath() };
+    return {
+      env,
+      async prepareToolCall(signal, toolName) {
+        const mode = getOptionalReplyAuthorityToolMode(agent, toolName, hasStaticKeysSource);
+        if (mode === "skip") {
+          return undefined;
+        }
+        const signedIn = await isRollAccountSignedIn(accountService, signal);
+        if (!signedIn) {
+          return undefined;
+        }
+        if (mode === "best-effort") {
+          try {
+            await tokenProvider.ensureToken(signal ? { signal } : undefined);
+          } catch {
+            // Optional pre-warm calls must not block generic or candidate-reading tools.
+          }
+          return undefined;
+        }
+        await tokenProvider.ensureToken(signal ? { signal } : undefined);
+        return undefined;
+      },
+    };
   }
 
+  const signedIn = await isRollAccountSignedIn(accountService, options.signal);
   if (!signedIn) {
     return { env: baseEnv };
   }
 
-  const tokenProvider = options.tokenProvider ?? getRollReplyAuthorityTokenProvider();
   const smartReply = agent.skill.name === "smart-reply-agent" && agent.transport.type === "stdio";
   const readsFile = agent.skill.env?.optional?.some(
     (entry) => entry.name === REPLY_AUTHORITY_TOKEN_FILE_ENV,
@@ -183,7 +272,7 @@ export function wrapClientWithToolCallPrep(
       const signal = requestOptions?.signal;
       const env = shouldSkipRuntimeReadinessForTool(params.name)
         ? undefined
-        : await prepareToolCall(signal);
+        : await prepareToolCall(signal, params.name);
       if (!env) return client.callTool(params, resultSchema, requestOptions);
 
       // An old smart-reply process only reads its startup environment. Do not replace

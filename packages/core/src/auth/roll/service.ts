@@ -1,8 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { hostname, homedir } from "node:os";
-import { resolve } from "node:path";
+import { hostname } from "node:os";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { z } from "zod/v4";
 import {
@@ -11,6 +10,7 @@ import {
   ROLL_CLI_CLIENT_ID,
   isLoopbackHostname,
   normalizeRollAuthIssuer,
+  resolveDefaultRollCredentialDirectory,
   resolveRollAuthIssuer,
 } from "./constants.ts";
 import { RollAccountError, isTemporaryRollAuthError, isTerminalRollAuthError } from "./errors.ts";
@@ -90,9 +90,7 @@ export class RollAccountService {
   constructor(options: RollAccountServiceOptions = {}) {
     this.store =
       options.store ??
-      new RollAccountCredentialStore(
-        options.directory ?? resolve(homedir(), ".roll-agent", "auth", "roll"),
-      );
+      new RollAccountCredentialStore(options.directory ?? resolveDefaultRollCredentialDirectory());
     this.fetch = options.fetch ?? globalThis.fetch;
     this.now = options.now ?? Date.now;
     this.openBrowser = options.openBrowser ?? openSystemBrowser;

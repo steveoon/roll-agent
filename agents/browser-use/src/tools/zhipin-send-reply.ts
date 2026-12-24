@@ -1,3 +1,4 @@
+import { resolveReplyAuthorityKeysUrl } from "@roll-agent/reply-authority-client";
 import { defineTool } from "@roll-agent/sdk";
 import type { AgentContext } from "@roll-agent/sdk";
 import { z } from "zod";
@@ -11,8 +12,9 @@ import type {
 import { rethrowStructuredToolError } from "../pages/zhipin/risk-page.ts";
 import { matchesRecruiterBinding } from "../pages/zhipin/recruiter-identity.ts";
 import { pickBestUsername } from "../pages/zhipin/username.ts";
-import { getReplyAuthorityKeysLoaded } from "../runtime-holder.ts";
+import { getReplyAuthorityKeysLoaded, setReplyAuthorityKeysLoaded } from "../runtime-holder.ts";
 import { recordZhipinMessageSentEvent } from "../recruitment-events/zhipin-events.ts";
+import { preloadReplyAuthorityKeys } from "../reply-authority/key-store.ts";
 import type { ReplyAuthorityEnvelopePayload } from "../reply-authority/schemas.ts";
 import {
   isReplyEnvelopeConsumed,
@@ -37,6 +39,9 @@ type NativeVisualActivitySessionLike = Pick<
 
 export type ZhipinSendReplyDeps = {
   readonly getReplyAuthorityKeysLoaded: typeof getReplyAuthorityKeysLoaded;
+  readonly setReplyAuthorityKeysLoaded: typeof setReplyAuthorityKeysLoaded;
+  readonly preloadReplyAuthorityKeys: typeof preloadReplyAuthorityKeys;
+  readonly resolveReplyAuthorityKeysUrl: typeof resolveReplyAuthorityKeysUrl;
   readonly openNativePagePort: typeof openZhipinNativePagePort;
   readonly createNativeVisualActivitySession: (
     page: ZhipinNativePagePort,
@@ -48,6 +53,9 @@ let zhipinSendReplyDepsOverride: Partial<ZhipinSendReplyDeps> | undefined;
 function getZhipinSendReplyDeps(): ZhipinSendReplyDeps {
   return {
     getReplyAuthorityKeysLoaded,
+    setReplyAuthorityKeysLoaded,
+    preloadReplyAuthorityKeys,
+    resolveReplyAuthorityKeysUrl,
     openNativePagePort: openZhipinNativePagePort,
     createNativeVisualActivitySession: (page) => new NativeVisualActivitySession(page),
     ...zhipinSendReplyDepsOverride,
@@ -130,11 +138,26 @@ export async function sendSignedZhipinReply(
   let sentMessage = "";
 
   if (!deps.getReplyAuthorityKeysLoaded()) {
-    const error =
-      "Reply Authority 公钥尚未成功预加载，当前无法发送签名回复。请检查启动日志、" +
-      "`REPLY_AUTHORITY_KEYS_URL` 配置，以及 `browser_status.replyAuthorityKeysLoaded`。";
-    ctx.logger.error(error);
-    return { success: false, sentMessage, error };
+    const keysUrl = deps.resolveReplyAuthorityKeysUrl();
+    if (!keysUrl) {
+      const error =
+        "Reply Authority 公钥尚未成功预加载，当前无法发送签名回复。请检查启动日志、" +
+        "`REPLY_AUTHORITY_KEYS_URL` 配置（或重新运行 `roll login`），以及 `browser_status.replyAuthorityKeysLoaded`。";
+      ctx.logger.error(error);
+      return { success: false, sentMessage, error };
+    }
+    try {
+      await deps.preloadReplyAuthorityKeys();
+      deps.setReplyAuthorityKeysLoaded(true);
+    } catch (preloadError) {
+      deps.setReplyAuthorityKeysLoaded(false);
+      const detail = preloadError instanceof Error ? preloadError.message : String(preloadError);
+      const error =
+        `Reply Authority 公钥按需加载失败，当前无法发送签名回复（${detail}）。` +
+        "请检查网络连接、`REPLY_AUTHORITY_KEYS_URL` 配置，以及 `browser_status.replyAuthorityKeysLoaded`。";
+      ctx.logger.error(error);
+      return { success: false, sentMessage, error };
+    }
   }
 
   try {

@@ -87,6 +87,7 @@ export type AgentRuntimeEnvInspection =
       readonly status: "verified";
       readonly toolName: DiagnosticToolName;
       readonly payload: AgentRuntimeEnvDiagnosticPayload;
+      readonly expectedEnv?: Readonly<Record<string, string>>;
     }
   | {
       readonly status: "unverified";

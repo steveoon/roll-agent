@@ -1,8 +1,23 @@
+import { homedir } from "node:os";
+import { resolve } from "node:path";
+
 export const DEFAULT_ROLL_AUTH_ISSUER = "https://roll.duliday.com" as const;
 export const ROLL_AUTH_ISSUER_ENV = "ROLL_AUTH_ISSUER" as const;
 export const ROLL_CLI_CLIENT_ID = "roll-cli" as const;
 export const ROLL_ACCESS_TOKEN_AUDIENCE = "roll-account" as const;
 export const ROLL_ACCOUNT_SCOPE = "openid profile offline_access" as const;
+export const ROLL_REPLY_AUTHORITY_TOKEN_FILENAME = "reply-authority-token.json" as const;
+
+export function resolveDefaultRollCredentialDirectory(homeDir: string = homedir()): string {
+  return resolve(homeDir, ".roll-agent", "auth", "roll");
+}
+
+export function resolveDefaultRollReplyAuthorityTokenFilePath(homeDir: string = homedir()): string {
+  return resolve(
+    resolveDefaultRollCredentialDirectory(homeDir),
+    ROLL_REPLY_AUTHORITY_TOKEN_FILENAME,
+  );
+}
 
 const LOOPBACK_IPV4_PATTERN = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u;
 

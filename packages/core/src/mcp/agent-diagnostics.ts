@@ -69,6 +69,7 @@ export async function inspectAgentRuntimeEnv(
       status: "verified",
       toolName: diagnosticTool,
       payload,
+      ...(agentEnv !== undefined ? { expectedEnv: agentEnv } : {}),
     };
   } catch (error) {
     return {

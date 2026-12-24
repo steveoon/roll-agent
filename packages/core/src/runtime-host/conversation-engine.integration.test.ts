@@ -1,6 +1,7 @@
 import { CHAT_ENGINE_SURFACES, createChatEngine, mapRuntimeSettings } from "./engine-factory.ts";
 
 import { CoreAgentHost, type CoreAgentHostOptions } from "./agent-host.ts";
+import { resolveDefaultRollReplyAuthorityTokenFilePath } from "../auth/roll/constants.ts";
 
 import {
   createProviderModel,
@@ -1060,89 +1061,104 @@ test("ConversationEngine prepareAgentRefresh 保持串行并即时报告 resourc
 });
 
 test("ConversationEngine ensures core-managed agents before connecting", async () => {
-  const config = rollConfigSchema.parse({
-    llm: {
-      defaultProvider: "mock",
-      defaultModel: "default-model",
-      providers: { mock: { apiKey: "test" } },
-    },
-    ask: {},
-    agents: {
-      dataDir: "/tmp/roll-engine-test",
-      env: {
-        "browser-use-agent": {
-          TEST_ENV: "1",
+  const originalBearer = process.env.REPLY_AUTHORITY_BEARER_TOKEN;
+  const originalTokenFile = process.env.REPLY_AUTHORITY_TOKEN_FILE;
+  delete process.env.REPLY_AUTHORITY_BEARER_TOKEN;
+  delete process.env.REPLY_AUTHORITY_TOKEN_FILE;
+  try {
+    const config = rollConfigSchema.parse({
+      llm: {
+        defaultProvider: "mock",
+        defaultModel: "default-model",
+        providers: { mock: { apiKey: "test" } },
+      },
+      ask: {},
+      agents: {
+        dataDir: "/tmp/roll-engine-test",
+        env: {
+          "browser-use-agent": {
+            TEST_ENV: "1",
+          },
         },
       },
-    },
-  });
-  const agent: RegisteredAgent = {
-    skill: { name: "browser-use-agent", description: "browser", metadata: {} },
-    transport: { type: "streamable-http", endpoint: "http://127.0.0.1:3100/mcp" },
-    runtime: {
-      ownership: "core-managed",
-      start: { command: "node", args: ["dist/index.js"] },
-      endpoint: { path: "/mcp", port: 3100 },
-    },
-    installPath: "/tmp/browser-use-agent",
-    registeredAt: "2026-06-17T00:00:00.000Z",
-    status: "stopped",
-    source: { type: "remote-manifest", endpoint: "https://agents.example/browser" },
-  };
-  const ensured: Array<{
-    readonly agentName: string;
-    readonly env: Readonly<Record<string, string>> | undefined;
-  }> = [];
-  const connected: string[] = [];
-  const clientManager = {
-    connect: async (agentName: string) => {
-      connected.push(agentName);
-      return {
-        listTools: async () => ({
-          tools: [
-            {
-              name: "inspect",
-              description: "inspect browser",
-              inputSchema: { type: "object", properties: {} },
-              annotations: { readOnlyHint: true, destructiveHint: false },
-            },
-          ],
-        }),
-      };
-    },
-    disconnectAll: async () => {},
-  } as unknown as McpClientManager;
-  const engine = createEngine({
-    config,
-    model: new MockLanguageModelV4({}),
-    agents: [agent],
-    skillLibrary: null,
-    clientManager,
-    ensureAgentReady: async (agent, env) => {
-      ensured.push({ agentName: agent.skill.name, env });
-    },
-  });
+    });
+    const agent: RegisteredAgent = {
+      skill: { name: "browser-use-agent", description: "browser", metadata: {} },
+      transport: { type: "streamable-http", endpoint: "http://127.0.0.1:3100/mcp" },
+      runtime: {
+        ownership: "core-managed",
+        start: { command: "node", args: ["dist/index.js"] },
+        endpoint: { path: "/mcp", port: 3100 },
+      },
+      installPath: "/tmp/browser-use-agent",
+      registeredAt: "2026-06-17T00:00:00.000Z",
+      status: "stopped",
+      source: { type: "remote-manifest", endpoint: "https://agents.example/browser" },
+    };
+    const ensured: Array<{
+      readonly agentName: string;
+      readonly env: Readonly<Record<string, string>> | undefined;
+    }> = [];
+    const connected: string[] = [];
+    const clientManager = {
+      connect: async (agentName: string) => {
+        connected.push(agentName);
+        return {
+          listTools: async () => ({
+            tools: [
+              {
+                name: "inspect",
+                description: "inspect browser",
+                inputSchema: { type: "object", properties: {} },
+                annotations: { readOnlyHint: true, destructiveHint: false },
+              },
+            ],
+          }),
+        };
+      },
+      disconnectAll: async () => {},
+    } as unknown as McpClientManager;
+    const engine = createEngine({
+      config,
+      model: new MockLanguageModelV4({}),
+      agents: [agent],
+      skillLibrary: null,
+      clientManager,
+      ensureAgentReady: async (agent, env) => {
+        ensured.push({ agentName: agent.skill.name, env });
+      },
+    });
 
-  const session = await engine.createSession();
+    const session = await engine.createSession();
 
-  assert.deepEqual(ensured, [
-    {
-      agentName: "browser-use-agent",
-      env: { TEST_ENV: "1", BROWSER_OPERATE_ENGINE: "sampling" },
-    },
-  ]);
-  assert.deepEqual(connected, ["browser-use-agent"]);
-  const capability = session
-    .getCapabilityManifest()
-    .tools.find((tool) => tool.id === "browser-use-agent__inspect");
-  assert.equal(capability?.source, "remote-manifest");
-  assert.equal(capability?.transport, "streamable-http");
-  assert.equal(capability?.runtimeOwnership, "core-managed");
-  assert.deepEqual(capability?.annotations, {
-    readOnlyHint: true,
-    destructiveHint: false,
-  });
-  await engine.dispose();
+    assert.deepEqual(ensured, [
+      {
+        agentName: "browser-use-agent",
+        env: {
+          TEST_ENV: "1",
+          BROWSER_OPERATE_ENGINE: "sampling",
+          REPLY_AUTHORITY_TOKEN_FILE: resolveDefaultRollReplyAuthorityTokenFilePath(),
+        },
+      },
+    ]);
+    assert.deepEqual(connected, ["browser-use-agent"]);
+    const capability = session
+      .getCapabilityManifest()
+      .tools.find((tool) => tool.id === "browser-use-agent__inspect");
+    assert.equal(capability?.source, "remote-manifest");
+    assert.equal(capability?.transport, "streamable-http");
+    assert.equal(capability?.runtimeOwnership, "core-managed");
+    assert.deepEqual(capability?.annotations, {
+      readOnlyHint: true,
+      destructiveHint: false,
+    });
+    await engine.dispose();
+  } finally {
+    if (originalBearer === undefined) delete process.env.REPLY_AUTHORITY_BEARER_TOKEN;
+    else process.env.REPLY_AUTHORITY_BEARER_TOKEN = originalBearer;
+    if (originalTokenFile === undefined) delete process.env.REPLY_AUTHORITY_TOKEN_FILE;
+    else process.env.REPLY_AUTHORITY_TOKEN_FILE = originalTokenFile;
+  }
 });
 
 test("ConversationEngine threads its providerOptions into sub-agent sampling connect calls", async () => {
