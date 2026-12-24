@@ -103,6 +103,36 @@ describe("ManagedAgentConnectionScope", () => {
     await assert.rejects(scope.disconnectAll(), /disconnect failed/u);
     assert.deepEqual(order, ["disconnect", "release"]);
   });
+
+  it("forwards expectedAuthScope for run/ask but omits it for diagnostics and browser-stop", async () => {
+    const seen: Array<{ holder: string; expectedAuthScope: string | undefined }> = [];
+    const acquireUsage: typeof acquireAgentUsageLease = async (_agent, _dataDir, _env, options) => {
+      seen.push({ holder: options.holderKind, expectedAuthScope: options.expectedAuthScope });
+      return makeLease(async () => {});
+    };
+    const makeManager = () =>
+      ({
+        connect: async () => ({}) as Client,
+        disconnectAll: async () => {},
+      }) as unknown as McpClientManager;
+
+    for (const holder of ["run", "diagnostics", "browser-stop"] as const) {
+      const scope = new ManagedAgentConnectionScope(
+        "/tmp/roll-managed-connection-test",
+        holder,
+        makeManager(),
+        acquireUsage,
+      );
+      await scope.connect(MANAGED_AGENT, { expectedAuthScope: "cli:1111111111111111" });
+      await scope.disconnectAll();
+    }
+
+    assert.deepEqual(seen, [
+      { holder: "run", expectedAuthScope: "cli:1111111111111111" },
+      { holder: "diagnostics", expectedAuthScope: undefined },
+      { holder: "browser-stop", expectedAuthScope: undefined },
+    ]);
+  });
 });
 
 const MANAGED_AGENT: RegisteredAgent = {

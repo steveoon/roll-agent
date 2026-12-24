@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { RollAccountError } from "../auth/roll/errors.ts";
+import { setHostAuthBridgeConfigForTests } from "../auth/roll/host-bridge.ts";
 import { discoverAgent } from "../registry/discovery.ts";
 import type { RegisteredAgent } from "../types/agent.ts";
 import {
@@ -302,4 +304,218 @@ test("browser-use-agent respects static bearer token and static keys URL overrid
   );
   await wrapped.callTool({ name: "zhipin_send_reply" });
   assert.deepEqual(events, ["call:zhipin_send_reply"]);
+});
+
+test("host auth bridge isolates browser-use-agent from CLI login, derives outbox db, and fails closed on session change", async () => {
+  const { skill } = discoverAgent(resolve(import.meta.dirname, "../../../../agents/browser-use"));
+  const browserAgent: RegisteredAgent = {
+    skill,
+    transport: { type: "streamable-http", endpoint: "http://127.0.0.1:4321/mcp" },
+    runtime: {
+      ownership: "core-managed",
+      start: { command: "node", args: ["dist/index.js"] },
+      endpoint: { path: "/mcp", port: 4321 },
+    },
+    installPath: process.cwd(),
+    status: "online",
+    registeredAt: "2026-12-24T00:00:00.000Z",
+  };
+
+  const desktopTokenFile = "/tmp/roll-desktop-auth/reply-authority-token.json";
+  let currentScope = "desktop:1111111111111111";
+  let currentSignedIn = true;
+  const events: string[] = [];
+
+  const resolved = await resolveAgentRuntimeEnv(browserAgent, {
+    processEnv: {},
+    accountService: {
+      whoami: async () => assert.fail("host bridge mode must never read CLI accountService"),
+    },
+    tokenProvider: {
+      getTokenFilePath: () => assert.fail("host bridge mode must never use CLI tokenProvider"),
+      ensureToken: async () => assert.fail("host bridge mode must never call CLI ensureToken"),
+    },
+    hostBridge: {
+      getStatus: async () => {
+        events.push("status");
+        return {
+          signedIn: currentSignedIn,
+          authScope: currentScope,
+          tokenFilePath: desktopTokenFile,
+        };
+      },
+      ensureToken: async () => {
+        events.push("exchange");
+        if (!currentSignedIn) {
+          throw new RollAccountError("login_required", "尚未登录 Roll Desktop 账号。", 401);
+        }
+        return {
+          tokenFilePath: desktopTokenFile,
+          accessToken: "desktop-jwt-1",
+          baseUrl: "https://reply-authority.duliday.com",
+          expiresAt: Date.now() + 600_000,
+          tenantIds: ["tenant-a"],
+          scopes: ["reply:generate"],
+          authScope: currentScope,
+          refreshed: true,
+        };
+      },
+    },
+  });
+
+  assert.equal(resolved.authScope, "desktop:1111111111111111");
+  assert.equal(resolved.env?.REPLY_AUTHORITY_TOKEN_FILE, desktopTokenFile);
+  assert.ok(
+    resolved.env?.REPLY_FEEDBACK_OUTBOX_DB_PATH?.startsWith(
+      resolve(dirname(desktopTokenFile), "reply-feedback-outbox-"),
+    ),
+  );
+  assert.deepEqual(events, ["status"]);
+  events.length = 0;
+
+  const wrapped = wrapClientWithToolCallPrep(
+    browserAgent,
+    {
+      async callTool({ name }) {
+        events.push(`call:${name}`);
+        return { content: [] };
+      },
+    },
+    resolved,
+  );
+
+  // Generic browser tool skips host exchange completely.
+  await wrapped.callTool({ name: "browser_snapshot" });
+  assert.deepEqual(events, ["call:browser_snapshot"]);
+  events.length = 0;
+
+  // Required tool refreshes via host bridge.
+  await wrapped.callTool({ name: "zhipin_generate_reply_preview" });
+  assert.deepEqual(events, ["exchange", "call:zhipin_generate_reply_preview"]);
+  events.length = 0;
+
+  // Desktop signs out -> required tool fails with login_required instead of falling back to CLI.
+  currentSignedIn = false;
+  await assert.rejects(
+    wrapped.callTool({ name: "zhipin_generate_reply_preview" }),
+    (error: unknown) => error instanceof RollAccountError && error.code === "login_required",
+  );
+  assert.deepEqual(events, ["exchange"]);
+  events.length = 0;
+
+  // Desktop switches to another user -> fails closed with session_changed on stale runtime.
+  currentSignedIn = true;
+  currentScope = "desktop:2222222222222222";
+  await assert.rejects(
+    wrapped.callTool({ name: "zhipin_generate_reply_preview" }),
+    (error: unknown) => error instanceof RollAccountError && error.code === "session_changed",
+  );
+});
+
+test("host auth bridge powers smart-reply-agent and rejects invalid captured bridge config without CLI fallback", async () => {
+  const { skill } = discoverAgent(resolve(import.meta.dirname, "../../../../agents/smart-reply"));
+  const agent = { ...legacyAgent, skill };
+  const desktopTokenFile = "/tmp/roll-desktop-auth/reply-authority-token.json";
+  const events: string[] = [];
+
+  const resolved = await resolveAgentRuntimeEnv(agent, {
+    processEnv: {},
+    accountService: {
+      whoami: async () => assert.fail("host bridge mode must never read CLI accountService"),
+    },
+    hostBridge: {
+      getStatus: async () => {
+        events.push("status");
+        return {
+          signedIn: false,
+          authScope: "desktop:signed-out",
+          tokenFilePath: desktopTokenFile,
+        };
+      },
+      ensureToken: async () => {
+        events.push("exchange");
+        return {
+          tokenFilePath: desktopTokenFile,
+          accessToken: "desktop-jwt-smart",
+          baseUrl: "https://reply-authority.duliday.com",
+          expiresAt: Date.now() + 600_000,
+          tenantIds: ["tenant-a"],
+          scopes: ["reply:generate"],
+          authScope: "desktop:1111111111111111",
+          refreshed: true,
+        };
+      },
+    },
+  });
+
+  // Discovery succeeds even before login; first real tool call exchanges via host bridge.
+  assert.deepEqual(resolved.env, { REPLY_AUTHORITY_TOKEN_FILE: desktopTokenFile });
+  assert.deepEqual(getAgentRuntimeIssues(agent, resolved), []);
+  assert.deepEqual(events, ["status"]);
+  events.length = 0;
+
+  const wrapped = wrapClientWithToolCallPrep(
+    agent,
+    {
+      async callTool({ name }) {
+        events.push(`call:${name}`);
+        return { content: [] };
+      },
+    },
+    resolved,
+  );
+  await wrapped.callTool({ name: "generate_reply" });
+  assert.deepEqual(events, ["exchange", "call:generate_reply"]);
+
+  // Signed-in smart-reply session fails closed if desktop switches account mid-session.
+  const signedInResolved = await resolveAgentRuntimeEnv(agent, {
+    processEnv: {},
+    hostBridge: {
+      getStatus: async () => ({
+        signedIn: true,
+        authScope: "desktop:1111111111111111",
+        tokenFilePath: desktopTokenFile,
+      }),
+      ensureToken: async () => ({
+        tokenFilePath: desktopTokenFile,
+        accessToken: "desktop-jwt-switched",
+        baseUrl: "https://reply-authority.duliday.com",
+        expiresAt: Date.now() + 600_000,
+        tenantIds: ["tenant-b"],
+        scopes: ["reply:generate"],
+        authScope: "desktop:2222222222222222",
+        refreshed: true,
+      }),
+    },
+  });
+  const switchedWrapped = wrapClientWithToolCallPrep(
+    agent,
+    {
+      async callTool() {
+        return { content: [] };
+      },
+    },
+    signedInResolved,
+  );
+  await assert.rejects(
+    switchedWrapped.callTool({ name: "generate_reply" }),
+    (error: unknown) => error instanceof RollAccountError && error.code === "session_changed",
+  );
+
+  // Invalid captured host auth bridge must fail closed instead of falling back to CLI.
+  try {
+    setHostAuthBridgeConfigForTests(
+      new RollAccountError("host_auth_bridge_invalid", "invalid bridge"),
+    );
+    await assert.rejects(
+      resolveAgentRuntimeEnv(agent, {
+        processEnv: {},
+        accountService: signedIn,
+      }),
+      (error: unknown) =>
+        error instanceof RollAccountError && error.code === "host_auth_bridge_invalid",
+    );
+  } finally {
+    setHostAuthBridgeConfigForTests(undefined);
+  }
 });

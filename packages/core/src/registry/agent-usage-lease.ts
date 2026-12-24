@@ -225,6 +225,31 @@ export class AgentUsageLeaseStateError extends Error {
   }
 }
 
+export class AgentAuthScopeConflictError extends Error {
+  readonly code = "agent_auth_scope_conflict" as const;
+  readonly agentName: string;
+  readonly currentAuthScope: string | undefined;
+  readonly expectedAuthScope: string;
+  readonly blockers: readonly AgentUsageBlocker[];
+  readonly runtimePid: number | undefined;
+
+  constructor(options: {
+    readonly agentName: string;
+    readonly currentAuthScope: string | undefined;
+    readonly expectedAuthScope: string;
+    readonly blockers: readonly AgentUsageBlocker[];
+    readonly runtimePid?: number;
+  }) {
+    super(formatAgentAuthScopeConflictMessage(options));
+    this.name = "AgentAuthScopeConflictError";
+    this.agentName = options.agentName;
+    this.currentAuthScope = options.currentAuthScope;
+    this.expectedAuthScope = options.expectedAuthScope;
+    this.blockers = options.blockers;
+    this.runtimePid = options.runtimePid;
+  }
+}
+
 export class AgentUsageStopRecoveryError extends Error {
   readonly code = "agent_usage_stop_recovery_blocked" as const;
   readonly inspection: Extract<
@@ -257,6 +282,7 @@ export async function acquireAgentUsageLease(
     readonly startIfStopped: boolean;
     readonly waitUntilReady?: boolean;
     readonly lifecycleLockTimeoutMs?: number;
+    readonly expectedAuthScope?: string;
     readonly signal?: AbortSignal;
   },
 ): Promise<AgentUsageLease | undefined> {
@@ -275,6 +301,31 @@ export async function acquireAgentUsageLease(
   try {
     options.signal?.throwIfAborted();
     let runtime = readVerifiedManagedAgentRuntime(dataDir, agent.skill.name);
+    if (
+      runtime !== undefined &&
+      options.expectedAuthScope !== undefined &&
+      runtime.authScope !== options.expectedAuthScope
+    ) {
+      const reconciled = reconcileLeaseFiles(dataDir, agent.skill.name, runtime.identity);
+      const hasUsageOrBlockers =
+        reconciled.activeRecords.length > 0 || reconciled.blockers.length > 0;
+      if (hasUsageOrBlockers || !options.startIfStopped) {
+        throw new AgentAuthScopeConflictError({
+          agentName: agent.skill.name,
+          currentAuthScope: runtime.authScope,
+          expectedAuthScope: options.expectedAuthScope,
+          blockers: reconciled.blockers,
+          runtimePid: runtime.identity.pid,
+        });
+      }
+      await stopAgentGracefully(dataDir, agent.skill.name, {
+        expectedIdentity: runtime.identity,
+        lifecycleLock,
+      });
+      options.signal?.throwIfAborted();
+      runtime = undefined;
+    }
+
     if (runtime === undefined) {
       const reconciled = reconcileLeaseFiles(dataDir, agent.skill.name, undefined);
       if (reconciled.blockers.length > 0) {
@@ -289,6 +340,9 @@ export async function acquireAgentUsageLease(
       startAgent(agent, dataDir, env, {
         lifecycleLock,
         retention: MANAGED_AGENT_RUNTIME_RETENTIONS.leaseBound,
+        ...(options.expectedAuthScope !== undefined
+          ? { authScope: options.expectedAuthScope }
+          : {}),
       });
       startedAgentForLease = true;
       runtime = readVerifiedManagedAgentRuntime(dataDir, agent.skill.name);
@@ -1114,6 +1168,39 @@ function randomRetryDelayMs(): number {
   return (
     MIN_LIFECYCLE_LOCK_RETRY_MS +
     Math.floor(Math.random() * (MAX_LIFECYCLE_LOCK_RETRY_MS - MIN_LIFECYCLE_LOCK_RETRY_MS + 1))
+  );
+}
+
+function formatAgentAuthScopeConflictMessage(options: {
+  readonly agentName: string;
+  readonly currentAuthScope: string | undefined;
+  readonly expectedAuthScope: string;
+  readonly blockers: readonly AgentUsageBlocker[];
+  readonly runtimePid?: number;
+}): string {
+  const pidNote = options.runtimePid === undefined ? "" : `（PID ${String(options.runtimePid)}）`;
+  if (options.blockers.length > 0) {
+    const details = options.blockers.map((blocker) => {
+      if (blocker.kind === "invalid") {
+        return `  - 无法安全解析租约文件 ${blocker.filePath}`;
+      }
+      const status = blocker.kind === "active" ? "活动" : "身份不可验证";
+      return (
+        `  - ${status} ${blocker.holderKind}，PID ${String(blocker.pid)}，` +
+        `自 ${blocker.acquiredAt}`
+      );
+    });
+    return [
+      `Agent "${options.agentName}" 当前正被另一个 Roll 账号或宿主会话占用${pidNote}，已拒绝复用以防止跨账号串票。`,
+      ...details,
+      "请先结束另一端的 Roll 会话后再重试。",
+    ].join("\n");
+  }
+
+  return (
+    `Agent "${options.agentName}" 当前运行实例属于不同的 Roll 账号或宿主身份${pidNote}，` +
+    `已拒绝复用以防止跨账号串票。请先运行 \`roll agent stop ${options.agentName}\` ` +
+    `并重新执行 \`roll agent start ${options.agentName}\` 后重试。`
   );
 }
 

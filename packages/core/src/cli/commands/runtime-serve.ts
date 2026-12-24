@@ -2,6 +2,7 @@ import { defineCommand } from "citty";
 import { resolve } from "node:path";
 import { captureDesktopBrowserBridgeConfigFromEnv } from "@roll-agent/runtime/desktop-browser";
 import { startPerfSpan } from "@roll-agent/runtime/perf-trace";
+import { captureHostAuthBridgeConfigFromEnv } from "../../auth/roll/host-bridge.ts";
 import { loadConfig } from "../../config/loader.ts";
 import { loadRuntimeConfig, resolveRuntimeConfigContext } from "../../config/runtime-context.ts";
 import { log } from "../utils/output.ts";
@@ -33,6 +34,7 @@ export default defineCommand({
   },
   async run({ args }) {
     captureDesktopBrowserBridgeConfigFromEnv();
+    captureHostAuthBridgeConfigFromEnv();
     if (!args.stdio) {
       log.error("当前仅支持 stdio transport；请使用 `roll runtime serve --stdio`");
       process.exitCode = 1;

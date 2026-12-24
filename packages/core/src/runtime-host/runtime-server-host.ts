@@ -4,6 +4,10 @@ import {
   stripDesktopBrowserBridgeEnv,
 } from "@roll-agent/runtime/desktop-browser";
 import { emitPerfTrace, startPerfSpan } from "@roll-agent/runtime/perf-trace";
+import {
+  captureHostAuthBridgeConfigFromEnv,
+  stripHostAuthBridgeEnv,
+} from "../auth/roll/host-bridge.ts";
 import type { RuntimeConfigContext } from "../config/runtime-context.ts";
 import type { RollConfig } from "../config/schema.ts";
 import { prepareLmStudioRuntime } from "../llm/lmstudio.ts";
@@ -39,7 +43,7 @@ export function shutdownSignalExitCode(signal: ChatEngineShutdownSignal): number
 }
 
 export function createChatCliScope(): ChatCliScope {
-  const env = { ...stripDesktopBrowserBridgeEnv(process.env) };
+  const env = { ...stripHostAuthBridgeEnv(stripDesktopBrowserBridgeEnv(process.env)) };
   try {
     const shim = installCurrentCliShim({ env });
     return { env, dispose: () => shim.dispose() };
@@ -57,6 +61,7 @@ export async function runServer(
   readBoundConfig?: () => RollConfig,
 ): Promise<void> {
   captureDesktopBrowserBridgeConfigFromEnv();
+  captureHostAuthBridgeConfigFromEnv();
   captureSessionLibraryBinding();
   const startupConfig = config;
   const llmSpan = startPerfSpan("runtime.serve.llmResolve");

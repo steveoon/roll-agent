@@ -18,7 +18,9 @@ import {
   getRollCoreVersion,
   inspectManagedAgentRuntime,
   probeAgentEndpoint,
+  promoteManagedAgentRuntimeToPersistent,
   readVerifiedManagedAgentRuntime,
+  startAgent,
   stopAgent,
   stopAgentGracefully,
   waitForAgentReady,
@@ -27,6 +29,7 @@ import {
   type ManagedAgentRuntimeIdentity,
 } from "./process-manager.ts";
 import { resolveDefaultRollReplyAuthorityTokenFilePath } from "../auth/roll/constants.ts";
+import { setHostAuthBridgeConfigForTests } from "../auth/roll/host-bridge.ts";
 
 describe("managed Agent readiness cancellation", () => {
   it("passes the shared signal and remaining budget to MCP connect/listTools, then disconnects", async () => {
@@ -613,5 +616,80 @@ describe("withDefaultManagedAgentEnv", () => {
     };
     const env = withDefaultManagedAgentEnv(stdioAgent, {});
     assert.equal(env["REPLY_AUTHORITY_TOKEN_FILE"], undefined);
+  });
+
+  it("never falls back to CLI token file when host auth bridge is active", () => {
+    const agent = createCoreManagedAgent("http://127.0.0.1:4321/mcp");
+    try {
+      setHostAuthBridgeConfigForTests({
+        bridgeUrl: "http://127.0.0.1:54321",
+        authToken: "secret",
+      });
+      const env = withDefaultManagedAgentEnv(agent, { PATH: "/usr/bin" });
+      assert.equal(env["REPLY_AUTHORITY_TOKEN_FILE"], undefined);
+    } finally {
+      setHostAuthBridgeConfigForTests(undefined);
+    }
+  });
+});
+
+describe("managed agent authScope sidecar and bridge env scrubbing", () => {
+  it("persists and preserves authScope across promotion and strips host auth bridge env on spawn", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "roll-pm-authscope-"));
+    const dumpPath = join(dataDir, "child-env.json");
+    const agent: RegisteredAgent = {
+      ...createCoreManagedAgent("http://127.0.0.1:4329/mcp"),
+      runtime: {
+        ownership: "core-managed",
+        start: {
+          command: process.execPath,
+          args: [
+            "-e",
+            `require("node:fs").writeFileSync(${JSON.stringify(dumpPath)}, JSON.stringify(process.env));` +
+              "process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1000);",
+          ],
+        },
+        endpoint: { path: "/mcp", port: 4329 },
+      },
+      installPath: dataDir,
+    };
+
+    try {
+      const pid = startAgent(
+        agent,
+        dataDir,
+        {
+          ROLL_HOST_AUTH_BRIDGE_URL: "http://127.0.0.1:55555",
+          ROLL_HOST_AUTH_BRIDGE_TOKEN: "must-not-leak",
+          REPLY_AUTHORITY_TOKEN_FILE: "/tmp/desktop/token.json",
+        },
+        {
+          retention: "lease-bound",
+          authScope: "desktop:abcdef0123456789",
+        },
+      );
+      assert.ok(pid > 0);
+
+      const verified = readVerifiedManagedAgentRuntime(dataDir, agent.skill.name);
+      assert.equal(verified?.authScope, "desktop:abcdef0123456789");
+
+      assert.equal(promoteManagedAgentRuntimeToPersistent(dataDir, agent.skill.name), true);
+      const promoted = readVerifiedManagedAgentRuntime(dataDir, agent.skill.name);
+      assert.equal(promoted?.retention, "persistent");
+      assert.equal(promoted?.authScope, "desktop:abcdef0123456789");
+
+      const deadline = Date.now() + 5_000;
+      while (!existsSync(dumpPath) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+      assert.equal(existsSync(dumpPath), true);
+      const childEnv = JSON.parse(readFileSync(dumpPath, "utf8")) as Record<string, string>;
+      assert.equal(childEnv["ROLL_HOST_AUTH_BRIDGE_URL"], undefined);
+      assert.equal(childEnv["ROLL_HOST_AUTH_BRIDGE_TOKEN"], undefined);
+      assert.equal(childEnv["REPLY_AUTHORITY_TOKEN_FILE"], "/tmp/desktop/token.json");
+    } finally {
+      await stopAgentGracefully(dataDir, agent.skill.name).catch(() => {});
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });

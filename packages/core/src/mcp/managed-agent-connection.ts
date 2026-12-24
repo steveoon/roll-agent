@@ -9,6 +9,10 @@ import { resolveTransportWithDevSpawnSpec } from "../registry/dev-spawn.ts";
 import type { RegisteredAgent } from "../types/agent.ts";
 import { McpClientManager, type ConnectOptions } from "./client-manager.ts";
 
+export interface ManagedAgentConnectOptions extends ConnectOptions {
+  readonly expectedAuthScope?: string;
+}
+
 /**
  * Binds short-lived MCP connections to cross-process Agent usage leases.
  *
@@ -36,7 +40,7 @@ export class ManagedAgentConnectionScope {
     this.acquireUsageLease = acquireUsageLease;
   }
 
-  async connect(agent: RegisteredAgent, options: ConnectOptions = {}): Promise<Client> {
+  async connect(agent: RegisteredAgent, options: ManagedAgentConnectOptions = {}): Promise<Client> {
     if (this.closing) {
       throw new Error("Managed Agent connection scope is closing.");
     }
@@ -54,14 +58,21 @@ export class ManagedAgentConnectionScope {
     }
   }
 
-  private async connectOnce(agent: RegisteredAgent, options: ConnectOptions): Promise<Client> {
+  private async connectOnce(
+    agent: RegisteredAgent,
+    options: ManagedAgentConnectOptions,
+  ): Promise<Client> {
+    const { expectedAuthScope, ...connectOptions } = options;
+    const enforceAuthScope =
+      this.holderKind !== "diagnostics" && this.holderKind !== "browser-stop";
     const existingLease = this.leases.get(agent.skill.name);
     const acquiredLease =
       existingLease === undefined
-        ? await this.acquireUsageLease(agent, this.dataDir, options.env, {
+        ? await this.acquireUsageLease(agent, this.dataDir, connectOptions.env, {
             holderKind: this.holderKind,
             startIfStopped: false,
             waitUntilReady: false,
+            ...(enforceAuthScope && expectedAuthScope !== undefined ? { expectedAuthScope } : {}),
           })
         : undefined;
 
@@ -70,7 +81,7 @@ export class ManagedAgentConnectionScope {
         agent.skill.name,
         resolveTransportWithDevSpawnSpec(agent),
         agent.installPath,
-        options,
+        connectOptions,
       );
       if (acquiredLease !== undefined) {
         this.leases.set(agent.skill.name, acquiredLease);

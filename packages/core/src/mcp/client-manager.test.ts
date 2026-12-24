@@ -103,6 +103,27 @@ describe("buildStdioChildEnv", () => {
       delete process.env["ROLL_DESKTOP_BROWSER_BRIDGE_TOKEN"];
     }
   });
+
+  it("strips ROLL_HOST_AUTH_BRIDGE_* from inherited and explicit stdio agent env", () => {
+    process.env["ROLL_HOST_AUTH_BRIDGE_URL"] = "http://127.0.0.1:41234";
+    process.env["ROLL_HOST_AUTH_BRIDGE_TOKEN"] = "secret-parent";
+    try {
+      const env = buildStdioChildEnv({
+        ROLL_HOST_AUTH_BRIDGE_URL: "http://127.0.0.1:49999",
+        roll_host_auth_bridge_token: "secret-child",
+        ROLL_HOST_AUTH_BRIDGE_EXTRA: "secret-extra",
+        SAFE_AGENT_KEY: "keep-me",
+      });
+
+      assert.equal(env["ROLL_HOST_AUTH_BRIDGE_URL"], undefined);
+      assert.equal(env["roll_host_auth_bridge_token"], undefined);
+      assert.equal(env["ROLL_HOST_AUTH_BRIDGE_EXTRA"], undefined);
+      assert.equal(env["SAFE_AGENT_KEY"], "keep-me");
+    } finally {
+      delete process.env["ROLL_HOST_AUTH_BRIDGE_URL"];
+      delete process.env["ROLL_HOST_AUTH_BRIDGE_TOKEN"];
+    }
+  });
 });
 
 describe("shouldSuppressStdioChildStderrLine", () => {

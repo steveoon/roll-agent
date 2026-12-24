@@ -77,6 +77,7 @@ export type AcquireAgentUsage = (
   agent: RegisteredAgent,
   env: Readonly<Record<string, string>> | undefined,
   signal?: AbortSignal,
+  authScope?: string,
 ) => Promise<AgentUsageLease | undefined>;
 
 export interface CoreAgentHostOptions {
@@ -256,6 +257,7 @@ async function ensureCoreManagedAgentReady(
   dataDir: string,
   env: Readonly<Record<string, string>> | undefined,
   signal?: AbortSignal,
+  authScope?: string,
 ): Promise<void> {
   throwIfAborted(signal);
   if (agent.runtime.ownership !== "core-managed") {
@@ -263,7 +265,7 @@ async function ensureCoreManagedAgentReady(
   }
 
   if (getAgentPid(dataDir, agent.skill.name) === undefined) {
-    startAgent(agent, dataDir, env);
+    startAgent(agent, dataDir, env, authScope !== undefined ? { authScope } : {});
   }
   await waitForAgentReady(agent, { ...(signal ? { signal } : {}) });
 }
@@ -311,7 +313,8 @@ export class CoreAgentHost implements AgentHost {
             await options.ensureAgentReady?.(agent, env, signal);
             return undefined;
           }
-        : (agent, env, signal) => this.acquireDefaultAgentUsage(agent, env, signal));
+        : (agent, env, signal, authScope) =>
+            this.acquireDefaultAgentUsage(agent, env, signal, authScope));
   }
 
   private getClientManager(): Promise<Pick<McpClientManager, "connectScoped">> {
@@ -368,14 +371,16 @@ export class CoreAgentHost implements AgentHost {
     agent: RegisteredAgent,
     env: Readonly<Record<string, string>> | undefined,
     signal?: AbortSignal,
+    authScope?: string,
   ): Promise<AgentUsageLease | undefined> {
     const lease = await acquireAgentUsageLease(agent, this.config.agents.dataDir, env, {
       holderKind: "chat",
       startIfStopped: true,
+      ...(authScope !== undefined ? { expectedAuthScope: authScope } : {}),
       ...(signal ? { signal } : {}),
     });
     if (lease !== undefined) return lease;
-    await ensureCoreManagedAgentReady(agent, this.config.agents.dataDir, env, signal);
+    await ensureCoreManagedAgentReady(agent, this.config.agents.dataDir, env, signal, authScope);
     return undefined;
   }
 
@@ -517,7 +522,7 @@ export class CoreAgentHost implements AgentHost {
     try {
       acquiredLease = this.agentUsageLeases.has(agent.skill.name)
         ? undefined
-        : await this.acquireAgentUsage(agent, env, options.signal);
+        : await this.acquireAgentUsage(agent, env, options.signal, resolvedEnv.authScope);
       this.assertOpen(options.signal);
       throwIfDeadlineExpired(options.deadlineAt);
       const sampling = this.sampling;
