@@ -632,7 +632,11 @@ export default defineCommand({
           ...(summary.status === "ok"
             ? {}
             : {
-                fix: `在 \`roll.config.yaml\` 的 \`agents.env.${agent.skill.name}\` 或 shell 环境中配置缺失变量`,
+                fix:
+                  runtimeInspection.status === "unverified" &&
+                  runtimeInspection.reason === "reply-authority-unavailable"
+                    ? "检查 Roll 登录状态、回复授权权限及网络连接后重试"
+                    : `在 \`roll.config.yaml\` 的 \`agents.env.${agent.skill.name}\` 或 shell 环境中配置缺失变量`,
               }),
         });
 

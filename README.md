@@ -116,6 +116,8 @@ roll skills list
 
 从静态授权切换时，检查 `agents.env` 和 Roll 启动环境：显式的 `REPLY_AUTHORITY_BEARER_TOKEN` 或 `REPLY_AUTHORITY_TOKEN_FILE` 会停用自动换票，`REPLY_AUTHORITY_URL` 和 `REPLY_AUTHORITY_KEYS_URL` 会覆盖默认地址。若其他 Agent 仍需静态凭据，先改为仅在其 `agents.env` 下引用独立命名的变量，再移除共享覆盖并重新启动相关进程。
 
+`roll doctor` 会检查 Smart Reply 的授权配置：单独使用静态 Bearer 时，缺少 `REPLY_AUTHORITY_URL` 会报错；登录后的自动换票失败则会告警，请先检查登录状态、业务权限和网络连接，无需改填静态凭据。
+
 ### 3. 运行与编排
 
 升级到包含统一账号登录的 4.x 版本后，`chat`、`ask`、`run` 和 `schedule add/run-now/resume` 需要登录 Roll 账号。已有模型 API Key 或 ChatGPT 订阅授权仍用于模型调用，两种登录相互独立。

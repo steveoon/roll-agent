@@ -53,6 +53,7 @@ type OptionalReplyAuthorityToolMode = "skip" | "best-effort" | "required";
 export interface ResolvedAgentRuntimeEnv {
   readonly env: Readonly<Record<string, string>> | undefined;
   readonly authScope?: string;
+  readonly staticAuthIssue?: AskRuntimeIssue;
   /** Only legacy stdio agents need a fresh process when their startup token changes. */
   readonly prepareToolCall?: (
     signal?: AbortSignal,
@@ -321,14 +322,32 @@ export async function resolveAgentRuntimeEnv(
   }
 
   const processEnv = options.processEnv ?? process.env;
-  const hasStaticToken =
+  const hasStaticBearer =
     hasConfiguredValue(baseEnv?.[REPLY_AUTHORITY_BEARER_ENV]) ||
+    hasConfiguredValue(processEnv[REPLY_AUTHORITY_BEARER_ENV]);
+  const hasStaticFile =
     hasConfiguredValue(baseEnv?.[REPLY_AUTHORITY_TOKEN_FILE_ENV]) ||
-    hasConfiguredValue(processEnv[REPLY_AUTHORITY_BEARER_ENV]) ||
     hasConfiguredValue(processEnv[REPLY_AUTHORITY_TOKEN_FILE_ENV]);
 
-  if (hasStaticToken) {
-    return { env: baseEnv, authScope: STATIC_AUTH_SCOPE };
+  if (hasStaticBearer || hasStaticFile) {
+    const resolved = { env: baseEnv, authScope: STATIC_AUTH_SCOPE };
+    // A ticket file can provide its own base URL. A standalone bearer cannot.
+    if (
+      agent.skill.name === "smart-reply-agent" &&
+      !hasStaticFile &&
+      !hasConfiguredValue(baseEnv?.[REPLY_AUTHORITY_URL_ENV] ?? processEnv[REPLY_AUTHORITY_URL_ENV])
+    ) {
+      return {
+        ...resolved,
+        staticAuthIssue: {
+          category: "env",
+          code: "missing_required_env",
+          name: REPLY_AUTHORITY_URL_ENV,
+          message: "使用静态 Bearer 授权时必须配置 REPLY_AUTHORITY_URL。",
+        },
+      };
+    }
+    return resolved;
   }
 
   if (options.hostBridge !== undefined || hasHostAuthBridgeConfig()) {
@@ -464,6 +483,10 @@ export function getAgentRuntimeIssues(
   const name = agent.skill.name;
   const report = inspectAgentEnvRequirements(name, agent.skill.env, { [name]: resolved.env ?? {} });
   const missing = getMissingAgentEnvRuntimeIssues(report);
+  const issue = resolved.staticAuthIssue;
+  if (issue && !missing.some((item) => item.name === issue.name)) {
+    return [...missing, issue];
+  }
   // These two values are supplied together by the account provider at call time.
   return resolved.prepareToolCall
     ? missing.filter(
@@ -476,15 +499,17 @@ export function getAgentRuntimeIssues(
 export function wrapClientWithToolCallPrep(
   agent: RegisteredAgent,
   client: Pick<Client, "callTool">,
-  { prepareToolCall }: ResolvedAgentRuntimeEnv,
+  { prepareToolCall, staticAuthIssue }: ResolvedAgentRuntimeEnv,
 ): Pick<Client, "callTool"> {
-  if (!prepareToolCall) return client;
+  if (!prepareToolCall && !staticAuthIssue) return client;
   return {
     async callTool(params, resultSchema, requestOptions) {
+      if (shouldSkipRuntimeReadinessForTool(params.name)) {
+        return client.callTool(params, resultSchema, requestOptions);
+      }
+      if (staticAuthIssue) throw new Error(staticAuthIssue.message);
       const signal = requestOptions?.signal;
-      const env = shouldSkipRuntimeReadinessForTool(params.name)
-        ? undefined
-        : await prepareToolCall(signal, params.name);
+      const env = await prepareToolCall?.(signal, params.name);
       if (!env) return client.callTool(params, resultSchema, requestOptions);
 
       // An old smart-reply process only reads its startup environment. Do not replace
