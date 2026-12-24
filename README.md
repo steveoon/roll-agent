@@ -114,6 +114,8 @@ roll skills list
 
 使用 Core 4.1.0+ 托管 Smart Reply 1.3.26+ 或 Browser Use 1.1.0+ 时，登录有相应权限的 Roll 账号即可使用回复授权，无需填写服务地址、令牌或验签公钥地址。`roll ui` 中的「回复授权（高级）」用于自定义部署。
 
+原地升级 Smart Reply 或 Browser Use 后，重新打开配置向导或刷新配置台即可读取安装目录中的环境变量声明，无需重新注册。`roll config explain`、`roll agent info` 和 `roll doctor` 也使用这份声明。远端清单、安装文件缺失或声明无法解析时，仍使用注册时的记录。此操作不会改写注册表或切换授权方式。
+
 从静态授权切换时，检查 `agents.env` 和 Roll 启动环境：显式的 `REPLY_AUTHORITY_BEARER_TOKEN` 或 `REPLY_AUTHORITY_TOKEN_FILE` 会停用自动换票，`REPLY_AUTHORITY_URL` 和 `REPLY_AUTHORITY_KEYS_URL` 会覆盖默认地址。若其他 Agent 仍需静态凭据，先改为仅在其 `agents.env` 下引用独立命名的变量，再移除共享覆盖并重新启动相关进程。
 
 `roll doctor` 会检查 Smart Reply 的授权配置：单独使用静态 Bearer 时，缺少 `REPLY_AUTHORITY_URL` 会报错；登录后的自动换票失败则会告警，请先检查登录状态、业务权限和网络连接，无需改填静态凭据。

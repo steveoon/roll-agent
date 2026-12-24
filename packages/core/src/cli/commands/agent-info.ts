@@ -17,6 +17,7 @@ import {
   getAgentLocation,
   inferAgentSourceType,
 } from "../../registry/source.ts";
+import { withCurrentReplyEnv } from "../../registry/discovery.ts";
 import { AgentStore } from "../../registry/store.ts";
 
 export default defineCommand({
@@ -27,14 +28,15 @@ export default defineCommand({
   async run({ args }) {
     const { agentsConfig } = loadAgentsConfig();
     const store = new AgentStore(agentsConfig.dataDir);
-    const agent = store.findByName(args.name);
+    const registered = store.findByName(args.name);
 
-    if (!agent) {
+    if (!registered) {
       console.error(`✗ Agent "${args.name}" 未找到`);
       process.exitCode = 1;
       return;
     }
 
+    const agent = withCurrentReplyEnv(registered);
     console.log(`名称:     ${agent.skill.name}`);
     console.log(`描述:     ${agent.skill.description}`);
     console.log(`状态:     ${agent.status}`);

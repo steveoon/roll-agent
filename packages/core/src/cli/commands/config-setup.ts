@@ -20,6 +20,7 @@ import {
 import { inspectAgentEnvRequirements, type AgentEnvCheckItem } from "../../config/helpers.ts";
 import { decodeFromYaml } from "../../config/key-codec.ts";
 import { loadAgentsConfig, type LoadConfigOptions } from "../../config/loader.ts";
+import { withCurrentReplyEnv } from "../../registry/discovery.ts";
 import { AgentStore } from "../../registry/store.ts";
 import type { RegisteredAgent } from "../../types/agent.ts";
 import {
@@ -375,7 +376,8 @@ export async function setupAgentEnv(
   const context = readConfigDocumentContext();
   const { agentsConfig } = loadAgentsConfig();
   const store = new AgentStore(agentsConfig.dataDir);
-  const agent = await resolveAgentWithEnv(store.list(), agentNameArg, prompts);
+  const agents = store.list().map(withCurrentReplyEnv);
+  const agent = await resolveAgentWithEnv(agents, agentNameArg, prompts);
   const report = inspectAgentEnvRequirements(agent.skill.name, agent.skill.env, agentsConfig.env);
   if (!report) {
     throw new Error(`Agent "${agent.skill.name}" 未声明环境变量需求。`);

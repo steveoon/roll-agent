@@ -1,6 +1,7 @@
 import { getAgentEnvFromAgentsConfig, inspectAgentEnvRequirements } from "../../config/helpers.ts";
 import { loadAgentsConfig } from "../../config/loader.ts";
 import { normalizeUserPath } from "../../config/key-codec.ts";
+import { withCurrentReplyEnv } from "../../registry/discovery.ts";
 import { AgentStore } from "../../registry/store.ts";
 import {
   findConfigGuidance,
@@ -62,11 +63,12 @@ function tryExplainAgentEnv(path: string): string | undefined {
   const envName = parts[3];
   const { agentsConfig } = loadAgentsConfig();
   const store = new AgentStore(agentsConfig.dataDir);
-  const agent = store.findByName(agentName);
-  if (!agent) {
+  const registered = store.findByName(agentName);
+  if (!registered) {
     return `Agent 环境变量\n\nAgent "${agentName}" 未注册。\n配置向导: roll config setup agent ${agentName}`;
   }
 
+  const agent = withCurrentReplyEnv(registered);
   const declarations = flattenAgentEnvDeclarations(agent.skill.env);
   if (declarations.length === 0) {
     return `Agent 环境变量\n\nAgent "${agentName}" 未声明环境变量需求。`;

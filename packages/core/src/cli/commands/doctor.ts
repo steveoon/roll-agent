@@ -53,6 +53,7 @@ import {
   cleanupOrphanAgentRuntimeMetadata,
   inspectManagedAgentRuntime,
 } from "../../registry/process-manager.ts";
+import { withCurrentReplyEnv } from "../../registry/discovery.ts";
 import { AgentStore } from "../../registry/store.ts";
 import type { BrowserConfig } from "../../config/schema.ts";
 import {
@@ -503,7 +504,7 @@ export default defineCommand({
 
       // 5. 已注册 Agent
       const store = new AgentStore(fullConfig.dataDir);
-      const agents = store.list();
+      const agents = store.list().map(withCurrentReplyEnv);
       checks.push({
         name: "已注册 Agent",
         status: agents.length > 0 ? "ok" : "warn",

@@ -18,6 +18,7 @@ import {
   type AgentLifecycleBaseline,
   type AgentLifecycleInspection,
 } from "../registry/agent-lifecycle.ts";
+import { withCurrentReplyEnv } from "../registry/discovery.ts";
 import { AgentStore } from "../registry/store.ts";
 import type { RegisteredAgent } from "../types/agent.ts";
 import type {
@@ -295,7 +296,7 @@ function loadAgentContext(configPath: string): AgentContext {
 
   let agents: readonly RegisteredAgent[] = [];
   try {
-    agents = new AgentStore(dataDir).list();
+    agents = new AgentStore(dataDir).list().map(withCurrentReplyEnv);
   } catch {
     // Status/catalog remain available with an empty registry while the config is being repaired.
   }
