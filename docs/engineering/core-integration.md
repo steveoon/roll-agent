@@ -90,6 +90,13 @@ citty 子命令通过动态 `import()` 懒加载，CLI 启动不会加载所有�
 - `packages/core` 构建会通过 `scripts/build-runtime-serve-bundle.mjs` 生成 `dist/runtime-serve/entry.mjs`（esbuild ESM + `splitting: true` 按需拆分 `mcp/client-manager` chunk，并自动生成 `dist/runtime-serve/THIRD_PARTY_NOTICES.txt`）。
 - `bin/roll.js` 仅在参数严格匹配 `runtime serve --stdio`（白名单参数，不含 `--help`/`-h`/`--version`）且产物存在时短路加载该入口；设置 `ROLL_DISABLE_RUNTIME_BUNDLE=1` 可强制回退至标准 `dist/cli/index.js` 做对照或紧急回退。
 
+### 宿主认证桥接（`ROLL_HOST_AUTH_BRIDGE_*`）与 `authScope` 隔离
+
+- 宿主应用（如 Roll Desktop）启动 `roll runtime serve --stdio` 时，可通过 `ROLL_HOST_AUTH_BRIDGE_URL`（仅限 loopback `127.0.0.1` / `localhost` / `::1`）与随机进程秘钥 `ROLL_HOST_AUTH_BRIDGE_TOKEN` 提供本机私有认证桥接（`GET /v1/auth/status`、`POST /v1/auth/reply-authority/exchange`）。
+- Core 在启动最早阶段将桥接凭据捕获至私有内存并立即擦除所有 `ROLL_HOST_AUTH_BRIDGE_*` 环境变量，同时在 spawn 子 Agent 与 shell 子进程前再次 strip，避免凭据泄露。
+- 宿主认证桥接启用（含配置非法锁定错误态）时，Core 严禁回退读取 CLI 的 `~/.roll-agent/auth/roll/session.json`；显式静态 `REPLY_AUTHORITY_BEARER_TOKEN` / `REPLY_AUTHORITY_TOKEN_FILE` 配置仍保持最高优先级。
+- `core-managed` 的动态票据 Agent（如 `browser-use-agent`）在 `runtime.json` sidecar 中记录脱敏非敏感 `authScope`（如 `cli:<hash>`、`desktop:<hash>`、`static`），并在已登录宿主模式下按 `authScope` 隔离 `REPLY_FEEDBACK_OUTBOX_DB_PATH`：同 `authScope` 直接复用；异 `authScope` 且空闲时，交互式会话自动优雅重启切换身份；异 `authScope` 且存在活跃租约时一律 Fail-Closed 拒绝复用，防止跨账号串票与内存草稿泄露。
+
 ### Windows 原生进程身份模块
 
 - `packages/core` 构建会通过 `scripts/build-win32-process-identity.mjs` 将纯 C Win32 N-API v3 模块复制到 `dist/native/win32-{x64,arm64}/process-identity.node`（进程内直接调用 `GetProcessTimes`，输出与 PowerShell `.NET` 逐位一致的 `pst-v2`/`pst-v1` token）。

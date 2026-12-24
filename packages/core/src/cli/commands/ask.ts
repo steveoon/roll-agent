@@ -217,6 +217,9 @@ export default defineCommand({
       const client = await connectionScope.connect(agent, {
         ...toSamplingConnectOptions(samplingCall),
         ...(agentEnv ? { env: agentEnv } : {}),
+        ...(resolvedEnv.authScope !== undefined
+          ? { expectedAuthScope: resolvedEnv.authScope }
+          : {}),
       });
       const tools = normalizeListedTools((await client.listTools()).tools, {
         onSchemaIssue: (issue) => log.warn(formatToolSchemaIssue(agent.skill.name, issue)),

@@ -28,6 +28,12 @@ import { omitScheduleInvocationEnv } from "../scheduler-host/paths.ts";
 import { resolveCorePackageRoot } from "../execution-environment/package-root.ts";
 import { loadMcpClientManager } from "../mcp/load-client-manager.ts";
 import { resolveDefaultRollReplyAuthorityTokenFilePath } from "../auth/roll/constants.ts";
+import { resolveCliManagedAgentAuthScope } from "../auth/roll/auth-scope.ts";
+import {
+  hasHostAuthBridgeConfig,
+  isValidAuthScope,
+  stripHostAuthBridgeEnv,
+} from "../auth/roll/host-bridge.ts";
 import { hasUnresolvedEnvPlaceholder } from "../config/helpers.ts";
 
 const LEGACY_RUNTIME_SIDECAR_SCHEMA_VERSION = 2 as const;
@@ -121,11 +127,13 @@ export interface ManagedAgentRuntimeSidecar extends ManagedAgentRuntimeIdentity 
   readonly coreVersion: string;
   readonly retention: ManagedAgentRuntimeRetention;
   readonly endpoint?: string;
+  readonly authScope?: string;
 }
 
 export interface VerifiedManagedAgentRuntime {
   readonly identity: ManagedAgentRuntimeIdentity;
   readonly retention: ManagedAgentRuntimeRetention;
+  readonly authScope?: string;
 }
 
 export interface ManagedAgentRuntimeIssue {
@@ -225,11 +233,15 @@ export function writeAgentRuntimeSidecar(
   pid: number,
   options: {
     readonly retention?: ManagedAgentRuntimeRetention;
+    readonly authScope?: string;
   } = {},
 ): void {
   const processStartToken = readProcessStartToken(pid);
   if (processStartToken === undefined) {
     throw new AgentRuntimeIdentityError(agent.skill.name, pid, "无法读取 OS 进程启动身份");
+  }
+  if (options.authScope !== undefined && !isValidAuthScope(options.authScope)) {
+    throw new Error(`Invalid managed agent authScope: "${options.authScope}"`);
   }
   const sidecarPath = runtimeSidecarPath(dataDir, agent.skill.name);
   const sidecarDir = dirname(sidecarPath);
@@ -246,6 +258,7 @@ export function writeAgentRuntimeSidecar(
     startedAt: new Date().toISOString(),
     retention: options.retention ?? MANAGED_AGENT_RUNTIME_RETENTIONS.persistent,
     ...(agent.transport.type === "streamable-http" ? { endpoint: agent.transport.endpoint } : {}),
+    ...(options.authScope !== undefined ? { authScope: options.authScope } : {}),
   };
   writeFileSync(sidecarPath, `${JSON.stringify(sidecar, null, 2)}\n`, "utf-8");
 }
@@ -521,6 +534,7 @@ export function startAgent(
   options: {
     readonly lifecycleLock?: AgentLifecycleLock;
     readonly retention?: ManagedAgentRuntimeRetention;
+    readonly authScope?: string;
   } = {},
 ): number {
   const resolvedLock = resolveAgentLifecycleLock(dataDir, agent.skill.name, options.lifecycleLock);
@@ -530,6 +544,7 @@ export function startAgent(
       dataDir,
       env,
       options.retention ?? MANAGED_AGENT_RUNTIME_RETENTIONS.persistent,
+      options.authScope,
     );
   } finally {
     if (resolvedLock.acquired) resolvedLock.lock.release();
@@ -564,6 +579,9 @@ export function withDefaultManagedAgentEnv(
   if (!supportsManagedReplyAuthorityTokenFile(agent)) {
     return mergedEnv;
   }
+  if (hasHostAuthBridgeConfig()) {
+    return mergedEnv;
+  }
   if (
     hasConfiguredEnvValue(mergedEnv[REPLY_AUTHORITY_BEARER_ENV]) ||
     hasConfiguredEnvValue(mergedEnv[REPLY_AUTHORITY_TOKEN_FILE_ENV])
@@ -581,6 +599,7 @@ function startAgentUnlocked(
   dataDir: string,
   env?: Readonly<Record<string, string>>,
   retention: ManagedAgentRuntimeRetention = MANAGED_AGENT_RUNTIME_RETENTIONS.persistent,
+  explicitAuthScope?: string,
 ): number {
   if (agent.transport.type === "streamable-http" && agent.runtime.ownership !== "core-managed") {
     throw new Error(
@@ -594,14 +613,21 @@ function startAgentUnlocked(
     throw new Error(`Agent "${agent.skill.name}" 已在运行 (PID: ${String(existingPid)})`);
   }
 
+  const sanitizedEnv = stripHostAuthBridgeEnv(
+    stripDesktopBrowserBridgeEnv(omitScheduleInvocationEnv({ ...process.env, ...(env ?? {}) })),
+  );
+  const effectiveEnv = withDefaultManagedAgentEnv(agent, sanitizedEnv);
+  const effectiveAuthScope =
+    explicitAuthScope ??
+    (supportsManagedReplyAuthorityTokenFile(agent) && !hasHostAuthBridgeConfig()
+      ? resolveCliManagedAgentAuthScope(effectiveEnv)
+      : undefined);
+
   const spawnSpec = resolveSpawnSpec(agent);
   const invocation = getExecutionEnvironment().resolveCommand(
     spawnSpec.command,
     spawnSpec.args ?? [],
-    withDefaultManagedAgentEnv(
-      agent,
-      stripDesktopBrowserBridgeEnv(omitScheduleInvocationEnv({ ...process.env, ...(env ?? {}) })),
-    ),
+    effectiveEnv,
   );
   const logPath = getAgentLogPath(dataDir, agent.skill.name);
   const logDir = dirname(logPath);
@@ -631,7 +657,10 @@ function startAgentUnlocked(
   }
   try {
     writeFileSync(pidFile, String(child.pid), "utf-8");
-    writeAgentRuntimeSidecar(agent, dataDir, child.pid, { retention });
+    writeAgentRuntimeSidecar(agent, dataDir, child.pid, {
+      retention,
+      ...(effectiveAuthScope !== undefined ? { authScope: effectiveAuthScope } : {}),
+    });
   } catch (err) {
     try {
       // This handle belongs to the process returned by this exact spawn operation; do not fall
@@ -798,7 +827,11 @@ export function readVerifiedManagedAgentRuntime(
   if (sidecar === undefined || sidecar === "invalid") {
     throw new AgentRuntimeIdentityError(agentName, pid, "runtime sidecar 无法读取");
   }
-  return { identity, retention: sidecar.retention };
+  return {
+    identity,
+    retention: sidecar.retention,
+    ...(sidecar.authScope !== undefined ? { authScope: sidecar.authScope } : {}),
+  };
 }
 
 export function promoteManagedAgentRuntimeToPersistent(
@@ -1185,6 +1218,13 @@ function parseManagedAgentRuntimeSidecar(value: unknown): ManagedAgentRuntimeSid
     return undefined;
   }
 
+  if (
+    value.authScope !== undefined &&
+    (typeof value.authScope !== "string" || !isValidAuthScope(value.authScope))
+  ) {
+    return undefined;
+  }
+
   const retention =
     value.schemaVersion === LEGACY_RUNTIME_SIDECAR_SCHEMA_VERSION
       ? MANAGED_AGENT_RUNTIME_RETENTIONS.persistent
@@ -1202,6 +1242,7 @@ function parseManagedAgentRuntimeSidecar(value: unknown): ManagedAgentRuntimeSid
     startedAt: value.startedAt,
     retention,
     ...(typeof value.endpoint === "string" ? { endpoint: value.endpoint } : {}),
+    ...(typeof value.authScope === "string" ? { authScope: value.authScope } : {}),
   };
 }
 

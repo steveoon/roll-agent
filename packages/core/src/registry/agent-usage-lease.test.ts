@@ -22,6 +22,7 @@ import { describe, it, mock } from "node:test";
 import { McpClientManager } from "../mcp/client-manager.ts";
 import {
   AGENT_USAGE_STOP_RECOVERY_STATUSES,
+  AgentAuthScopeConflictError,
   AgentUsageBusyError,
   AgentUsageStopRecoveryError,
   acquireAgentUsageLease,
@@ -723,6 +724,99 @@ describe("Agent usage leases", () => {
       assert.equal(after.retention, MANAGED_AGENT_RUNTIME_RETENTIONS.persistent);
     } finally {
       await cleanupRuntimeFixture(fixture);
+    }
+  });
+
+  it("reuses matching authScope, restarts idle mismatched runtime when startIfStopped=true, and fails closed when busy or startIfStopped=false", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "roll-authscope-lease-"));
+    const agent = createColdStartAgent(dataDir);
+    const scopeA = "desktop:aaaaaaaaaaaaaaaa";
+    const scopeB = "desktop:bbbbbbbbbbbbbbbb";
+    const scopeCli = "cli:cccccccccccccccc";
+
+    try {
+      // 1. Cold start with scopeA.
+      const leaseA1 = await acquireAgentUsageLease(agent, dataDir, undefined, {
+        holderKind: "chat",
+        startIfStopped: true,
+        waitUntilReady: false,
+        expectedAuthScope: scopeA,
+      });
+      assert.ok(leaseA1);
+      const pidA = leaseA1.runtimeIdentity.pid;
+      assert.equal(readVerifiedManagedAgentRuntime(dataDir, agent.skill.name)?.authScope, scopeA);
+
+      // 2. Matching scopeA reuses the exact same running process.
+      const leaseA2 = await acquireAgentUsageLease(agent, dataDir, undefined, {
+        holderKind: "chat",
+        startIfStopped: true,
+        waitUntilReady: false,
+        expectedAuthScope: scopeA,
+      });
+      assert.ok(leaseA2);
+      assert.equal(leaseA2.runtimeIdentity.pid, pidA);
+
+      // 3. Active lease held by scopeA -> scopeB must fail closed and keep scopeA alive.
+      await assert.rejects(
+        acquireAgentUsageLease(agent, dataDir, undefined, {
+          holderKind: "chat",
+          startIfStopped: true,
+          waitUntilReady: false,
+          expectedAuthScope: scopeB,
+        }),
+        (error: unknown) =>
+          error instanceof AgentAuthScopeConflictError &&
+          error.currentAuthScope === scopeA &&
+          error.expectedAuthScope === scopeB &&
+          error.blockers.length >= 2,
+      );
+      assert.equal(readVerifiedManagedAgentRuntime(dataDir, agent.skill.name)?.identity.pid, pidA);
+
+      // 4. Diagnostics (no expectedAuthScope) can still attach while scopeA is active.
+      const diagLease = await acquireAgentUsageLease(agent, dataDir, undefined, {
+        holderKind: "diagnostics",
+        startIfStopped: false,
+        waitUntilReady: false,
+      });
+      assert.ok(diagLease);
+      await diagLease.release();
+
+      // 5. Promote to persistent and release all leases so runtime is idle under scopeA.
+      assert.equal(promoteManagedAgentRuntimeToPersistent(dataDir, agent.skill.name), true);
+      await leaseA1.release();
+      await leaseA2.release();
+      assert.equal(readVerifiedManagedAgentRuntime(dataDir, agent.skill.name)?.identity.pid, pidA);
+
+      // 6. Idle mismatch with startIfStopped=false (run/ask) rejects with clear restart error.
+      await assert.rejects(
+        acquireAgentUsageLease(agent, dataDir, undefined, {
+          holderKind: "run",
+          startIfStopped: false,
+          waitUntilReady: false,
+          expectedAuthScope: scopeCli,
+        }),
+        (error: unknown) =>
+          error instanceof AgentAuthScopeConflictError &&
+          error.blockers.length === 0 &&
+          /roll agent stop/.test(error.message),
+      );
+      assert.equal(readVerifiedManagedAgentRuntime(dataDir, agent.skill.name)?.identity.pid, pidA);
+
+      // 7. Idle mismatch with startIfStopped=true (chat/runtime serve) gracefully restarts to scopeB.
+      const leaseB = await acquireAgentUsageLease(agent, dataDir, undefined, {
+        holderKind: "chat",
+        startIfStopped: true,
+        waitUntilReady: false,
+        expectedAuthScope: scopeB,
+      });
+      assert.ok(leaseB);
+      assert.notEqual(leaseB.runtimeIdentity.pid, pidA);
+      assert.equal(readVerifiedManagedAgentRuntime(dataDir, agent.skill.name)?.authScope, scopeB);
+      await leaseB.release();
+      assert.equal(readVerifiedManagedAgentRuntime(dataDir, agent.skill.name), undefined);
+    } finally {
+      await stopAgentGracefully(dataDir, agent.skill.name).catch(() => {});
+      rmSync(dataDir, { recursive: true, force: true });
     }
   });
 });
