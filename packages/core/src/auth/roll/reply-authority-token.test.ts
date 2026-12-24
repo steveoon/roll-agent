@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { RollAccountError } from "./errors.ts";
 import { RollReplyAuthorityTokenProvider } from "./reply-authority-token.ts";
+import { RollAccountService } from "./service.ts";
+import { seedTestRollAccountSession } from "./session.e2e-harness.ts";
 
 test("exchanges, caches with 0600 permissions, refreshes inside lead window, and clears on demand", async () => {
   const dir = mkdtempSync(join(tmpdir(), "roll-ra-token-"));
@@ -13,22 +15,16 @@ test("exchanges, caches with 0600 permissions, refreshes inside lead window, and
     let exchangeCalls = 0;
 
     const provider = new RollReplyAuthorityTokenProvider({
-      directory: dir,
       now: () => nowMs,
-      auth: {
-        getIssuer: () => "https://roll.duliday.com",
-        getCredentialDirectory: () => dir,
-        getAccessToken: async () => "roll-access-token",
-        whoami: async () => ({
-          signedIn: true,
-          user: { id: "a90a8ff7-f463-4629-8a65-ad97c4034313" },
-        }),
-      },
+      auth: new RollAccountService({
+        directory: dirname(seedTestRollAccountSession(dir)),
+        issuer: "https://roll.duliday.com",
+      }),
       fetch: async (input, init) => {
         exchangeCalls += 1;
         assert.equal(String(input), "https://roll.duliday.com/api/tokens/exchange");
         const headers = new Headers(init?.headers);
-        assert.equal(headers.get("authorization"), "Bearer roll-access-token");
+        assert.equal(headers.get("authorization"), "Bearer test-access-token");
         assert.deepEqual(JSON.parse(String(init?.body)), { audience: "reply-authority" });
 
         return new Response(
@@ -84,17 +80,11 @@ test("maps 403 NO_REPLY_AUTHORITY_GRANT clearly and falls back to non-expired ca
     let mode: "ok" | "no_grant" | "offline" = "no_grant";
 
     const provider = new RollReplyAuthorityTokenProvider({
-      directory: dir,
       now: () => nowMs,
-      auth: {
-        getIssuer: () => "https://roll.duliday.com",
-        getCredentialDirectory: () => dir,
-        getAccessToken: async () => "roll-access-token",
-        whoami: async () => ({
-          signedIn: true,
-          user: { id: "a90a8ff7-f463-4629-8a65-ad97c4034313" },
-        }),
-      },
+      auth: new RollAccountService({
+        directory: dirname(seedTestRollAccountSession(dir)),
+        issuer: "https://roll.duliday.com",
+      }),
       fetch: async () => {
         if (mode === "no_grant") {
           return new Response(

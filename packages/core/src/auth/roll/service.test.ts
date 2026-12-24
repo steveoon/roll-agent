@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import test from "node:test";
 import { exportJWK, SignJWT } from "jose";
 import { normalizeRollAuthIssuer } from "./constants.ts";
 import { RollAccountError } from "./errors.ts";
+import { RollReplyAuthorityTokenProvider } from "./reply-authority-token.ts";
 import { RollAccountService } from "./service.ts";
 import { RollAccountCredentialStore } from "./storage.ts";
 
@@ -253,6 +254,66 @@ test("serializes concurrent refreshes via cross-process lock, supports offline f
     assert.equal(fx.store.read(), undefined);
   } finally {
     fx.cleanup();
+  }
+});
+
+test("whoami discards an earlier account's response after another login", async (t) => {
+  const fx = createFixture();
+  t.after(fx.cleanup);
+  const next = createFixture();
+  t.after(next.cleanup);
+  await next.seedSession();
+  const replacement = next.store.read();
+  assert.ok(replacement);
+  for (const status of [200, 401, 400]) {
+    await fx.seedSession();
+    const service = new RollAccountService({
+      store: fx.store,
+      issuer: ISSUER,
+      fetch: async (input, init) => {
+        if (String(input).endsWith("/userinfo")) {
+          await fx.store.withLock(() => fx.store.save(replacement));
+          if (status !== 200) return Response.json({ error: "invalid_grant" }, { status });
+        }
+        return fx.fakeFetch(input, init);
+      },
+    });
+
+    assert.equal((await service.whoami()).user?.id, next.user.id);
+    assert.equal(fx.getRefreshCount(), 0);
+    assert.deepEqual(fx.store.read(), replacement);
+  }
+});
+
+test("an exchange completing after logout or a new login cannot recreate the old ticket", async (t) => {
+  const fx = createFixture();
+  t.after(fx.cleanup);
+  const auth = new RollAccountService({ store: fx.store, issuer: ISSUER, fetch: fx.fakeFetch });
+  for (const action of ["logout", "login"]) {
+    await fx.seedSession();
+    const provider = new RollReplyAuthorityTokenProvider({
+      auth,
+      fetch: async () => {
+        if (action === "logout") {
+          await auth.logout();
+        } else {
+          // A fresh login as the same user must also invalidate the in-flight request.
+          await fx.store.withLock(fx.seedSession);
+        }
+        return Response.json({
+          tokenType: "Bearer",
+          accessToken: "old-ticket",
+          expiresIn: 600,
+          expiresAt: new Date(fx.getNow() + 600_000).toISOString(),
+          audience: "reply-authority",
+          baseUrl: "https://ra.test",
+          tenantIds: ["test"],
+          scopes: [],
+        });
+      },
+    });
+    await assert.rejects(provider.ensureToken(), { code: "session_changed" });
+    assert.equal(existsSync(provider.getTokenFilePath()), false);
   }
 });
 

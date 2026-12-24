@@ -5,11 +5,10 @@ import { defineCommand } from "citty";
 import { ensureRollCliAuthenticated, reportRollCliAuthDenied } from "../../auth/roll/cli-gate.ts";
 import { loadConfig } from "../../config/loader.ts";
 import {
-  type AgentEnvCheckReport,
-  getMissingAgentEnvRuntimeIssues,
-  inspectAgentEnvRequirements,
-} from "../../config/helpers.ts";
-import { resolveAgentRuntimeEnv } from "../../mcp/agent-runtime-env.ts";
+  getAgentRuntimeIssues,
+  resolveAgentRuntimeEnv,
+  wrapClientWithToolCallPrep,
+} from "../../mcp/agent-runtime-env.ts";
 import { AgentStore } from "../../registry/store.ts";
 import { apiSamplingThinkingLevel } from "../../llm/thinking-levels.ts";
 import { ManagedAgentConnectionScope } from "../../mcp/managed-agent-connection.ts";
@@ -36,6 +35,7 @@ import {
 import { log, redactToolArgsForLog } from "../utils/output.ts";
 import { shouldSkipRuntimeReadinessForTool } from "../../config/runtime-env.ts";
 import type { AgentTool, RegisteredAgent } from "../../types/agent.ts";
+import type { AskRuntimeIssue } from "../../types/ask.ts";
 import type { RollConfig } from "../../config/schema.ts";
 
 export default defineCommand({
@@ -76,6 +76,10 @@ export default defineCommand({
     const authGate = await ensureRollCliAuthenticated({ commandName: "roll run" });
     if (!authGate.ok) {
       reportRollCliAuthDenied(authGate);
+      if (args.json) {
+        const failure = { ok: false, error: authGate.message, code: authGate.reason };
+        console.log(JSON.stringify(failure, null, 2));
+      }
       process.exitCode = 1;
       return;
     }
@@ -210,10 +214,9 @@ export interface RunBatchItem {
 
 interface ConnectedAgent {
   readonly agent: RegisteredAgent;
-  readonly client: Client;
+  readonly client: Pick<Client, "callTool">;
   readonly tools: readonly AgentTool[];
-  readonly envReport: AgentEnvCheckReport | undefined;
-  readonly refreshBeforeToolCall?: (signal?: AbortSignal) => Promise<void>;
+  readonly runtimeIssues: readonly AskRuntimeIssue[];
 }
 
 interface RunToolCallOptions {
@@ -616,7 +619,10 @@ async function getConnectedAgent(options: RunToolCallOptions): Promise<Connected
   }
 
   log.info(`连接 Agent "${agent.skill.name}"...`);
-  const resolvedEnv = await resolveAgentRuntimeEnv(agent, { config: options.config });
+  const resolvedEnv = await resolveAgentRuntimeEnv(agent, {
+    config: options.config,
+    toolName: options.item.tool,
+  });
   const agentEnv = resolvedEnv.env;
   const client = await options.connectionScope.connect(agent, {
     ...toSamplingConnectOptions(options.samplingCall),
@@ -626,19 +632,11 @@ async function getConnectedAgent(options: RunToolCallOptions): Promise<Connected
     onSchemaIssue: (issue) => log.warn(formatToolSchemaIssue(agent.skill.name, issue)),
     onAppOutputIssue: (issue) => log.warn(formatAppOutputDiscoveryIssue(agent.skill.name, issue)),
   });
-  const effectiveEnvMap =
-    agentEnv !== undefined
-      ? { ...options.config.agents.env, [agent.skill.name]: agentEnv }
-      : options.config.agents.env;
-  const envReport = inspectAgentEnvRequirements(agent.skill.name, agent.skill.env, effectiveEnvMap);
   const connectedAgent: ConnectedAgent = {
     agent,
-    client,
+    client: wrapClientWithToolCallPrep(agent, client, resolvedEnv),
     tools,
-    envReport,
-    ...(resolvedEnv.refreshBeforeToolCall === undefined
-      ? {}
-      : { refreshBeforeToolCall: resolvedEnv.refreshBeforeToolCall }),
+    runtimeIssues: getAgentRuntimeIssues(agent, resolvedEnv),
   };
   options.agentConnections.set(options.item.agent, connectedAgent);
   return connectedAgent;
@@ -668,7 +666,7 @@ async function runToolCall(options: RunToolCallOptions): Promise<RunToolResult> 
 
     const runtimeIssues = shouldSkipRuntimeReadinessForTool(targetTool.name)
       ? []
-      : getMissingAgentEnvRuntimeIssues(connectedAgent.envReport);
+      : connectedAgent.runtimeIssues;
     const preflightResult = preflightToolCall(targetTool, options.item.input, {
       runtimeIssues,
     });
@@ -687,7 +685,6 @@ async function runToolCall(options: RunToolCallOptions): Promise<RunToolResult> 
 
     log.info(`调用 ${connectedAgent.agent.skill.name}.${options.item.tool}`);
     log.debug(`调用参数: ${JSON.stringify(redactToolArgsForLog(options.item.input))}`);
-    await connectedAgent.refreshBeforeToolCall?.();
     const result = await callListedAgentTool(connectedAgent.client, targetTool, options.item.input);
     if (isToolErrorResult(result, targetTool.appOutput)) {
       return { ...base, ok: false, error: "tool 返回 isError=true", result };

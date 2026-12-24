@@ -496,6 +496,7 @@ function resolveRequestTimeoutMs(configuredTimeoutMs: number | undefined): numbe
 
 const ReplyAuthorityTokenFileSchema = z.object({
   accessToken: z.string().min(1),
+  baseUrl: z.url().optional(),
   expiresAt: z.union([z.number().positive(), z.string().min(1)]).optional(),
 });
 
@@ -512,7 +513,7 @@ function parseTokenFileExpiryMs(raw: number | string | undefined): number | unde
 
 const MAX_TOKEN_FILE_BYTES = 64 * 1024;
 
-function readBearerTokenFromFile(filePath: string): string {
+function readTokenFile(filePath: string): z.infer<typeof ReplyAuthorityTokenFileSchema> {
   let rawText: string;
   try {
     const stat = lstatSync(filePath);
@@ -535,7 +536,7 @@ function readBearerTokenFromFile(filePath: string): string {
 
   const parsed = ReplyAuthorityTokenFileSchema.safeParse(parsedJson);
   if (!parsed.success) {
-    throw new Error("REPLY_AUTHORITY_TOKEN_FILE 缺少有效的 accessToken。");
+    throw new Error("REPLY_AUTHORITY_TOKEN_FILE 票据格式无效。");
   }
 
   const expiresAtMs = parseTokenFileExpiryMs(parsed.data.expiresAt);
@@ -545,34 +546,22 @@ function readBearerTokenFromFile(filePath: string): string {
     );
   }
 
-  return parsed.data.accessToken;
-}
-
-function getRequiredEnv(name: "REPLY_AUTHORITY_URL" | "REPLY_AUTHORITY_BEARER_TOKEN"): string {
-  const value = process.env[name]?.trim();
-  if (!value) {
-    throw new Error(`${name} 未配置，无法调用 Reply Authority Service。`);
-  }
-  return value;
-}
-
-function resolveBearerToken(explicitBearerToken: string | undefined): string {
-  if (explicitBearerToken !== undefined) {
-    return explicitBearerToken;
-  }
-  const tokenFile = process.env.REPLY_AUTHORITY_TOKEN_FILE?.trim();
-  if (tokenFile) {
-    return readBearerTokenFromFile(tokenFile);
-  }
-  return getRequiredEnv("REPLY_AUTHORITY_BEARER_TOKEN");
+  return parsed.data;
 }
 
 function loadReplyAuthorityConfig(config?: ReplyAuthorityConfig): ResolvedReplyAuthorityConfig {
-  return {
-    baseUrl: config?.baseUrl ?? getRequiredEnv("REPLY_AUTHORITY_URL"),
-    bearerToken: resolveBearerToken(config?.bearerToken),
-    timeoutMs: resolveRequestTimeoutMs(config?.timeoutMs),
-  };
+  const path = process.env.REPLY_AUTHORITY_TOKEN_FILE?.trim();
+  const ticket = path && config?.bearerToken === undefined ? readTokenFile(path) : undefined;
+  const baseUrl = config?.baseUrl ?? (process.env.REPLY_AUTHORITY_URL?.trim() || ticket?.baseUrl);
+  if (!baseUrl) {
+    throw new Error("REPLY_AUTHORITY_URL 未配置，无法调用 Reply Authority Service。");
+  }
+  const bearerToken =
+    config?.bearerToken ?? ticket?.accessToken ?? process.env.REPLY_AUTHORITY_BEARER_TOKEN?.trim();
+  if (!bearerToken) {
+    throw new Error("REPLY_AUTHORITY_BEARER_TOKEN 未配置，无法调用 Reply Authority Service。");
+  }
+  return { baseUrl, bearerToken, timeoutMs: resolveRequestTimeoutMs(config?.timeoutMs) };
 }
 
 function buildEndpoint(baseUrl: string, pathname: string): string {

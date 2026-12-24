@@ -10,7 +10,7 @@ export const ASK_RESULT_STATUSES = [
 ] as const;
 export type AskResultStatus = (typeof ASK_RESULT_STATUSES)[number];
 
-export const ASK_FAILURE_STAGES = ["route", "connect", "execute"] as const;
+export const ASK_FAILURE_STAGES = ["auth", "route", "connect", "execute"] as const;
 export type AskFailureStage = (typeof ASK_FAILURE_STAGES)[number];
 
 export {

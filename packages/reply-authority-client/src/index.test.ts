@@ -890,53 +890,57 @@ describe("@roll-agent/reply-authority-client", () => {
     assert.equal((capturedBody as { readonly stream?: unknown } | undefined)?.stream, true);
   });
 
-  it("reads dynamically refreshed tokens from REPLY_AUTHORITY_TOKEN_FILE and rejects expired files", async () => {
+  it("reads each ticket and its URL together while respecting explicit overrides", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ra-client-token-file-"));
     try {
       const tokenPath = join(dir, "token.json");
-      process.env.REPLY_AUTHORITY_URL = "https://reply-authority.duliday.com";
+      process.env.REPLY_AUTHORITY_URL = "https://env.test";
       delete process.env.REPLY_AUTHORITY_BEARER_TOKEN;
       process.env.REPLY_AUTHORITY_TOKEN_FILE = tokenPath;
 
-      const observedAuth: Array<string | null> = [];
-      globalThis.fetch = async (_input: string | URL | Request, init?: RequestInit) => {
-        const headers = new Headers(init?.headers);
-        observedAuth.push(headers.get("authorization"));
-        return new Response(JSON.stringify(FINAL_EVENT), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+      const requests: Array<[string, string | null]> = [];
+      globalThis.fetch = async (input, init) => {
+        requests.push([String(input), new Headers(init?.headers).get("authorization")]);
+        return Response.json(FINAL_EVENT);
       };
 
-      writeFileSync(
-        tokenPath,
-        JSON.stringify({ accessToken: "short-jwt-v1", expiresAt: Date.now() + 60_000 }),
-      );
+      // Older files supply only the token.
+      writeFileSync(tokenPath, JSON.stringify({ accessToken: "short-jwt-v1" }));
       await generateSignedReply(VALID_REQUEST);
 
-      // Update token file in place to simulate long-running stdio child refresh.
       writeFileSync(
         tokenPath,
-        JSON.stringify({ accessToken: "short-jwt-v2", expiresAt: Date.now() + 60_000 }),
+        JSON.stringify({
+          accessToken: "short-jwt-v2",
+          baseUrl: "https://file.test",
+          expiresAt: Date.now() + 60_000,
+        }),
       );
       await generateSignedReply(VALID_REQUEST);
+      process.env.REPLY_AUTHORITY_URL = "  ";
+      await generateSignedReply(VALID_REQUEST);
 
-      assert.deepEqual(observedAuth, ["Bearer short-jwt-v1", "Bearer short-jwt-v2"]);
+      delete process.env.REPLY_AUTHORITY_URL;
+      await generateSignedReply(VALID_REQUEST);
 
-      // Explicit bearerToken option still overrides REPLY_AUTHORITY_TOKEN_FILE.
-      await generateSignedReply(VALID_REQUEST, {
-        baseUrl: "https://reply-authority.duliday.com",
-        bearerToken: "explicit-override",
-      });
-      assert.equal(observedAuth[2], "Bearer explicit-override");
-
-      // Expired token file fails cleanly before sending HTTP request.
       writeFileSync(
         tokenPath,
         JSON.stringify({ accessToken: "short-jwt-expired", expiresAt: Date.now() - 1_000 }),
       );
+      process.env.REPLY_AUTHORITY_URL = "https://env.test";
       await assert.rejects(generateSignedReply(VALID_REQUEST), /短期访问票据已过期/);
-      assert.equal(observedAuth.length, 3);
+      // Explicit credentials skip even an expired file.
+      await generateSignedReply(VALID_REQUEST, {
+        baseUrl: "https://explicit.test",
+        bearerToken: "explicit-override",
+      });
+      assert.deepEqual(requests, [
+        ["https://env.test/generate-signed-reply", "Bearer short-jwt-v1"],
+        ["https://env.test/generate-signed-reply", "Bearer short-jwt-v2"],
+        ["https://file.test/generate-signed-reply", "Bearer short-jwt-v2"],
+        ["https://file.test/generate-signed-reply", "Bearer short-jwt-v2"],
+        ["https://explicit.test/generate-signed-reply", "Bearer explicit-override"],
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

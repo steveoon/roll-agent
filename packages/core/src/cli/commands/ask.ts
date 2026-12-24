@@ -2,10 +2,10 @@ import { defineCommand } from "citty";
 import { ensureRollCliAuthenticated, reportRollCliAuthDenied } from "../../auth/roll/cli-gate.ts";
 import { loadConfig } from "../../config/loader.ts";
 import {
-  getMissingAgentEnvRuntimeIssues,
-  inspectAgentEnvRequirements,
-} from "../../config/helpers.ts";
-import { resolveAgentRuntimeEnv } from "../../mcp/agent-runtime-env.ts";
+  getAgentRuntimeIssues,
+  resolveAgentRuntimeEnv,
+  wrapClientWithToolCallPrep,
+} from "../../mcp/agent-runtime-env.ts";
 import { shouldSkipRuntimeReadinessForTool } from "../../config/runtime-env.ts";
 import { resolveLLMCall, toSamplingConnectOptions } from "../../llm/providers.ts";
 import { apiSamplingThinkingLevel } from "../../llm/thinking-levels.ts";
@@ -65,6 +65,9 @@ export default defineCommand({
     const authGate = await ensureRollCliAuthenticated({ commandName: "roll ask" });
     if (!authGate.ok) {
       reportRollCliAuthDenied(authGate);
+      if (args.json) {
+        printAskJson({ status: "failed", stage: "auth", message: authGate.message });
+      }
       process.exitCode = 1;
       return;
     }
@@ -206,7 +209,11 @@ export default defineCommand({
     let failureStage: "connect" | "execute" = "connect";
     try {
       log.info(`连接 Agent "${agent.skill.name}"...`);
-      const { env: agentEnv } = await resolveAgentRuntimeEnv(agent, { config });
+      const resolvedEnv = await resolveAgentRuntimeEnv(agent, {
+        config,
+        toolName: decision.toolName,
+      });
+      const agentEnv = resolvedEnv.env;
       const client = await connectionScope.connect(agent, {
         ...toSamplingConnectOptions(samplingCall),
         ...(agentEnv ? { env: agentEnv } : {}),
@@ -240,18 +247,9 @@ export default defineCommand({
       );
       const finalDecision = { ...decision, input: extractedInput };
 
-      const effectiveEnvMap =
-        agentEnv !== undefined
-          ? { ...config.agents.env, [agent.skill.name]: agentEnv }
-          : config.agents.env;
-      const envReport = inspectAgentEnvRequirements(
-        agent.skill.name,
-        agent.skill.env,
-        effectiveEnvMap,
-      );
       const runtimeIssues = shouldSkipRuntimeReadinessForTool(targetTool.name)
         ? []
-        : getMissingAgentEnvRuntimeIssues(envReport);
+        : getAgentRuntimeIssues(agent, resolvedEnv);
       const preflightResult = preflightToolCall(targetTool, finalDecision.input, {
         runtimeIssues,
       });
@@ -276,7 +274,11 @@ export default defineCommand({
 
       log.info(`调用 ${agent.skill.name}.${decision.toolName}`);
       log.debug(`调用参数: ${JSON.stringify(redactToolArgsForLog(finalDecision.input))}`);
-      const toolResult = await callListedAgentTool(client, targetTool, finalDecision.input);
+      const toolResult = await callListedAgentTool(
+        wrapClientWithToolCallPrep(agent, client, resolvedEnv),
+        targetTool,
+        finalDecision.input,
+      );
 
       if (isToolErrorResult(toolResult, targetTool.appOutput)) {
         const message = extractTextContent(toolResult.content).join("\n") || "Tool 调用失败";

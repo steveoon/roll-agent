@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve as resolvePath } from "node:path";
 import { test } from "node:test";
+import type { AskFailedResult } from "../types/ask.ts";
 import {
   buildConfigYaml,
   runRoll,
@@ -42,6 +43,26 @@ test(
           `expected ${args.join(" ")} to be blocked when signed out\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
         );
         assert.match(result.stderr, /roll login/);
+        assert.equal(result.stdout, "");
+      }
+
+      const ask = runRoll(["ask", "hello", "--json"], workspace, { skipAuthSeed: true });
+      assert.equal(ask.status, 1);
+      const askFailure = JSON.parse(ask.stdout) as AskFailedResult;
+      assert.equal(askFailure.status, "failed");
+      assert.equal(askFailure.stage, "auth");
+      assert.match(askFailure.message, /roll login/);
+
+      for (const args of [
+        ["run", "smoke-agent", "ping", "--json"],
+        ["run", "--batch-json", '[{"agent":"smoke-agent","tool":"ping","input":{}}]', "--json"],
+      ]) {
+        const run = runRoll(args, workspace, { skipAuthSeed: true });
+        assert.equal(run.status, 1);
+        const failure = JSON.parse(run.stdout) as { ok: boolean; code: string; error: string };
+        assert.equal(failure.ok, false);
+        assert.equal(failure.code, "login_required");
+        assert.match(failure.error, /roll login/);
       }
 
       // Exempted commands remain available without signing in.

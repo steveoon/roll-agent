@@ -254,7 +254,7 @@ export function normalizeListedTools(
 }
 
 export async function callListedAgentTool(
-  client: Client,
+  client: Pick<Client, "callTool">,
   tool: Pick<AgentTool, "name" | "executionTimeoutMs">,
   args: Record<string, unknown>,
 ): ReturnType<Client["callTool"]> {

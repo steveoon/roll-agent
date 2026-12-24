@@ -259,7 +259,7 @@ export class RollAccountService {
 
     if (session.credentials.expiresAt <= this.now() + 60_000) {
       try {
-        await this.refresh(signal);
+        await this.refreshSession(session, signal);
       } catch (error) {
         const latest = this.readMatchingSession();
         if (
@@ -292,6 +292,13 @@ export class RollAccountService {
       throw new RollAccountError("login_required", "尚未登录 Roll 账号。请运行 roll login。");
     }
 
+    return this.refreshSession(before, signal);
+  }
+
+  private async refreshSession(
+    before: RollAccountSessionRecord,
+    signal?: AbortSignal,
+  ): Promise<{ refreshed: boolean; user: RollAccountUser }> {
     return this.store.withLock(async () => {
       signal?.throwIfAborted();
       const current = this.readMatchingSession();
@@ -302,8 +309,11 @@ export class RollAccountService {
         );
       }
 
-      // Another process already rotated the refresh token while we waited for the lock.
-      if (current.credentials.refreshToken !== before.credentials.refreshToken) {
+      // Another process signed in or rotated the session while we waited.
+      if (
+        current.credentials.accessToken !== before.credentials.accessToken ||
+        current.credentials.refreshToken !== before.credentials.refreshToken
+      ) {
         return { refreshed: false, user: current.user };
       }
 
@@ -350,40 +360,46 @@ export class RollAccountService {
     }, signal);
   }
 
+  /** Serialize only the final write with login, logout and refresh. Network I/O stays outside. */
+  async commitIfCurrent(
+    userId: string,
+    accessToken: string,
+    commit: () => void,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    return this.store.withLock(() => {
+      const current = this.readMatchingSession();
+      if (current?.user.id !== userId || current.credentials.accessToken !== accessToken) {
+        return false;
+      }
+      commit();
+      return true;
+    }, signal);
+  }
+
+  private localStatus(): RollAccountStatus {
+    const session = this.readMatchingSession();
+    return rollAccountStatusSchema.parse({
+      signedIn: session !== undefined,
+      issuer: this.issuer,
+      ...(session ? { user: session.user, expiresAt: session.credentials.expiresAt } : {}),
+    });
+  }
+
   async whoami(
     options: { verifyRemote?: boolean; signal?: AbortSignal } = {},
   ): Promise<RollAccountStatus> {
-    const session = this.readMatchingSession();
-    if (!session) {
-      return rollAccountStatusSchema.parse({
-        signedIn: false,
-        issuer: this.issuer,
-      });
-    }
-
-    if (options.verifyRemote === false) {
-      return rollAccountStatusSchema.parse({
-        signedIn: true,
-        issuer: this.issuer,
-        user: session.user,
-        expiresAt: session.credentials.expiresAt,
-      });
+    const status = this.localStatus();
+    if (!status.signedIn || options.verifyRemote === false) {
+      return status;
     }
 
     try {
       const accessToken = await this.getAccessToken(options.signal);
       const metadata = await this.metadata(options.signal);
       const latestSession = this.readMatchingSession();
-      if (!latestSession) {
-        return rollAccountStatusSchema.parse({ signedIn: false, issuer: this.issuer });
-      }
-      if (!metadata.userinfo_endpoint) {
-        return rollAccountStatusSchema.parse({
-          signedIn: true,
-          issuer: this.issuer,
-          user: latestSession.user,
-          expiresAt: latestSession.credentials.expiresAt,
-        });
+      if (!metadata.userinfo_endpoint || latestSession?.credentials.accessToken !== accessToken) {
+        return this.localStatus();
       }
 
       const response = await this.fetchWithTimeout(
@@ -396,57 +412,50 @@ export class RollAccountService {
       );
 
       if (response.status === 401 || response.status === 403) {
-        await this.refresh(options.signal);
-        const refreshedSession = this.readMatchingSession();
-        if (!refreshedSession) {
-          return rollAccountStatusSchema.parse({ signedIn: false, issuer: this.issuer });
-        }
-        return rollAccountStatusSchema.parse({
-          signedIn: true,
-          issuer: this.issuer,
-          user: refreshedSession.user,
-          expiresAt: refreshedSession.credentials.expiresAt,
-        });
+        await this.refreshSession(latestSession, options.signal);
+        return this.localStatus();
       }
 
       if (!response.ok) {
-        throw await this.responseError(response, "userinfo_failed");
+        const error = await this.responseError(response, "userinfo_failed");
+        if (isTerminalRollAuthError(error)) {
+          await this.commitIfCurrent(
+            latestSession.user.id,
+            accessToken,
+            () => this.store.clear(),
+            options.signal,
+          );
+        }
+        throw error;
       }
 
-      const parsed = userInfoResponseSchema.parse(await response.json());
-      await this.store.withLock(() => {
-        const current = this.readMatchingSession();
-        if (current) {
-          this.store.save({ ...current, user: parsed.user });
-        }
-      }, options.signal);
-
-      return rollAccountStatusSchema.parse({
-        signedIn: true,
-        issuer: this.issuer,
-        user: parsed.user,
-        expiresAt: latestSession.credentials.expiresAt,
-      });
+      const { user } = userInfoResponseSchema.parse(await response.json());
+      await this.commitIfCurrent(
+        user.id,
+        accessToken,
+        () => this.store.save({ ...latestSession, user }),
+        options.signal,
+      );
+      return this.localStatus();
     } catch (error) {
       if (isTerminalRollAuthError(error)) {
-        this.store.clear();
-        return rollAccountStatusSchema.parse({
-          signedIn: false,
-          issuer: this.issuer,
-          warning: error instanceof Error ? error.message : "登录会话已失效，请重新登录。",
-        });
+        // Refresh and userinfo already clear their own session under the account lock.
+        const current = this.localStatus();
+        return current.signedIn
+          ? current
+          : {
+              ...current,
+              warning: error instanceof Error ? error.message : "登录会话已失效，请重新登录。",
+            };
       }
       if (isTemporaryRollAuthError(error)) {
-        const cached = this.readMatchingSession();
-        if (cached) {
-          return rollAccountStatusSchema.parse({
-            signedIn: true,
-            issuer: this.issuer,
-            user: cached.user,
-            expiresAt: cached.credentials.expiresAt,
+        const cached = this.localStatus();
+        if (cached.signedIn) {
+          return {
+            ...cached,
             offline: true,
             warning: "当前无法连接 Roll 认证服务，已展示本机缓存账号信息。",
-          });
+          };
         }
       }
       throw error;

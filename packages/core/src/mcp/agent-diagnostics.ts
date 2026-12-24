@@ -39,7 +39,7 @@ export async function inspectAgentRuntimeEnv(
     const { env: agentEnv } = await resolveAgentRuntimeEnv(agent, {
       ...(options.config !== undefined ? { config: options.config } : {}),
       agentsConfig,
-      softFail: true,
+      probe: true,
     });
     const client = await connectionScope.connect(agent, {
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),

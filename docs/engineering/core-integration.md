@@ -28,6 +28,9 @@ roll doctor                                  系统诊断
 
 ## CLI 交互约定
 
+- 登录检查未通过时，`roll ask --json` 返回 `status=failed`、`stage=auth` 和 `message`，`roll run --json`（含批量模式）返回 `ok=false`、`code` 和 `error`。两者都向 stderr 提示登录并以状态码 1 退出。
+- `roll logout` 默认保留 Companion 绑定。指定 `--unenroll-companion` 时，`companionUnenrolled` 表示本机绑定已清除，`companionRemoteRevocationConfirmed` 表示已确认远端撤销。解绑失败或无法确认远端撤销时，账号仍会退出，命令返回状态码 1。
+
 - 不要随意改变已有 CLI 交互方式；交互形态也是产品契约的一部分。
 - `roll chat` 的工具确认交互应保持 `clack` 选择式提示（键盘方向键选择，回车确认），不要改成裸 `y/N` 输入，除非用户明确要求或方案已先确认。
 - 如果为了 REPL/stdin 复用重构确认逻辑，必须保持用户可见交互不变，并补充测试覆盖确认后输入流仍可继续使用。

@@ -64,15 +64,10 @@ export interface ReplyAuthorityTokenResult {
   readonly refreshed: boolean;
 }
 
-export interface RollReplyAuthorityTokenAuth {
-  getIssuer(): string;
-  getCredentialDirectory(): string;
-  getAccessToken(signal?: AbortSignal): Promise<string>;
-  whoami(options?: { readonly verifyRemote?: boolean; readonly signal?: AbortSignal }): Promise<{
-    readonly signedIn: boolean;
-    readonly user?: { readonly id: string } | undefined;
-  }>;
-}
+export type RollReplyAuthorityTokenAuth = Pick<
+  RollAccountService,
+  "getIssuer" | "getCredentialDirectory" | "getAccessToken" | "whoami" | "commitIfCurrent"
+>;
 
 export interface RollReplyAuthorityTokenProviderOptions {
   readonly auth?: RollReplyAuthorityTokenAuth;
@@ -207,7 +202,15 @@ export class RollReplyAuthorityTokenProvider {
         tenantIds: parsed.data.tenantIds,
         scopes: parsed.data.scopes,
       };
-      this.writeCacheAtomic(record);
+      const committed = await this.auth.commitIfCurrent(
+        userId,
+        rollAccessToken,
+        () => this.writeCacheAtomic(record),
+        options?.signal,
+      );
+      if (!committed) {
+        throw new RollAccountError("session_changed", "Roll 登录会话已变更，请重新发起请求。");
+      }
       return this.toResult(record, true);
     }, options?.signal);
   }

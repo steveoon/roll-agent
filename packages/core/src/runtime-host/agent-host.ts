@@ -505,7 +505,6 @@ export class CoreAgentHost implements AgentHost {
     const resolvedEnv = await resolveAgentRuntimeEnv(agent, {
       config: this.config,
       signal: options.signal,
-      softFail: true,
       onIssue: (message) =>
         reportIssue({
           agentName: agent.skill.name,
@@ -619,13 +618,9 @@ export class CoreAgentHost implements AgentHost {
       }
       if (acquiredLease !== undefined) this.agentUsageLeases.set(agent.skill.name, acquiredLease);
       connectSpan.end({ ok: true, toolCount: sourceTools.length });
-      const client =
-        resolvedEnv.refreshBeforeToolCall === undefined
-          ? acquisition.client
-          : wrapClientWithToolCallPrep(acquisition.client, resolvedEnv.refreshBeforeToolCall);
       return {
         agentName: agent.skill.name,
-        client,
+        client: wrapClientWithToolCallPrep(agent, acquisition.client, resolvedEnv),
         tools: sourceTools,
         ...(agent.source ? { agentSource: agent.source.type } : {}),
         transport: transport.type,
