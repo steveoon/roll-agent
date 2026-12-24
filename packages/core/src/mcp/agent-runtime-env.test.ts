@@ -137,3 +137,169 @@ test("legacy stdio agents receive the new bearer in the child environment after 
     { type: "text", text: "fresh" },
   ]);
 });
+
+test("browser-use-agent injects token file without probing network and refreshes only Reply Authority tools", async () => {
+  const { skill } = discoverAgent(resolve(import.meta.dirname, "../../../../agents/browser-use"));
+  const browserAgent: RegisteredAgent = {
+    skill,
+    transport: { type: "streamable-http", endpoint: "http://127.0.0.1:4321/mcp" },
+    runtime: {
+      ownership: "core-managed",
+      start: { command: "node", args: ["dist/index.js"] },
+      endpoint: { path: "/mcp", port: 4321 },
+    },
+    installPath: process.cwd(),
+    status: "online",
+    registeredAt: "2026-12-24T00:00:00.000Z",
+  };
+
+  let signedInNow = false;
+  let shouldFailExchange = false;
+  const events: string[] = [];
+
+  const resolved = await resolveAgentRuntimeEnv(browserAgent, {
+    probe: true,
+    processEnv: {},
+    accountService: {
+      whoami: async () => ({ signedIn: signedInNow, issuer: "https://roll.duliday.com" }),
+    },
+    tokenProvider: {
+      getTokenFilePath: () => tokenFile,
+      ensureToken: async () => {
+        events.push("exchange");
+        if (shouldFailExchange) {
+          throw new Error("no reply authority tenant");
+        }
+        return ticket("browser-jwt");
+      },
+    },
+  });
+
+  // Connect and probe never hit the exchange endpoint, even when signed out.
+  assert.deepEqual(resolved.env, { REPLY_AUTHORITY_TOKEN_FILE: tokenFile });
+  assert.equal(events.length, 0);
+
+  const wrapped = wrapClientWithToolCallPrep(
+    browserAgent,
+    {
+      async callTool({ name }) {
+        events.push(`call:${name}`);
+        return { content: [] };
+      },
+    },
+    resolved,
+  );
+
+  // Generic browser tools and read tools never trigger token exchange.
+  await wrapped.callTool({ name: "browser_status" });
+  await wrapped.callTool({ name: "navigate_active_tab" });
+  await wrapped.callTool({ name: "zhipin_read_messages" });
+  assert.deepEqual(events, [
+    "call:browser_status",
+    "call:navigate_active_tab",
+    "call:zhipin_read_messages",
+  ]);
+  events.length = 0;
+
+  // Signed-out calls skip exchange and pass through to browser-use-agent directly.
+  await wrapped.callTool({ name: "zhipin_generate_reply_preview" });
+  assert.deepEqual(events, ["call:zhipin_generate_reply_preview"]);
+  events.length = 0;
+
+  // Once signed in mid-session, required tools refresh the token file in place without restart.
+  signedInNow = true;
+  await wrapped.callTool({ name: "zhipin_generate_reply_preview" });
+  await wrapped.callTool({ name: "zhipin_judge_prepared_reply" });
+  await wrapped.callTool({ name: "zhipin_send_prepared_reply" });
+  await wrapped.callTool({ name: "zhipin_send_reply" });
+  assert.deepEqual(events, [
+    "exchange",
+    "call:zhipin_generate_reply_preview",
+    "exchange",
+    "call:zhipin_judge_prepared_reply",
+    "exchange",
+    "call:zhipin_send_prepared_reply",
+    "exchange",
+    "call:zhipin_send_reply",
+  ]);
+  events.length = 0;
+
+  // zhipin_get_candidate_info pre-warms best-effort and never blocks on exchange failures.
+  shouldFailExchange = true;
+  await wrapped.callTool({ name: "zhipin_get_candidate_info" });
+  assert.deepEqual(events, ["exchange", "call:zhipin_get_candidate_info"]);
+  events.length = 0;
+
+  // Required Reply Authority tools surface exchange errors cleanly.
+  await assert.rejects(
+    wrapped.callTool({ name: "zhipin_generate_reply_preview" }),
+    /no reply authority tenant/,
+  );
+  assert.deepEqual(events, ["exchange"]);
+});
+
+test("browser-use-agent respects static bearer token and static keys URL overrides", async () => {
+  const { skill } = discoverAgent(resolve(import.meta.dirname, "../../../../agents/browser-use"));
+  const browserAgent: RegisteredAgent = {
+    skill,
+    transport: { type: "streamable-http", endpoint: "http://127.0.0.1:4321/mcp" },
+    runtime: {
+      ownership: "core-managed",
+      start: { command: "node", args: ["dist/index.js"] },
+      endpoint: { path: "/mcp", port: 4321 },
+    },
+    installPath: process.cwd(),
+    status: "online",
+    registeredAt: "2026-12-24T00:00:00.000Z",
+  };
+
+  // Static bearer token disables dynamic token file injection completely.
+  const staticResolved = await resolveAgentRuntimeEnv(browserAgent, {
+    agentsConfig: {
+      dataDir: "/tmp/agents",
+      env: { "browser-use-agent": { REPLY_AUTHORITY_BEARER_TOKEN: "static-token" } },
+    },
+    processEnv: {},
+    accountService: signedIn,
+    tokenProvider: {
+      getTokenFilePath: () => assert.fail("should not use dynamic token file"),
+      ensureToken: async () => assert.fail("should not exchange tokens"),
+    },
+  });
+  assert.equal(staticResolved.prepareToolCall, undefined);
+  assert.deepEqual(staticResolved.env, { REPLY_AUTHORITY_BEARER_TOKEN: "static-token" });
+
+  // Static REPLY_AUTHORITY_KEYS_URL lets zhipin_send_reply skip token exchange.
+  const events: string[] = [];
+  const keysOnlyResolved = await resolveAgentRuntimeEnv(browserAgent, {
+    agentsConfig: {
+      dataDir: "/tmp/agents",
+      env: {
+        "browser-use-agent": {
+          REPLY_AUTHORITY_KEYS_URL: "https://ra.example.com/.well-known/reply-authority-keys",
+        },
+      },
+    },
+    processEnv: {},
+    accountService: signedIn,
+    tokenProvider: {
+      getTokenFilePath: () => tokenFile,
+      ensureToken: async () => {
+        events.push("exchange");
+        return ticket("unused");
+      },
+    },
+  });
+  const wrapped = wrapClientWithToolCallPrep(
+    browserAgent,
+    {
+      async callTool({ name }) {
+        events.push(`call:${name}`);
+        return { content: [] };
+      },
+    },
+    keysOnlyResolved,
+  );
+  await wrapped.callTool({ name: "zhipin_send_reply" });
+  assert.deepEqual(events, ["call:zhipin_send_reply"]);
+});

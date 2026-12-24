@@ -27,9 +27,14 @@ import type { RegisteredAgent } from "../types/agent.ts";
 import { omitScheduleInvocationEnv } from "../scheduler-host/paths.ts";
 import { resolveCorePackageRoot } from "../execution-environment/package-root.ts";
 import { loadMcpClientManager } from "../mcp/load-client-manager.ts";
+import { resolveDefaultRollReplyAuthorityTokenFilePath } from "../auth/roll/constants.ts";
+import { hasUnresolvedEnvPlaceholder } from "../config/helpers.ts";
 
 const LEGACY_RUNTIME_SIDECAR_SCHEMA_VERSION = 2 as const;
 const RUNTIME_SIDECAR_SCHEMA_VERSION = 3 as const;
+const REPLY_AUTHORITY_BEARER_ENV = "REPLY_AUTHORITY_BEARER_TOKEN";
+const REPLY_AUTHORITY_TOKEN_FILE_ENV = "REPLY_AUTHORITY_TOKEN_FILE";
+const BROWSER_USE_AGENT_NAME = "browser-use-agent";
 const UNKNOWN_CORE_VERSION = "unknown";
 const DEFAULT_READY_STARTUP_TIMEOUT_MS = 15_000;
 const DEFAULT_READY_PROBE_TIMEOUT_MS = 2_000;
@@ -531,6 +536,46 @@ export function startAgent(
   }
 }
 
+function hasConfiguredEnvValue(value: string | undefined): boolean {
+  if (value === undefined) {
+    return false;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 && !hasUnresolvedEnvPlaceholder(trimmed);
+}
+
+function supportsManagedReplyAuthorityTokenFile(agent: RegisteredAgent): boolean {
+  if (agent.transport.type !== "streamable-http") {
+    return false;
+  }
+  if (agent.skill.name === BROWSER_USE_AGENT_NAME) {
+    return true;
+  }
+  return (
+    agent.skill.env?.optional?.some((entry) => entry.name === REPLY_AUTHORITY_TOKEN_FILE_ENV) ===
+    true
+  );
+}
+
+export function withDefaultManagedAgentEnv(
+  agent: RegisteredAgent,
+  mergedEnv: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  if (!supportsManagedReplyAuthorityTokenFile(agent)) {
+    return mergedEnv;
+  }
+  if (
+    hasConfiguredEnvValue(mergedEnv[REPLY_AUTHORITY_BEARER_ENV]) ||
+    hasConfiguredEnvValue(mergedEnv[REPLY_AUTHORITY_TOKEN_FILE_ENV])
+  ) {
+    return mergedEnv;
+  }
+  return {
+    ...mergedEnv,
+    [REPLY_AUTHORITY_TOKEN_FILE_ENV]: resolveDefaultRollReplyAuthorityTokenFilePath(),
+  };
+}
+
 function startAgentUnlocked(
   agent: RegisteredAgent,
   dataDir: string,
@@ -553,7 +598,10 @@ function startAgentUnlocked(
   const invocation = getExecutionEnvironment().resolveCommand(
     spawnSpec.command,
     spawnSpec.args ?? [],
-    stripDesktopBrowserBridgeEnv(omitScheduleInvocationEnv({ ...process.env, ...(env ?? {}) })),
+    withDefaultManagedAgentEnv(
+      agent,
+      stripDesktopBrowserBridgeEnv(omitScheduleInvocationEnv({ ...process.env, ...(env ?? {}) })),
+    ),
   );
   const logPath = getAgentLogPath(dataDir, agent.skill.name);
   const logDir = dirname(logPath);

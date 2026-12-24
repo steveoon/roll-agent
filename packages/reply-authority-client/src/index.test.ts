@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -13,6 +13,7 @@ import {
   prepareReplyContext,
   PrepareReplyContextResponseSchema,
   ReplyAuthorityRequestError,
+  resolveReplyAuthorityKeysUrl,
   ReplyFeedbackBodySchema,
   ReplyVariantsSchema,
   ReplyStreamLocationResolvedEventSchema,
@@ -941,6 +942,89 @@ describe("@roll-agent/reply-authority-client", () => {
         ["https://file.test/generate-signed-reply", "Bearer short-jwt-v2"],
         ["https://explicit.test/generate-signed-reply", "Bearer explicit-override"],
       ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves Reply Authority keys URL from explicit env, base URL, or token file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ra-client-keys-url-"));
+    try {
+      const tokenPath = join(dir, "token.json");
+      writeFileSync(
+        tokenPath,
+        JSON.stringify({
+          accessToken: "expired-jwt",
+          baseUrl: "https://ra.example.com/v1",
+          expiresAt: Date.now() - 60_000,
+        }),
+      );
+
+      assert.equal(resolveReplyAuthorityKeysUrl({}), undefined);
+      assert.equal(
+        resolveReplyAuthorityKeysUrl({
+          REPLY_AUTHORITY_KEYS_URL: "https://custom.example.com/keys",
+          REPLY_AUTHORITY_URL: "https://ignored.example.com",
+          REPLY_AUTHORITY_TOKEN_FILE: tokenPath,
+        }),
+        "https://custom.example.com/keys",
+      );
+      assert.equal(
+        resolveReplyAuthorityKeysUrl({
+          REPLY_AUTHORITY_URL: "https://env.example.com/api/",
+          REPLY_AUTHORITY_TOKEN_FILE: tokenPath,
+        }),
+        "https://env.example.com/api/.well-known/reply-authority-keys",
+      );
+      // Even when the short-lived accessToken has expired, key discovery can still use baseUrl.
+      assert.equal(
+        resolveReplyAuthorityKeysUrl({
+          REPLY_AUTHORITY_TOKEN_FILE: tokenPath,
+        }),
+        "https://ra.example.com/v1/.well-known/reply-authority-keys",
+      );
+
+      // Missing token file returns undefined cleanly.
+      assert.equal(
+        resolveReplyAuthorityKeysUrl({
+          REPLY_AUTHORITY_TOKEN_FILE: join(dir, "missing.json"),
+        }),
+        undefined,
+      );
+
+      // Non-loopback http:// in token file baseUrl is rejected.
+      writeFileSync(
+        tokenPath,
+        JSON.stringify({
+          accessToken: "jwt",
+          baseUrl: "http://ra.example.com",
+        }),
+      );
+      assert.equal(
+        resolveReplyAuthorityKeysUrl({ REPLY_AUTHORITY_TOKEN_FILE: tokenPath }),
+        undefined,
+      );
+
+      // Loopback http:// is permitted for local testing.
+      writeFileSync(
+        tokenPath,
+        JSON.stringify({
+          accessToken: "jwt",
+          baseUrl: "http://127.0.0.1:4100",
+        }),
+      );
+      assert.equal(
+        resolveReplyAuthorityKeysUrl({ REPLY_AUTHORITY_TOKEN_FILE: tokenPath }),
+        "http://127.0.0.1:4100/.well-known/reply-authority-keys",
+      );
+
+      // Symlinked token files are rejected.
+      const symlinkPath = join(dir, "token-link.json");
+      symlinkSync(tokenPath, symlinkPath);
+      assert.equal(
+        resolveReplyAuthorityKeysUrl({ REPLY_AUTHORITY_TOKEN_FILE: symlinkPath }),
+        undefined,
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

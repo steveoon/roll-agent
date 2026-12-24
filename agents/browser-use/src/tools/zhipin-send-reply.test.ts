@@ -11,7 +11,7 @@ import {
   setReplyAuthorityKeysForTests,
 } from "../reply-authority/key-store.ts";
 import { resetReplyEnvelopeReplayStoreForTests } from "../reply-authority/replay-store.ts";
-import { setReplyAuthorityKeysLoaded } from "../runtime-holder.ts";
+import { getReplyAuthorityKeysLoaded, setReplyAuthorityKeysLoaded } from "../runtime-holder.ts";
 import { setVisualActivityEnabledForTests } from "../visual-activity.ts";
 import {
   setRecruitmentEventRecorderForTests,
@@ -188,6 +188,9 @@ describe("zhipin_send_reply", () => {
     const errorLogs: string[] = [];
 
     setReplyAuthorityKeysLoaded(false);
+    setZhipinSendReplyDepsForTests({
+      resolveReplyAuthorityKeysUrl: () => undefined,
+    });
     const result = await zhipinSendReply.execute(
       {
         signedEnvelope: "payload.signature",
@@ -200,6 +203,80 @@ describe("zhipin_send_reply", () => {
     assert.match(result.error ?? "", /Reply Authority 公钥尚未成功预加载/);
     assert.equal(errorLogs.length, 1);
     assert.match(errorLogs[0] ?? "", /browser_status\.replyAuthorityKeysLoaded/);
+  });
+
+  it("lazily loads Reply Authority keys when keys URL becomes available after startup", async () => {
+    const calls: string[] = [];
+    const errorLogs: string[] = [];
+    let preloadCalls = 0;
+
+    setVisualActivityEnabledForTests(true);
+    setReplyAuthorityKeysLoaded(false);
+    const envelope = createSignedEnvelope("reply-lazy-preload-test");
+    setZhipinSendReplyDepsForTests({
+      resolveReplyAuthorityKeysUrl: () =>
+        "https://reply-authority.example.com/.well-known/reply-authority-keys",
+      preloadReplyAuthorityKeys: async () => {
+        preloadCalls += 1;
+      },
+      openNativePagePort: async () => createNativePage(calls),
+      createNativeVisualActivitySession: () => ({
+        async begin(label: string) {
+          calls.push(`session:begin:${label}`);
+          return true;
+        },
+        async previewMouseMotion() {
+          return undefined;
+        },
+        async succeed(label: string) {
+          calls.push(`session:succeed:${label}`);
+          return true;
+        },
+        async fail(label: string) {
+          calls.push(`session:fail:${label}`);
+          return true;
+        },
+      }),
+    });
+
+    const result = await zhipinSendReply.execute(
+      {
+        signedEnvelope: envelope,
+      },
+      createTestContext(errorLogs),
+    );
+
+    assert.equal(result.success, true);
+    assert.equal(preloadCalls, 1);
+    assert.equal(getReplyAuthorityKeysLoaded(), true);
+    assert.equal(errorLogs.length, 0);
+  });
+
+  it("fails closed when lazy Reply Authority key loading fails", async () => {
+    const errorLogs: string[] = [];
+
+    setReplyAuthorityKeysLoaded(false);
+    setZhipinSendReplyDepsForTests({
+      resolveReplyAuthorityKeysUrl: () =>
+        "https://reply-authority.example.com/.well-known/reply-authority-keys",
+      preloadReplyAuthorityKeys: async () => {
+        throw new Error("keys endpoint unreachable");
+      },
+    });
+
+    const result = await zhipinSendReply.execute(
+      {
+        signedEnvelope: "payload.signature",
+      },
+      createTestContext(errorLogs),
+    );
+
+    assert.equal(result.success, false);
+    assert.equal(result.sentMessage, "");
+    assert.equal(getReplyAuthorityKeysLoaded(), false);
+    assert.match(result.error ?? "", /按需加载失败/);
+    assert.match(result.error ?? "", /keys endpoint unreachable/);
+    assert.equal(errorLogs.length, 1);
   });
 
   it("hides the reply preview before sending a prepared reply", async () => {

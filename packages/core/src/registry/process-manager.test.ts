@@ -22,9 +22,11 @@ import {
   stopAgent,
   stopAgentGracefully,
   waitForAgentReady,
+  withDefaultManagedAgentEnv,
   writeAgentRuntimeSidecar,
   type ManagedAgentRuntimeIdentity,
 } from "./process-manager.ts";
+import { resolveDefaultRollReplyAuthorityTokenFilePath } from "../auth/roll/constants.ts";
 
 describe("managed Agent readiness cancellation", () => {
   it("passes the shared signal and remaining budget to MCP connect/listTools, then disconnects", async () => {
@@ -576,3 +578,40 @@ function readRuntimeIdentity(agent: RegisteredAgent, dataDir: string): ManagedAg
 function staleProcessStartToken(): string {
   return `pst-v2:${"0".repeat(64)}`;
 }
+
+describe("withDefaultManagedAgentEnv", () => {
+  it("injects default REPLY_AUTHORITY_TOKEN_FILE for managed browser-use-agent when static credentials are absent", () => {
+    const agent = createCoreManagedAgent("http://127.0.0.1:4321/mcp");
+    const env = withDefaultManagedAgentEnv(agent, { PATH: "/usr/bin" });
+    assert.equal(
+      env["REPLY_AUTHORITY_TOKEN_FILE"],
+      resolveDefaultRollReplyAuthorityTokenFilePath(),
+    );
+  });
+
+  it("preserves explicit static bearer token or custom token file", () => {
+    const agent = createCoreManagedAgent("http://127.0.0.1:4321/mcp");
+    const withStaticBearer = withDefaultManagedAgentEnv(agent, {
+      REPLY_AUTHORITY_BEARER_TOKEN: "static-token",
+    });
+    assert.equal(withStaticBearer["REPLY_AUTHORITY_TOKEN_FILE"], undefined);
+
+    const withCustomFile = withDefaultManagedAgentEnv(agent, {
+      REPLY_AUTHORITY_TOKEN_FILE: "/custom/token.json",
+    });
+    assert.equal(withCustomFile["REPLY_AUTHORITY_TOKEN_FILE"], "/custom/token.json");
+  });
+
+  it("skips injection for non-HTTP agents", () => {
+    const stdioAgent: RegisteredAgent = {
+      skill: { name: "browser-use-agent", description: "stdio test", metadata: {} },
+      transport: { type: "stdio", command: "node", args: ["dist/index.js"] },
+      runtime: { ownership: "on-demand" },
+      installPath: "/tmp/browser-use-agent",
+      registeredAt: new Date().toISOString(),
+      status: "idle",
+    };
+    const env = withDefaultManagedAgentEnv(stdioAgent, {});
+    assert.equal(env["REPLY_AUTHORITY_TOKEN_FILE"], undefined);
+  });
+});
