@@ -517,6 +517,59 @@ agents:
     assert.match(output, /下次 roll run \/ roll ask/);
   });
 
+  it("uses installed Smart Reply declarations over stale required fields without rewriting the registry", async (t) => {
+    const dataDir = resolve(cwd, "agents-data");
+    const configPath = resolve(cwd, "roll.config.yaml");
+    writeFileSync(configPath, `agents:\n  data-dir: ${dataDir}\n`);
+    const agent = makeAgent("smart-reply-agent");
+    const store = new AgentStore(dataDir);
+    const required = [
+      { name: "REPLY_AUTHORITY_URL", secret: false },
+      { name: "REPLY_AUTHORITY_BEARER_TOKEN", secret: true },
+    ];
+    store.add({
+      ...agent,
+      installPath: resolve(import.meta.dirname, "../../../../../agents/smart-reply"),
+      skill: { ...agent.skill, env: { required } },
+    });
+    const prompts = new FakePrompts({ confirm: [false] });
+    await setupAgentEnv(agent.skill.name, prompts);
+    assert.ok(prompts.messages.includes("是否配置可选环境变量？"));
+    assert.doesNotMatch(prompts.messages.join("\n"), /REPLY_AUTHORITY_/);
+    assert.doesNotMatch(readFileSync(configPath, "utf8"), /REPLY_AUTHORITY_/);
+    const output: string[] = [];
+    t.mock.method(console, "log", (line: string) => output.push(line));
+    explainConfig("agents.env.smart-reply-agent");
+    for (const { name } of required) assert.ok(output.join("\n").includes(`${name}: 可选`));
+    assert.deepEqual(store.findByName(agent.skill.name)?.skill.env, { required });
+  });
+
+  it("offers static overrides but never prompts for the managed ticket file", async () => {
+    const dataDir = resolve(cwd, "agents-data");
+    writeFileSync(resolve(cwd, "roll.config.yaml"), `agents:\n  data-dir: ${dataDir}\n`);
+    const agent = makeAgent("smart-reply-agent");
+    const store = new AgentStore(dataDir);
+    store.add({
+      ...agent,
+      skill: {
+        ...agent.skill,
+        env: {
+          optional: [
+            { name: "REPLY_AUTHORITY_TOKEN_FILE", configurable: false, secret: false },
+            { name: "REPLY_AUTHORITY_TIMEOUT_MS", secret: false },
+          ],
+        },
+      },
+    });
+    const prompts = new FakePrompts({ confirm: [true, false], text: ["65000"] });
+    await setupAgentEnv(agent.skill.name, prompts);
+    assert.doesNotMatch(prompts.messages.join("\n"), /REPLY_AUTHORITY_TOKEN_FILE/);
+    assert.deepEqual(readConfig(cwd)["agents"], {
+      "data-dir": dataDir,
+      env: { "smart-reply-agent": { REPLY_AUTHORITY_TIMEOUT_MS: "65000" } },
+    });
+  });
+
   it("tells core-managed agents how to apply env changes", async () => {
     const dataDir = resolve(cwd, "agents-data");
     writeFileSync(

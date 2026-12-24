@@ -82,6 +82,13 @@ export type BrowserUsePolicyWarningDiagnostic = z.infer<
 >;
 export type BrowserInstanceStatusDiagnostic = z.infer<typeof BrowserInstanceStatusDiagnosticSchema>;
 
+type UnverifiedReason =
+  | "agent-not-running"
+  | "connection-failed"
+  | "diagnostic-tool-unavailable"
+  | "missing-static-url"
+  | "reply-authority-unavailable";
+
 export type AgentRuntimeEnvInspection =
   | {
       readonly status: "verified";
@@ -91,14 +98,14 @@ export type AgentRuntimeEnvInspection =
     }
   | {
       readonly status: "unverified";
-      readonly reason: "agent-not-running" | "connection-failed" | "diagnostic-tool-unavailable";
+      readonly reason: UnverifiedReason;
       readonly message: string;
     };
 
 export type AgentRuntimeEnvVerification =
   | {
       readonly verified: false;
-      readonly reason: "agent-not-running" | "connection-failed" | "diagnostic-tool-unavailable";
+      readonly reason: UnverifiedReason;
       readonly message: string;
     }
   | {
@@ -194,6 +201,15 @@ export function inspectAgentRuntimeEnvRequirements(
 export function summarizeAgentRuntimeEnvReport(
   report: AgentRuntimeEnvCheckReport,
 ): AgentRuntimeEnvSummary {
+  const { inspection } = report;
+  if (inspection.status === "unverified") {
+    if (inspection.reason === "missing-static-url") {
+      return { status: "fail", message: inspection.message };
+    }
+    if (inspection.reason === "reply-authority-unavailable") {
+      return { status: "warn", message: inspection.message };
+    }
+  }
   if (report.missingRequired.length > 0) {
     const missingNames = joinItemNames(report.missingRequired);
     if (report.inspection.status === "verified") {

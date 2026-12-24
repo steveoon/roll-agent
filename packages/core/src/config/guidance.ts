@@ -649,8 +649,7 @@ export const CONFIG_GUIDANCE_ENTRIES = [
     title: "Agent 环境变量组",
     purpose: "按 Agent 名称组织需要注入子进程的环境变量。",
     defaultBehavior: "默认没有额外注入；子进程仍继承当前 Roll 进程环境。",
-    example:
-      "agents:\n  env:\n    browser-use-agent:\n      REPLY_AUTHORITY_URL: https://example.com",
+    example: 'agents:\n  env:\n    browser-use-agent:\n      BROWSER_VISUAL_CURSOR: "false"',
     setupCommand: "roll config setup agent <agent-name>",
   },
   {
@@ -658,8 +657,7 @@ export const CONFIG_GUIDANCE_ENTRIES = [
     title: "Agent 环境变量",
     purpose: "为一个 Agent 注入单个字符串环境变量；同名值会覆盖父进程继承值。",
     defaultBehavior: "不配置时沿用 Roll 进程中的同名环境变量；core-managed Agent 需重启后生效。",
-    example:
-      "agents:\n  env:\n    browser-use-agent:\n      REPLY_AUTHORITY_URL: https://example.com",
+    example: 'agents:\n  env:\n    browser-use-agent:\n      BROWSER_VISUAL_CURSOR: "false"',
     setupCommand: "roll config setup agent <agent-name>",
   },
 

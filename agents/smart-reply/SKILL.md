@@ -123,12 +123,12 @@ npm 包名：`@roll-agent/smart-reply-agent`
 
 ## Environment Variables
 
-机器可读的 env 契约见 `references/env.yaml`。如果你是上层编排 Agent，请优先读取它来生成/校验 `agents.env.smart-reply-agent` 配置。
+使用支持动态票据的 Roll Core 登录后，无需填写 `agents.env.smart-reply-agent`。CLI 使用 `roll login`，启用认证桥接的 Desktop 使用宿主账号。机器可读声明见 `references/env.yaml`。
 
 - `REPLY_AUTHORITY_TOKEN_FILE` — Core 自动注入的短期票据路径。每次请求读取最新的令牌和服务地址，无需手动配置。
 - `REPLY_AUTHORITY_URL` — Reply Authority Service 基础地址（静态配置时必填，优先于票据中的地址）
 - `REPLY_AUTHORITY_BEARER_TOKEN` — 调用 `POST /generate-signed-reply`，以及代理模式下 `POST /resolve-recruiter-binding` 的 Bearer token（静态配置时必填）；必须能访问目标 tenant。本 Agent 不使用它调用 rubric 或 `/reply-feedback`，因此自身不要求 `reply-feedback:write`；外部调用方若自行完成双稿 rubric/feedback，则须另行保证对应客户端/token 具备该 scope
-- `REPLY_AUTHORITY_TIMEOUT_MS` — Reply Authority Service HTTP 请求超时毫秒数（可选，客户端默认 `60000`）。非正整数或非法值会被静默忽略并回落到默认值；该默认值高于 RFC 当前 `50000ms` 的完整请求截止时间，让服务端能先返回带 phase 证据的 `504`。生产仍建议显式声明以便 `roll doctor` 核验
+- `REPLY_AUTHORITY_TIMEOUT_MS` — Reply Authority Service HTTP 请求超时毫秒数（可选，客户端默认 `60000`）。非正整数或非法值会被静默忽略并回落到默认值；该默认值高于 RFC 当前 `50000ms` 的完整请求截止时间，让服务端能先返回带 phase 证据的 `504`。仅在需要自定义超时时配置
 
 ## 典型跨 Agent 工作流
 
@@ -162,16 +162,14 @@ browser-use-agent.zhipin_generate_reply_preview(...)
 
 不要把 `signedEnvelope` 作为跨 Agent 编排参数传递，也不要为了修复 `feedbackStatus:"queued"|"failed"` 而重复发送候选人消息。
 
-## Recommended roll.config.yaml
+## 可选：静态授权
 
-建议通过 `roll-core` 的 `agents.env` 为本 Agent 注入环境变量，而不是要求终端用户手工 `export`：
+仅在使用独立服务凭据时配置以下两项。配置文件或启动环境中显式提供 Bearer 或票据文件都会停用自动换票。为避免影响其他 Agent，使用专用变量名引用密钥：
 
 ```yaml
 agents:
   env:
     smart-reply-agent:
       REPLY_AUTHORITY_URL: https://reply-authority.duliday.com
-      REPLY_AUTHORITY_BEARER_TOKEN: ${REPLY_AUTHORITY_BEARER_TOKEN}
-      # RFC 完整请求截止时间为 50000ms 时，调用方需保留响应缓冲
-      REPLY_AUTHORITY_TIMEOUT_MS: "60000"
+      REPLY_AUTHORITY_BEARER_TOKEN: ${SMART_REPLY_STATIC_TOKEN}
 ```

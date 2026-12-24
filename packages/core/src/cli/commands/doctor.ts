@@ -53,6 +53,7 @@ import {
   cleanupOrphanAgentRuntimeMetadata,
   inspectManagedAgentRuntime,
 } from "../../registry/process-manager.ts";
+import { withCurrentReplyEnv } from "../../registry/discovery.ts";
 import { AgentStore } from "../../registry/store.ts";
 import type { BrowserConfig } from "../../config/schema.ts";
 import {
@@ -503,7 +504,7 @@ export default defineCommand({
 
       // 5. 已注册 Agent
       const store = new AgentStore(fullConfig.dataDir);
-      const agents = store.list();
+      const agents = store.list().map(withCurrentReplyEnv);
       checks.push({
         name: "已注册 Agent",
         status: agents.length > 0 ? "ok" : "warn",
@@ -632,7 +633,11 @@ export default defineCommand({
           ...(summary.status === "ok"
             ? {}
             : {
-                fix: `在 \`roll.config.yaml\` 的 \`agents.env.${agent.skill.name}\` 或 shell 环境中配置缺失变量`,
+                fix:
+                  runtimeInspection.status === "unverified" &&
+                  runtimeInspection.reason === "reply-authority-unavailable"
+                    ? "检查 Roll 登录状态、回复授权权限及网络连接后重试"
+                    : `在 \`roll.config.yaml\` 的 \`agents.env.${agent.skill.name}\` 或 shell 环境中配置缺失变量`,
               }),
         });
 

@@ -25,7 +25,7 @@ export const OFFICIAL_AGENT_CATALOG = [
     skillName: "smart-reply-agent",
     description:
       "招聘智能回复 Agent。根据候选人消息和上下文，向 Reply Authority Service 请求已签名回复。",
-    requiredEnv: ["REPLY_AUTHORITY_URL", "REPLY_AUTHORITY_BEARER_TOKEN"],
+    requiredEnv: [],
   },
   {
     shortName: "reply-policy-tuner",

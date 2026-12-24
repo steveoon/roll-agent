@@ -100,6 +100,26 @@ export function matchesAgentEnvField(field: AgentEnvCatalogField, query: string)
     .includes(query);
 }
 
+export function getAgentEnvSections(agent: AgentConfigCatalog, query: string) {
+  const fields = matchesAgentIdentity(agent, query)
+    ? agent.fields
+    : agent.fields.filter((field) => matchesAgentEnvField(field, query));
+  // Older registrations may still require static credentials. Never hide mandatory fields.
+  const managed =
+    (agent.name === "smart-reply-agent" || agent.name === "browser-use-agent") &&
+    agent.fields.some(
+      (field) => field.name === "REPLY_AUTHORITY_TOKEN_FILE" && !field.configurable,
+    ) &&
+    !agent.fields.some((field) => field.required && field.name.startsWith("REPLY_AUTHORITY_"));
+  const regular: AgentEnvCatalogField[] = [];
+  const replyAuthority: AgentEnvCatalogField[] = [];
+  for (const field of fields) {
+    if (managed && field.name.startsWith("REPLY_AUTHORITY_")) replyAuthority.push(field);
+    else regular.push(field);
+  }
+  return { regular, replyAuthority };
+}
+
 export function resolveValidationIssueTarget(
   catalog: RollConfigCatalog,
   issuePath: string,

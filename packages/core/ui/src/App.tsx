@@ -923,6 +923,8 @@ function focusConfigPath(path: string): void {
     .map((candidate) => fields.find((element) => element.dataset["configPath"] === candidate))
     .find((element) => element !== undefined);
   if (field === undefined) return;
+  const section = field.closest("details");
+  if (section) section.open = true;
   const focusTarget = field.querySelector<HTMLElement>(
     'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex="0"]',
   );

@@ -54,6 +54,45 @@ test("static credentials skip Roll token exchange", async () => {
   assert.deepEqual(resolved.env, env);
 });
 
+test("smart-reply rejects a standalone bearer before business calls but allows diagnostics", async () => {
+  const { skill } = discoverAgent(resolve(import.meta.dirname, "../../../../agents/smart-reply"));
+  const agent = { ...legacyAgent, skill };
+  const bearer = { REPLY_AUTHORITY_BEARER_TOKEN: "static-token" };
+  const agentsConfig = { dataDir: "/tmp/agents", env: { [skill.name]: bearer } };
+  const invalid = await resolveAgentRuntimeEnv(agent, { agentsConfig, processEnv: {} });
+  const inherited = await resolveAgentRuntimeEnv(agent, {
+    processEnv: { ...bearer, REPLY_AUTHORITY_URL: "  " },
+  });
+  for (const resolved of [invalid, inherited]) {
+    assert.deepEqual(
+      getAgentRuntimeIssues(agent, resolved).map((issue) => issue.name),
+      ["REPLY_AUTHORITY_URL"],
+    );
+  }
+  const calls: string[] = [];
+  const client = wrapClientWithToolCallPrep(
+    agent,
+    {
+      async callTool({ name }) {
+        calls.push(name);
+        return { content: [] };
+      },
+    },
+    invalid,
+  );
+  await client.callTool({ name: "diagnostic_status" });
+  await assert.rejects(client.callTool({ name: "generate_reply" }), /REPLY_AUTHORITY_URL/);
+  assert.deepEqual(calls, ["diagnostic_status"]);
+
+  for (const processEnv of [
+    { REPLY_AUTHORITY_URL: "https://reply.example.com" },
+    { REPLY_AUTHORITY_TOKEN_FILE: tokenFile },
+  ]) {
+    const resolved = await resolveAgentRuntimeEnv(agent, { agentsConfig, processEnv });
+    assert.deepEqual(getAgentRuntimeIssues(agent, resolved), []);
+  }
+});
+
 test("chat discovers smart-reply offline and retries exchange on the same client after failure", async () => {
   const { skill } = discoverAgent(resolve(import.meta.dirname, "../../../../agents/smart-reply"));
   const agent = { ...legacyAgent, skill };
@@ -269,6 +308,7 @@ test("browser-use-agent respects static bearer token and static keys URL overrid
     },
   });
   assert.equal(staticResolved.prepareToolCall, undefined);
+  assert.deepEqual(getAgentRuntimeIssues(browserAgent, staticResolved), []);
   assert.deepEqual(staticResolved.env, { REPLY_AUTHORITY_BEARER_TOKEN: "static-token" });
 
   // Static REPLY_AUTHORITY_KEYS_URL lets zhipin_send_reply skip token exchange.

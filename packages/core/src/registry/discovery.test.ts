@@ -4,7 +4,8 @@ import { writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { discoverAgent } from "./discovery.ts";
+import type { RegisteredAgent } from "../types/agent.ts";
+import { discoverAgent, withCurrentReplyEnv } from "./discovery.ts";
 
 function makeTmpDir(): string {
   const dir = resolve(tmpdir(), `roll-test-${randomUUID()}`);
@@ -21,6 +22,51 @@ describe("discoverAgent", () => {
 
   afterEach(() => {
     rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("refreshes only local reply declarations and keeps the registered runtime and secret flags", () => {
+    const agent: RegisteredAgent = {
+      skill: {
+        name: "browser-use-agent",
+        description: "registered",
+        metadata: {},
+        env: { required: [{ name: "TOKEN", secret: true }] },
+      },
+      transport: { type: "stdio", command: "original" },
+      runtime: { ownership: "on-demand" },
+      installPath: tmpDir,
+      registeredAt: new Date().toISOString(),
+      status: "idle",
+    };
+    const skillPath = resolve(tmpDir, "SKILL.md");
+    const envPath = resolve(tmpDir, "env.yaml");
+    const skill = `---
+name: browser-use-agent
+description: updated
+metadata:
+  roll-env-file: env.yaml
+  roll-command: new-command
+---
+`;
+    writeFileSync(skillPath, skill);
+    assert.equal(withCurrentReplyEnv(agent), agent);
+    writeFileSync(envPath, "optional: [");
+    assert.equal(withCurrentReplyEnv(agent), agent);
+    writeFileSync(envPath, "optional: [{ name: TOKEN, secret: false }]");
+    const refreshed = withCurrentReplyEnv(agent);
+    assert.deepEqual(refreshed, {
+      ...agent,
+      skill: { ...agent.skill, env: { optional: [{ name: "TOKEN", secret: true }] } },
+    });
+    const remote = {
+      ...agent,
+      source: { type: "remote-manifest", endpoint: "https://example.com/mcp" },
+    } as const;
+    assert.equal(withCurrentReplyEnv(remote), remote);
+    writeFileSync(skillPath, skill.replace("browser-use-agent", "reply-policy-tuner-agent"));
+    assert.equal(withCurrentReplyEnv(agent), agent);
+    const tuner = { ...agent, skill: { ...agent.skill, name: "reply-policy-tuner-agent" } };
+    assert.equal(withCurrentReplyEnv(tuner), tuner);
   });
 
   it("should parse a valid SKILL.md with stdio transport", () => {
@@ -368,22 +414,17 @@ Tools list
     }
   });
 
-  it("smart-reply-agent should expose env declarations", () => {
+  it("smart-reply-agent supports login without requiring static credentials", () => {
     const result = discoverAgent(resolve(import.meta.dirname, "../../../../agents/smart-reply"));
 
     assert.equal(result.skill.name, "smart-reply-agent");
     assert.ok(result.skill.env);
-    assert.deepEqual(
-      result.skill.env?.required?.map((item) => item.name),
-      ["REPLY_AUTHORITY_URL", "REPLY_AUTHORITY_BEARER_TOKEN"],
-    );
-    assert.deepEqual(
-      result.skill.env?.optional?.map((item) => ({ name: item.name, default: item.default })),
-      [
-        { name: "REPLY_AUTHORITY_TIMEOUT_MS", default: "60000" },
-        { name: "REPLY_AUTHORITY_TOKEN_FILE", default: undefined },
-      ],
-    );
+    assert.deepEqual(result.skill.env.required ?? [], []);
+    const optional = new Map(result.skill.env.optional?.map((item) => [item.name, item]));
+    assert.equal(optional.get("REPLY_AUTHORITY_URL")?.type, "url");
+    assert.equal(optional.get("REPLY_AUTHORITY_BEARER_TOKEN")?.secret, true);
+    assert.equal(optional.get("REPLY_AUTHORITY_TIMEOUT_MS")?.default, "60000");
+    assert.equal(optional.get("REPLY_AUTHORITY_TOKEN_FILE")?.configurable, false);
   });
 
   it("should prefer package.json#rollAgent for stdio on-demand agents", () => {

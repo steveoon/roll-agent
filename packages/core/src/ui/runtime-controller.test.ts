@@ -19,6 +19,39 @@ import {
 } from "./runtime-controller.ts";
 
 describe("createRollUiRuntimeController", () => {
+  it("refreshes the Smart Reply catalog after an in-place upgrade without re-registration", async () => {
+    await withFixture(async ({ configPath, dataDir }) => {
+      const name = "smart-reply-agent";
+      const agent = createOwnedAgent(name, "on-demand");
+      const required = [{ name: "REPLY_AUTHORITY_BEARER_TOKEN", secret: true }];
+      new AgentStore(dataDir).add({
+        ...agent,
+        installPath: dataDir,
+        skill: { ...agent.skill, env: { required } },
+      });
+      const controller = createRollUiRuntimeController({ configPath });
+      async function readBearer() {
+        const catalog = requireRecord(await controller.getCatalog());
+        assert.ok(Array.isArray(catalog.agents));
+        const reply = catalog.agents.filter(isRecord).find((item) => item.name === name);
+        assert.ok(reply && Array.isArray(reply.fields));
+        const field = reply.fields.filter(isRecord).find((item) => item.name === required[0]?.name);
+        assert.ok(field);
+        return field;
+      }
+      assert.equal((await readBearer()).required, true);
+      writeFileSync(
+        join(dataDir, "SKILL.md"),
+        `---\nname: ${name}\ndescription: updated\nmetadata:\n  roll-env-file: env.yaml\n---\n`,
+      );
+      writeFileSync(join(dataDir, "env.yaml"), JSON.stringify({ optional: required }));
+      const field = await readBearer();
+      assert.equal(field.required, false);
+      assert.equal(field.secret, true);
+      assert.equal(field.widget, "password");
+    });
+  });
+
   it("reuses Agent env metadata, saves safely, and applies only the trusted saved plan", async () => {
     await withFixture(async ({ agent, configPath, dataDir }) => {
       const harness = createLifecycleHarness(agent, dataDir);

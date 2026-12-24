@@ -1,6 +1,6 @@
 import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { readJsonFile } from "./json-file.ts";
-import { resolve, sep } from "node:path";
+import { isAbsolute, resolve, sep } from "node:path";
 import matter from "gray-matter";
 import { z } from "zod";
 import { parse as parseYaml } from "yaml";
@@ -10,6 +10,7 @@ import type {
   AgentRuntime,
   AgentSkill,
   AgentTransport,
+  RegisteredAgent,
 } from "../types/agent.ts";
 
 /** SKILL.md 解析结果 */
@@ -146,6 +147,52 @@ export function discoverAgent(agentDir: string): DiscoveredAgent {
   const runtime = manifestResolution?.runtime ?? createDefaultRuntimeForTransport(transport);
 
   return { skill, transport, runtime, skillPath, skillBody: skillBody.trim() };
+}
+
+/** Config and diagnostics only: an in-place upgrade can leave the registry snapshot stale. */
+export function withCurrentReplyEnv(agent: RegisteredAgent): RegisteredAgent {
+  const { skill, installPath } = agent;
+  if (
+    (skill.name !== "smart-reply-agent" && skill.name !== "browser-use-agent") ||
+    agent.source?.type === "remote-manifest" ||
+    !isAbsolute(installPath)
+  ) {
+    return agent;
+  }
+
+  try {
+    // Read only YAML data, not a new launch manifest or a frontmatter language engine.
+    const dir = realpathSync(installPath);
+    const skillPath = realpathSync(resolve(dir, SKILL_FILE_NAME));
+    if (!isPathInside(dir, skillPath)) return agent;
+    const raw = readFileSync(skillPath, "utf8");
+    const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(raw)?.[1];
+    if (!header) return agent;
+    const data: unknown = parseYaml(header);
+    if (!isJsonRecord(data) || data.name !== skill.name || !isJsonRecord(data.metadata)) {
+      return agent;
+    }
+    const file = data.metadata["roll-env-file"];
+    if (typeof file !== "string") return agent;
+    const env = loadSkillEnv(dir, { "roll-env-file": file }, skillPath);
+    if (!env || (!env.required?.length && !env.optional?.length)) return agent;
+
+    // A refresh must not turn a stored secret into a plaintext form field.
+    const previous = [...(skill.env?.required ?? []), ...(skill.env?.optional ?? [])];
+    const secrets = new Set(
+      previous.filter((item) => item.secret !== false).map((item) => item.name),
+    );
+    const protect = (item: AgentEnvDeclaration): AgentEnvDeclaration =>
+      item.secret === false && secrets.has(item.name) ? { ...item, secret: true } : item;
+    const current = {
+      ...(env.required ? { required: env.required.map(protect) } : {}),
+      ...(env.optional ? { optional: env.optional.map(protect) } : {}),
+    };
+    return { ...agent, skill: { ...skill, env: current } };
+  } catch {
+    // Missing or partially updated installations must remain inspectable.
+    return agent;
+  }
 }
 
 function normalizeSkillEnv(value: unknown, skillPath: string): AgentSkill["env"] | undefined {

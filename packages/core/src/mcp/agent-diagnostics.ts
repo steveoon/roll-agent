@@ -36,11 +36,30 @@ export async function inspectAgentRuntimeEnv(
   const connectionScope = new ManagedAgentConnectionScope(agentsConfig.dataDir, "diagnostics");
 
   try {
-    const { env: agentEnv } = await resolveAgentRuntimeEnv(agent, {
+    let exchangeFailed = false;
+    const { env: agentEnv, staticAuthIssue } = await resolveAgentRuntimeEnv(agent, {
       ...(options.config !== undefined ? { config: options.config } : {}),
       agentsConfig,
       probe: true,
+      onIssue: () => {
+        // Do not expose provider error details or mistake a fallback env for a valid ticket.
+        exchangeFailed = true;
+      },
     });
+    if (staticAuthIssue) {
+      return {
+        status: "unverified",
+        reason: "missing-static-url",
+        message: staticAuthIssue.message,
+      };
+    }
+    if (exchangeFailed && agent.skill.name === "smart-reply-agent") {
+      return {
+        status: "unverified",
+        reason: "reply-authority-unavailable",
+        message: "回复授权换票失败，无法确认 Smart Reply 是否可用。",
+      };
+    }
     const client = await connectionScope.connect(agent, {
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(agentEnv ? { env: agentEnv } : {}),
