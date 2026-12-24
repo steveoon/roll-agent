@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { seedTestRollAccountSession } from "../../auth/roll/session.e2e-harness.ts";
 
 const execFileAsync = promisify(execFile);
 const CLI_ENTRY = fileURLToPath(new URL("../index.ts", import.meta.url));
@@ -14,6 +15,7 @@ const CLI_ENTRY = fileURLToPath(new URL("../index.ts", import.meta.url));
 test("ask still reaches API-key routing when runtime defaults to subscription", async () => {
   const dir = mkdtempSync(join(tmpdir(), "roll-ask-subscription-"));
   try {
+    seedTestRollAccountSession(dir);
     writeFileSync(
       join(dir, "roll.config.yaml"),
       JSON.stringify({
@@ -30,7 +32,7 @@ test("ask still reaches API-key routing when runtime defaults to subscription", 
       execFileAsync(
         process.execPath,
         ["--experimental-strip-types", "--experimental-sqlite", CLI_ENTRY, "ask", "fixture"],
-        { cwd: dir },
+        { cwd: dir, env: { ...process.env, HOME: dir, USERPROFILE: dir } },
       ),
       (error: unknown) => {
         assert.ok(error instanceof Error && "stderr" in error);
@@ -216,6 +218,7 @@ globalThis.fetch = async (input, init) => {
   );
 
   let runCounter = 0;
+  seedTestRollAccountSession(dir);
   async function invokeCli(
     config: Record<string, unknown>,
     cliArgs: readonly string[],
@@ -247,7 +250,12 @@ globalThis.fetch = async (input, init) => {
         ],
         {
           cwd: dir,
-          env: { ...process.env, ROLL_TEST_FETCH_LOG: logPath },
+          env: {
+            ...process.env,
+            HOME: dir,
+            USERPROFILE: dir,
+            ROLL_TEST_FETCH_LOG: logPath,
+          },
         },
       );
       return { code: 0, stdout, stderr, requests: parseCapturedFetchLines(logPath) };

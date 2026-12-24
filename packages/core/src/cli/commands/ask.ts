@@ -1,4 +1,5 @@
 import { defineCommand } from "citty";
+import { ensureRollCliAuthenticated } from "../../auth/roll/cli-gate.ts";
 import { loadConfig } from "../../config/loader.ts";
 import {
   getMissingAgentEnvRuntimeIssues,
@@ -61,6 +62,16 @@ export default defineCommand({
     verbose: { type: "boolean", alias: "v", description: "输出调试日志", default: false },
   },
   async run({ args }) {
+    const authGate = await ensureRollCliAuthenticated({ commandName: "roll ask" });
+    if (!authGate.ok) {
+      log.error(authGate.message);
+      process.exitCode = 1;
+      return;
+    }
+    if (authGate.warning) {
+      log.warn(authGate.warning);
+    }
+
     const { config } = loadConfig();
     if (config.llm.defaultProvider === "chatgpt") {
       log.error("roll ask 暂不支持 ChatGPT 订阅。请为 llm.defaultProvider 选择 API Key provider。");

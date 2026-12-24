@@ -16,6 +16,7 @@ import { execFileSync } from "node:child_process";
 import { openScheduleStore } from "../cli/commands/schedule-command-utils.ts";
 import * as runtime from "@roll-agent/runtime";
 import { rollConfigSchema } from "../config/schema.ts";
+import { seedTestRollAccountSession } from "../auth/roll/session.e2e-harness.ts";
 import { backfillScheduledThreads, createScheduleBrowserPort } from "./schedule-history.ts";
 
 function fixture() {
@@ -211,6 +212,7 @@ test("real chat --list leaves v5 scheduler and foreign v6 threads byte-for-byte 
     const beforeLedger = readFileSync(schedulerFile);
     const beforeSource = readFileSync(sourceFile);
     const cli = new URL("../cli/index.ts", import.meta.url).pathname;
+    seedTestRollAccountSession(f.root);
     const output = execFileSync(
       process.execPath,
       [
@@ -222,7 +224,12 @@ test("real chat --list leaves v5 scheduler and foreign v6 threads byte-for-byte 
         "--all-projects",
         "--json",
       ],
-      { cwd: f.root, encoding: "utf8", timeout: 30_000 },
+      {
+        cwd: f.root,
+        env: { ...process.env, HOME: f.root, USERPROFILE: f.root },
+        encoding: "utf8",
+        timeout: 30_000,
+      },
     );
     assert.match(output, /正常对话/u);
     assert.deepEqual(readFileSync(schedulerFile), beforeLedger);

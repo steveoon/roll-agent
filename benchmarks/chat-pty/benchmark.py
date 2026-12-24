@@ -154,6 +154,33 @@ def seed_model_catalog(home: Path) -> dict:
     return data
 
 
+def seed_roll_account_session(home: Path) -> None:
+    now_ms = int(time.time() * 1000)
+    path = home / ".roll-agent/auth/roll/session.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "version": 1,
+        "issuer": "https://roll.duliday.com",
+        "clientId": "roll-cli",
+        "user": {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "displayName": "Benchmark User",
+            "role": "user",
+            "maskedPhone": "138****0000",
+            "maskedEmail": None,
+        },
+        "credentials": {
+            "accessToken": "benchmark-access-token",
+            "refreshToken": "benchmark-refresh-token",
+            "expiresAt": now_ms + 3_600_000,
+            "savedAt": now_ms,
+            "scope": "openid profile offline_access",
+        },
+    }
+    path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+    os.chmod(path, 0o600)
+
+
 class MachTimebaseInfo(ctypes.Structure):
     _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
 
@@ -786,6 +813,7 @@ class PtyFixture:
             cwd = Path(self._temporary_directory.name)
             env["HOME"] = str(cwd)
             seed_model_catalog(cwd)
+            seed_roll_account_session(cwd)
             agents_dir = cwd / "agents"
             config = {
                 "llm": {

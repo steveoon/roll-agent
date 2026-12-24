@@ -27,6 +27,7 @@ import { loadRuntimeConfig } from "../config/runtime-context.ts";
 import { loadConfig } from "../config/loader.ts";
 import { scheduleHostContextSchema } from "@roll-agent/runtime/host-contracts";
 import { DatabaseSync } from "../scheduler-host/database-fixture.test.ts";
+import { seedTestRollAccountSession } from "../auth/roll/session.e2e-harness.ts";
 
 const requestSchema = z.object({
   messages: z.array(z.object({ role: z.string(), content: z.unknown().optional() }).passthrough()),
@@ -193,6 +194,7 @@ const reader=createInterface({input:process.stdin});reader.on('line',line=>{cons
       join(task, "roll.config.yaml"),
       "runtime:\n  threads-dir: ./wrong-history\nllm:\n  default-model: wrong-model\n",
     );
+    seedTestRollAccountSession(home);
     const env: NodeJS.ProcessEnv = {
       HOME: home,
       USERPROFILE: home,

@@ -8,11 +8,13 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { SessionClaims, ThreadStore, inspectThreadLibrary } from "@roll-agent/runtime";
+import { seedTestRollAccountSession } from "../auth/roll/session.e2e-harness.ts";
 import { createSessionOwnershipHost } from "../runtime-host/session-ownership.ts";
 
 function fixture(t: TestContext, version = 10) {
   const root = mkdtempSync(join(tmpdir(), "roll-session-migration-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  seedTestRollAccountSession(root);
   const dir = join(root, "历史 with spaces");
   const store = new ThreadStore(dir);
   const id = store.createThread({ title: "existing history" });

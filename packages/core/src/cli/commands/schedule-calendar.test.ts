@@ -7,12 +7,14 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { readScheduleLedger } from "@roll-agent/runtime";
+import { seedTestRollAccountSession } from "../../auth/roll/session.e2e-harness.ts";
 import { createDaemonRecord, writeDaemonRecord } from "../../scheduler-host/daemon-record.ts";
 
 const exec = promisify(execFile);
 const cli = resolve(import.meta.dirname, "../index.ts");
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "roll-calendar-cli-"));
+  seedTestRollAccountSession(root);
   const dataDir = join(root, "scheduler");
   writeFileSync(
     join(root, "roll.config.yaml"),
@@ -28,7 +30,7 @@ function fixture() {
     invoke: (...args: string[]) =>
       exec(process.execPath, ["--experimental-strip-types", cli, "schedule", ...args], {
         cwd: root,
-        env: { ...process.env, TZ: "Asia/Shanghai", NO_COLOR: "1" },
+        env: { ...process.env, HOME: root, USERPROFILE: root, TZ: "Asia/Shanghai", NO_COLOR: "1" },
         timeout: 30_000,
       }),
     close: () => rmSync(root, { recursive: true, force: true }),

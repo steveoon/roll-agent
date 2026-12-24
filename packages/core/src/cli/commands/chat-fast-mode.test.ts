@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { seedTestRollAccountSession } from "../../auth/roll/session.e2e-harness.ts";
 
 const scenarios = {
   "duplicate on/off skips Engine switching but actual changes retain both option sets": `
@@ -169,6 +170,7 @@ for (const [name, scenario] of Object.entries(scenarios)) {
           chat: { instructions: "off" },
         }),
       );
+      seedTestRollAccountSession(directory);
       const child = spawn(
         process.execPath,
         [

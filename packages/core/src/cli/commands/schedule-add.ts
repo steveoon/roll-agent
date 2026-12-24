@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineCommand } from "citty";
+import { ensureRollCliAuthenticated } from "../../auth/roll/cli-gate.ts";
 import { loadConfig } from "../../config/loader.ts";
 import { computeAuthorityDigest } from "../../scheduler-host/authority.ts";
 import { parseScheduleRounds } from "../../scheduler-host/schedule-rounds.ts";
@@ -54,6 +55,14 @@ export default defineCommand({
   },
   async run({ args }) {
     await runScheduleCommand(async () => {
+      const authGate = await ensureRollCliAuthenticated({ commandName: "roll schedule add" });
+      if (!authGate.ok) {
+        throw new Error(authGate.message);
+      }
+      if (authGate.warning) {
+        log.warn(authGate.warning);
+      }
+
       if (
         [args.every, args.daily, args.weekly].filter((value) => value !== undefined).length !== 1
       ) {

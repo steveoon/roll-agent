@@ -12,6 +12,7 @@ import { createOwnedThreadStore } from "../runtime-host/session-ownership.ts";
 import {
   cleanupSpawnedRollProcess,
   formatSpawnedRollProcess,
+  seedTestRollAccountSession,
   waitForSmokeCondition,
   waitForSpawnedRollExit,
   type SpawnedRollProcess,
@@ -30,6 +31,7 @@ test(
     let store: runtime.ThreadStore | undefined;
     let engine: runtime.ConversationEngine | undefined;
     try {
+      seedTestRollAccountSession(workspace);
       writeFileSync(
         resolve(workspace, "roll.config.yaml"),
         `llm:

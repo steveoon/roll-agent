@@ -2,6 +2,7 @@ import type { CompletedAppOutputStatus } from "@roll-agent/protocol/app-output";
 import { readFileSync } from "node:fs";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { defineCommand } from "citty";
+import { ensureRollCliAuthenticated } from "../../auth/roll/cli-gate.ts";
 import { loadConfig } from "../../config/loader.ts";
 import {
   type AgentEnvCheckReport,
@@ -72,6 +73,16 @@ export default defineCommand({
     },
   },
   async run({ args, rawArgs }) {
+    const authGate = await ensureRollCliAuthenticated({ commandName: "roll run" });
+    if (!authGate.ok) {
+      log.error(authGate.message);
+      process.exitCode = 1;
+      return;
+    }
+    if (authGate.warning) {
+      log.warn(authGate.warning);
+    }
+
     const { config } = loadConfig();
     const store = new AgentStore(config.agents.dataDir);
     const connectionScope = new ManagedAgentConnectionScope(config.agents.dataDir, "run");

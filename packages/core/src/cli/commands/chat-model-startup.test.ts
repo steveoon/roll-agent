@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { seedTestRollAccountSession } from "../../auth/roll/session.e2e-harness.ts";
 
 for (const screenMode of ["inline", "auto"] as const) {
   test(`actual ${screenMode} chat selects a missing subscription model before entering the basic REPL`, async () => {
@@ -27,6 +28,7 @@ test("non-interactive basic chat without a model explains --model before accessi
 async function runStartup(screenMode: "inline" | "auto", interactive: boolean) {
   const directory = mkdtempSync(join(tmpdir(), "roll-chat-model-startup-"));
   try {
+    seedTestRollAccountSession(directory);
     const clackUrl = import.meta.resolve("@clack/prompts");
     const authSource = `export function getChatGptAuthService() {
       process.stderr.write('AUTH_ACCESS\\n');

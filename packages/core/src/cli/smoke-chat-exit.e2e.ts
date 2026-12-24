@@ -8,6 +8,7 @@ import { test } from "node:test";
 import {
   cleanupSpawnedRollProcess,
   formatSpawnedRollProcess,
+  seedTestRollAccountSession,
   waitForSmokeCondition,
   waitForSpawnedRollExit,
   type SpawnedRollProcess,
@@ -25,6 +26,7 @@ test(
     const entry = resolve(workspace, "chat-entry.mts");
     let shell: SpawnedRollProcess | undefined;
     try {
+      seedTestRollAccountSession(workspace);
       writeFileSync(
         resolve(workspace, "roll.config.yaml"),
         `llm:
