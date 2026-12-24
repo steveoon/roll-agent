@@ -112,6 +112,10 @@ roll skills list
 
 若子 Agent 需要专属环境变量，可在 `roll.config.yaml` 的 `agents.env.<agent-name>` 下统一声明，由宿主在启动子进程时按需注入。
 
+使用 Core 4.1.0+ 托管 Smart Reply 1.3.26+ 或 Browser Use 1.1.0+ 时，登录有相应权限的 Roll 账号即可使用回复授权，无需填写服务地址、令牌或验签公钥地址。`roll ui` 中的「回复授权（高级）」用于自定义部署。
+
+从静态授权切换时，检查 `agents.env` 和 Roll 启动环境：显式的 `REPLY_AUTHORITY_BEARER_TOKEN` 或 `REPLY_AUTHORITY_TOKEN_FILE` 会停用自动换票，`REPLY_AUTHORITY_URL` 和 `REPLY_AUTHORITY_KEYS_URL` 会覆盖默认地址。若其他 Agent 仍需静态凭据，先改为仅在其 `agents.env` 下引用独立命名的变量，再移除共享覆盖并重新启动相关进程。
+
 ### 3. 运行与编排
 
 升级到包含统一账号登录的 4.x 版本后，`chat`、`ask`、`run` 和 `schedule add/run-now/resume` 需要登录 Roll 账号。已有模型 API Key 或 ChatGPT 订阅授权仍用于模型调用，两种登录相互独立。

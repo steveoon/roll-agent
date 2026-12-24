@@ -368,22 +368,17 @@ Tools list
     }
   });
 
-  it("smart-reply-agent should expose env declarations", () => {
+  it("smart-reply-agent supports login without requiring static credentials", () => {
     const result = discoverAgent(resolve(import.meta.dirname, "../../../../agents/smart-reply"));
 
     assert.equal(result.skill.name, "smart-reply-agent");
     assert.ok(result.skill.env);
-    assert.deepEqual(
-      result.skill.env?.required?.map((item) => item.name),
-      ["REPLY_AUTHORITY_URL", "REPLY_AUTHORITY_BEARER_TOKEN"],
-    );
-    assert.deepEqual(
-      result.skill.env?.optional?.map((item) => ({ name: item.name, default: item.default })),
-      [
-        { name: "REPLY_AUTHORITY_TIMEOUT_MS", default: "60000" },
-        { name: "REPLY_AUTHORITY_TOKEN_FILE", default: undefined },
-      ],
-    );
+    assert.deepEqual(result.skill.env.required ?? [], []);
+    const optional = new Map(result.skill.env.optional?.map((item) => [item.name, item]));
+    assert.equal(optional.get("REPLY_AUTHORITY_URL")?.type, "url");
+    assert.equal(optional.get("REPLY_AUTHORITY_BEARER_TOKEN")?.secret, true);
+    assert.equal(optional.get("REPLY_AUTHORITY_TIMEOUT_MS")?.default, "60000");
+    assert.equal(optional.get("REPLY_AUTHORITY_TOKEN_FILE")?.configurable, false);
   });
 
   it("should prefer package.json#rollAgent for stdio on-demand agents", () => {

@@ -517,6 +517,32 @@ agents:
     assert.match(output, /下次 roll run \/ roll ask/);
   });
 
+  it("offers static overrides but never prompts for the managed ticket file", async () => {
+    const dataDir = resolve(cwd, "agents-data");
+    writeFileSync(resolve(cwd, "roll.config.yaml"), `agents:\n  data-dir: ${dataDir}\n`);
+    const agent = makeAgent("smart-reply-agent");
+    const store = new AgentStore(dataDir);
+    store.add({
+      ...agent,
+      skill: {
+        ...agent.skill,
+        env: {
+          optional: [
+            { name: "REPLY_AUTHORITY_TOKEN_FILE", configurable: false, secret: false },
+            { name: "REPLY_AUTHORITY_TIMEOUT_MS", secret: false },
+          ],
+        },
+      },
+    });
+    const prompts = new FakePrompts({ confirm: [true, false], text: ["65000"] });
+    await setupAgentEnv(agent.skill.name, prompts);
+    assert.doesNotMatch(prompts.messages.join("\n"), /REPLY_AUTHORITY_TOKEN_FILE/);
+    assert.deepEqual(readConfig(cwd)["agents"], {
+      "data-dir": dataDir,
+      env: { "smart-reply-agent": { REPLY_AUTHORITY_TIMEOUT_MS: "65000" } },
+    });
+  });
+
   it("tells core-managed agents how to apply env changes", async () => {
     const dataDir = resolve(cwd, "agents-data");
     writeFileSync(

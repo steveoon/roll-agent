@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  getAgentEnvSections,
   getCatalogSearchMatches,
   getCatalogSearchResults,
   resolveValidationIssueTarget,
   resolveVisibleNavigationTarget,
 } from "./catalog-search.ts";
-import type { RollConfigCatalog } from "../types.ts";
+import type { AgentConfigCatalog, RollConfigCatalog } from "../types.ts";
 
 const base = {
   path: [],
@@ -90,6 +91,40 @@ describe("Roll UI catalog search", () => {
         description: "Restrict local network access",
       },
     ]);
+  });
+
+  it("groups only managed reply settings and keeps static overrides searchable", () => {
+    const browser = catalog.agents[0];
+    assert.ok(browser);
+    const ticket = {
+      ...base,
+      type: "string",
+      name: "REPLY_AUTHORITY_TOKEN_FILE",
+      configurable: false,
+      required: false,
+    } as const;
+    const bearer = {
+      ...ticket,
+      name: "REPLY_AUTHORITY_BEARER_TOKEN",
+      configurable: true,
+      secret: true,
+    };
+    const fields = [...browser.fields, ticket, bearer];
+    for (const name of ["browser-use-agent", "smart-reply-agent"]) {
+      const agent: AgentConfigCatalog = { ...browser, name, fields };
+      assert.deepEqual(getAgentEnvSections(agent, ""), {
+        regular: browser.fields,
+        replyAuthority: [ticket, bearer],
+      });
+      assert.deepEqual(getAgentEnvSections(agent, "bearer"), {
+        regular: [],
+        replyAuthority: [bearer],
+      });
+    }
+    const legacy = { ...browser, fields: [ticket, { ...bearer, required: true }] };
+    assert.deepEqual(getAgentEnvSections(legacy, "").regular, legacy.fields);
+    const other = { ...browser, name: "reply-policy-tuner-agent", fields };
+    assert.deepEqual(getAgentEnvSections(other, "").regular, fields);
   });
 
   it("keeps the active target when it still matches", () => {

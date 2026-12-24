@@ -16,7 +16,7 @@ export function explainConfig(path: string | undefined): void {
     }
     console.log("\n示例:");
     console.log("  roll config explain install.registry");
-    console.log("  roll config explain agents.env.browser-use-agent.REPLY_AUTHORITY_URL");
+    console.log("  roll config explain agents.env.browser-use-agent.BROWSER_VISUAL_CURSOR");
     return;
   }
 

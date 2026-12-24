@@ -98,13 +98,16 @@ describe("OFFICIAL_AGENT_CATALOG 自检", () => {
     }
   });
 
-  it("requiredEnv 不重复且专用 Agent 非空", () => {
+  it("requiredEnv 不重复，只有需要手动配置的 Agent 列出必填项", () => {
     for (const entry of OFFICIAL_AGENT_CATALOG) {
       assert.equal(new Set(entry.requiredEnv).size, entry.requiredEnv.length);
-      if (entry.shortName !== "browser-use" && entry.shortName !== "ruyi") {
-        assert.ok(entry.requiredEnv.length > 0);
-      }
     }
+    assert.deepEqual(
+      OFFICIAL_AGENT_CATALOG.filter((entry) => entry.requiredEnv.length === 0)
+        .map((entry) => entry.shortName)
+        .sort(),
+      ["browser-use", "ruyi", "smart-reply"],
+    );
   });
 
   it("getAgentCatalog 默认返回官方 catalog", () => {

@@ -1,5 +1,5 @@
 import { useEffect, useId } from "react";
-import { matchesAgentEnvField, matchesAgentIdentity } from "../lib/catalog-search.ts";
+import { getAgentEnvSections } from "../lib/catalog-search.ts";
 import { resolveConfigSecretPresentation } from "../lib/config-secret.ts";
 import { formatPath, getAtPath } from "../lib/config-value.ts";
 import { describeFieldState, sameConfigValue } from "../lib/field-presentation.ts";
@@ -33,9 +33,26 @@ export function AgentEnvironmentEditor({
   onValidityChange,
   configuredSecretPathKeys,
 }: AgentEnvironmentEditorProps) {
-  const fields = matchesAgentIdentity(agent, searchQuery)
-    ? agent.fields
-    : agent.fields.filter((field) => matchesAgentEnvField(field, searchQuery));
+  const { regular, replyAuthority } = getAgentEnvSections(agent, searchQuery);
+  const hasOverrides = replyAuthority.some(
+    (field) => getAtPath(baseline, ["agents", "env", agent.name, field.name]) !== undefined,
+  );
+  function renderField(field: AgentEnvCatalogField) {
+    const path: ConfigPath = ["agents", "env", agent.name, field.name];
+    return (
+      <AgentField
+        key={field.name}
+        field={field}
+        path={path}
+        value={getAtPath(persisted, path)}
+        baselineValue={getAtPath(baseline, path)}
+        onSet={(value) => onSet(path, value)}
+        onDelete={() => onDelete(path)}
+        onValidityChange={onValidityChange}
+        configuredSecretPathKeys={configuredSecretPathKeys}
+      />
+    );
+  }
   return (
     <section
       className="catalog-object"
@@ -60,23 +77,19 @@ export function AgentEnvironmentEditor({
         </span>
       </div>
       <div className="field-stack">
-        {fields.length === 0 && <div className="empty-state">没有匹配的环境变量。</div>}
-        {fields.map((field) => {
-          const path: ConfigPath = ["agents", "env", agent.name, field.name];
-          return (
-            <AgentField
-              key={field.name}
-              field={field}
-              path={path}
-              value={getAtPath(persisted, path)}
-              baselineValue={getAtPath(baseline, path)}
-              onSet={(value) => onSet(path, value)}
-              onDelete={() => onDelete(path)}
-              onValidityChange={onValidityChange}
-              configuredSecretPathKeys={configuredSecretPathKeys}
-            />
-          );
-        })}
+        {regular.length === 0 && replyAuthority.length === 0 && (
+          <div className="empty-state">没有匹配的环境变量。</div>
+        )}
+        {regular.map(renderField)}
+        {replyAuthority.length > 0 && (
+          <details key={agent.name} open={searchQuery.length > 0 || hasOverrides}>
+            <summary className="text-button">回复授权（高级） · 登录 Roll 后默认无需填写</summary>
+            <p className="section-description">
+              如在配置文件或启动环境中设置静态令牌或指定票据文件，Roll 将停止自动换票。
+            </p>
+            <div className="field-stack">{replyAuthority.map(renderField)}</div>
+          </details>
+        )}
       </div>
     </section>
   );

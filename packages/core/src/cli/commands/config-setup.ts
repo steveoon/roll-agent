@@ -407,7 +407,8 @@ export async function setupAgentEnv(
     initialValue: false,
   });
   if (configureOptional) {
-    for (const declaration of declarations.filter((item) => !item.required)) {
+    for (const declaration of declarations) {
+      if (declaration.required || declaration.configurable === false) continue;
       const reportItem = reportItems.get(declaration.name);
       const value = await promptAgentEnvValue(
         {
