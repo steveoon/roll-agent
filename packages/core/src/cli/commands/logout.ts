@@ -1,6 +1,8 @@
+import chalk from "chalk";
 import { defineCommand } from "citty";
 import { getRollAccountService } from "../../auth/roll/service.ts";
 import { RollCompanionControlPlaneClient } from "../../companion-host/roll-control-plane.ts";
+import { log } from "../utils/output.ts";
 import { createCompanionCliApplication } from "./companion-command-utils.ts";
 
 export default defineCommand({
@@ -73,24 +75,28 @@ export default defineCommand({
     }
 
     if (companionUnenrolled) {
-      console.error("已同步停止并解除本机 Roll Companion 绑定。");
+      log.success("已同步停止并解除本机 Roll Companion 绑定");
     } else if (companionUnenrollError !== undefined) {
-      console.error(`警告：未能解除本机 Companion 绑定：${companionUnenrollError}`);
+      log.warn(`未能解除本机 Companion 绑定：${companionUnenrollError}`);
       process.exitCode = 1;
     }
 
     if (!result.hadSession) {
-      console.log("当前设备尚未登录 Roll 账号。");
+      log.info("当前设备尚未登录 Roll 账号");
     } else {
-      console.log("已退出当前设备的 Roll 账号登录（不影响其他设备及本地对话历史）。");
+      log.success("已退出当前设备的 Roll 账号登录");
+      console.error(`  ${chalk.dim("不影响其他设备及本地对话历史")}`);
       if (!result.revocationConfirmed) {
-        console.error("提示：未能确认远端会话已撤销，本机凭证已清除；联网后会话会自动失效。");
+        log.warn("未能确认远端会话已撤销，本机凭证已清除；联网后会话会自动失效");
       }
     }
 
     if (companionStillEnrolled && companionUnenrollError === undefined) {
+      log.info(
+        `本机仍绑定了 Roll Companion ${chalk.dim(`(Workspace: ${enrolledBefore.workspaceId})`)}`,
+      );
       console.error(
-        `提示：本机仍绑定了 Roll Companion（Workspace: ${enrolledBefore.workspaceId}）。如需一并解除远端设备绑定，请运行 roll companion unenroll，或下次使用 roll logout --unenroll-companion。`,
+        `  ${chalk.dim(`如需一并解绑，请运行 ${chalk.cyan("roll companion unenroll")} 或下次使用 ${chalk.cyan("roll logout --unenroll-companion")}`)}`,
       );
     }
   },

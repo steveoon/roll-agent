@@ -1,5 +1,5 @@
 import { defineCommand } from "citty";
-import { ensureRollCliAuthenticated } from "../../auth/roll/cli-gate.ts";
+import { ensureRollCliAuthenticated, reportRollCliAuthDenied } from "../../auth/roll/cli-gate.ts";
 import { loadConfig } from "../../config/loader.ts";
 import {
   getMissingAgentEnvRuntimeIssues,
@@ -64,7 +64,7 @@ export default defineCommand({
   async run({ args }) {
     const authGate = await ensureRollCliAuthenticated({ commandName: "roll ask" });
     if (!authGate.ok) {
-      log.error(authGate.message);
+      reportRollCliAuthDenied(authGate);
       process.exitCode = 1;
       return;
     }

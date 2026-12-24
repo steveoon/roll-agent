@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   ensureRollCliAuthenticated,
   formatRollAccountIdentity,
+  formatRollIssuerHost,
   runInteractiveRollBrowserLogin,
+  tryReadValidLocalRollSession,
   type RollCliAuthService,
 } from "./cli-gate.ts";
 import { RollAccountError } from "./errors.ts";
 import type { RollAccountLoginProgress, RollAccountStatus, RollAccountUser } from "./schemas.ts";
+import { seedTestRollAccountSession } from "./session.e2e-harness.ts";
 
 const TEST_USER: RollAccountUser = {
   id: "a90a8ff7-f463-4629-8a65-ad97c4034313",
@@ -249,6 +255,62 @@ describe("runInteractiveRollBrowserLogin", () => {
 
     assert.equal(completed.user.id, TEST_USER.id);
     assert.equal(formatRollAccountIdentity(completed.user), "思文 (185****3621)");
+    assert.equal(formatRollIssuerHost("https://roll.duliday.com"), "roll.duliday.com");
     assert.ok(lines.some((line) => line.includes("https://roll.duliday.com/oauth/authorize")));
+  });
+});
+
+describe("tryReadValidLocalRollSession", () => {
+  it("reads valid non-expired session and rejects expired, mismatched issuer, or corrupt files", () => {
+    const dir = mkdtempSync(join(tmpdir(), "roll-cli-gate-fast-"));
+    try {
+      assert.equal(tryReadValidLocalRollSession({ homeDir: dir }), undefined);
+
+      const now = 1_700_000_000_000;
+      const sessionPath = seedTestRollAccountSession(dir, {
+        issuer: "https://roll.duliday.com",
+        expiresAt: now + 600_000,
+        userId: TEST_USER.id,
+        displayName: "思文",
+      });
+
+      const valid = tryReadValidLocalRollSession({
+        homeDir: dir,
+        issuer: "https://roll.duliday.com",
+        now: () => now,
+      });
+      assert.equal(valid?.id, TEST_USER.id);
+      assert.equal(valid?.displayName, "思文");
+
+      assert.equal(
+        tryReadValidLocalRollSession({
+          homeDir: dir,
+          issuer: "https://other.example.com",
+          now: () => now,
+        }),
+        undefined,
+      );
+
+      assert.equal(
+        tryReadValidLocalRollSession({
+          homeDir: dir,
+          issuer: "https://roll.duliday.com",
+          now: () => now + 590_000,
+        }),
+        undefined,
+      );
+
+      writeFileSync(sessionPath, "{not-json", "utf8");
+      assert.equal(
+        tryReadValidLocalRollSession({
+          homeDir: dir,
+          issuer: "https://roll.duliday.com",
+          now: () => now,
+        }),
+        undefined,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

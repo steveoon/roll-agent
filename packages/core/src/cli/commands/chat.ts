@@ -33,7 +33,7 @@ import { createInteractiveChatModelControls } from "../chat/model-switch.ts";
 import { findLlmModelChoice, listLlmModelChoices } from "../../llm/model-choices.ts";
 import { writeDefaultLlm } from "../../config/default-llm-writer.ts";
 import { getChatGptAuthService } from "../../auth/chatgpt/service.ts";
-import { ensureRollCliAuthenticated, formatRollAccountIdentity } from "../../auth/roll/cli-gate.ts";
+import { ensureRollCliAuthenticated, reportRollCliAuthDenied } from "../../auth/roll/cli-gate.ts";
 import {
   resolveInteractiveChatLlm,
   chatGptModelChoices,
@@ -731,15 +731,12 @@ export default defineCommand({
       interactiveLogin: canPrompt,
     });
     if (!authGate.ok) {
-      log.error(authGate.message);
+      reportRollCliAuthDenied(authGate);
       process.exitCode = 1;
       return;
     }
     if (authGate.warning) {
       log.warn(authGate.warning);
-    }
-    if (authGate.loggedInNow) {
-      log.success(`Roll 账号登录成功：${formatRollAccountIdentity(authGate.user)}`);
     }
 
     if (args.list) {
