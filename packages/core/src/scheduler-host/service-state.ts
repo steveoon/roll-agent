@@ -21,6 +21,8 @@ export interface SchedulerServiceBinary {
   readonly command: string;
   readonly cliEntrypoint: string;
   readonly rollVersion: string;
+  readonly hostAppPath?: string;
+  readonly hostAppDigest?: string;
 }
 
 export interface SchedulerServiceStateSnapshot {
@@ -74,11 +76,21 @@ function parseSchedulerServiceBinary(
   ) {
     return undefined;
   }
+  const hostAppPath = value.hostAppPath;
+  const hostAppDigest = value.hostAppDigest;
+  if (
+    (hostAppPath !== undefined && (!isNonEmptyString(hostAppPath) || !isAbsolute(hostAppPath))) ||
+    (hostAppDigest !== undefined && !isNonEmptyString(hostAppDigest))
+  ) {
+    return undefined;
+  }
   return {
     binary: {
       command: value.command.trim(),
       cliEntrypoint: value.cliEntrypoint.trim(),
       rollVersion: value.rollVersion.trim(),
+      ...(hostAppPath !== undefined ? { hostAppPath: hostAppPath.trim() } : {}),
+      ...(hostAppDigest !== undefined ? { hostAppDigest: hostAppDigest.trim() } : {}),
     },
   };
 }
@@ -276,6 +288,8 @@ export function removeSchedulerServiceState(
     current.state.binary?.command !== expected.binary?.command ||
     current.state.binary?.cliEntrypoint !== expected.binary?.cliEntrypoint ||
     current.state.binary?.rollVersion !== expected.binary?.rollVersion ||
+    current.state.binary?.hostAppPath !== expected.binary?.hostAppPath ||
+    current.state.binary?.hostAppDigest !== expected.binary?.hostAppDigest ||
     current.state.replacementFrom?.generation !== expected.replacementFrom?.generation
   ) {
     return false;

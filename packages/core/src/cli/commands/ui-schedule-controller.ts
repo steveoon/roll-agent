@@ -6,6 +6,7 @@ import { auditScheduledServicePlaceholders } from "../../config/placeholder-audi
 import { computeAuthorityDigest } from "../../scheduler-host/authority.ts";
 import { inspectDaemon } from "../../scheduler-host/daemon-record.ts";
 import { executeScheduledApproval } from "../../scheduler-host/execute-approval.ts";
+import { requestMacOsHostPermission } from "../../scheduler-host/macos-server-host.ts";
 import { sendTestApprovalNotification } from "../../scheduler-host/notifications.ts";
 import { createSchedulerPaths } from "../../scheduler-host/paths.ts";
 import {
@@ -129,10 +130,23 @@ export async function createDefaultScheduleController(
         );
         return { ok: true, uninstalled };
       },
+      requestPermission: async ({ permission, openSettings }) => {
+        const config = loadBoundConfig();
+        const paths = createSchedulerPaths(config.scheduler.dataDir);
+        const state = inspectSchedulerServiceState(schedulerServiceStatePath());
+        const installedAppExecutablePath =
+          state.status === "valid" ? state.state.binary?.hostAppPath : undefined;
+        return requestMacOsHostPermission({
+          permission,
+          openSettings,
+          controlSocketPath: paths.controlSocketPath,
+          ...(installedAppExecutablePath !== undefined ? { installedAppExecutablePath } : {}),
+        });
+      },
     },
     authorityDigestFor: (_cwd, schedule) =>
       computeAuthorityDigest(loadScheduleConfig(schedule).config),
-    approve: async ({ id, skipContinuation }) => {
+    approve: async ({ id, skipContinuation, rememberForSchedule }) => {
       const config = loadBoundConfig();
       const runtime = await loadRuntime();
       const store = openScheduleStore(config, runtime);
@@ -142,6 +156,7 @@ export async function createDefaultScheduleController(
           runtime,
           approvalId: id,
           ...(skipContinuation !== undefined ? { skipContinuation } : {}),
+          ...(rememberForSchedule !== undefined ? { rememberForSchedule } : {}),
         });
       } finally {
         store.close();

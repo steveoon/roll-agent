@@ -27,6 +27,7 @@ import {
   COMPLETION_NOTIFICATION_SOURCES,
   dispatchApprovalNotifications,
   dispatchCompletionNotifications,
+  dispatchPermissionBlockedNotification,
   summarizeScheduleRoundsForNotification,
 } from "../../scheduler-host/notifications.ts";
 import { installStopSignals } from "../../scheduler-host/stop-signals.ts";
@@ -166,6 +167,16 @@ export default defineCommand({
                 warn: (message) => log.warn(message),
                 now: () => completedAtMs,
               },
+            });
+          },
+          onPermissionBlocked: async ({ schedule, invocation }) => {
+            const config = resolvedTurnConfig ?? loadScheduleConfig(schedule).config;
+            await dispatchPermissionBlockedNotification({
+              scheduleId: schedule.id,
+              scheduleName: schedule.name,
+              invocationId: invocation.id,
+              config: config.scheduler.notifications,
+              deps: { warn: (message) => log.warn(message) },
             });
           },
           stopSignal: stop.controller.signal,

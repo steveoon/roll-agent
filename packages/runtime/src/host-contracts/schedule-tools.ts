@@ -1,5 +1,6 @@
 import type { ScheduleHostContext } from "./schedule-context.ts";
 import type { ScheduleRecord } from "../scheduler/types.ts";
+import type { ScheduleToolGrants } from "../scheduler/tool-grants.ts";
 import type { ScheduleTimingInput } from "../scheduler/trigger.ts";
 
 export const SCHEDULE_TOOL_ERROR_CODES = {
@@ -21,6 +22,8 @@ export const SCHEDULE_READINESS_WARNING_CODES = [
   "data-dir-mismatch",
   "daemon-version-mismatch",
   "unresolved-placeholders",
+  "legacy-node-host",
+  "macos-permissions-incomplete",
 ] as const;
 
 export interface ScheduleReadinessWarning {
@@ -42,6 +45,7 @@ export interface ScheduleToolCreateRequest extends ScheduleTimingInput {
   readonly maxRun?: string | undefined;
   readonly rounds?: number | undefined;
   readonly notifyOnComplete?: ScheduleRecord["notifyOnComplete"] | undefined;
+  readonly toolGrants?: ScheduleToolGrants | undefined;
 }
 
 export interface ScheduleCreateAdmission {
@@ -58,6 +62,7 @@ export interface ScheduleCreateAdmission {
   readonly maxRunMs: number | undefined;
   readonly maxRounds: ScheduleRecord["maxRounds"];
   readonly notifyOnComplete?: ScheduleRecord["notifyOnComplete"] | undefined;
+  readonly toolGrants?: ScheduleToolGrants | undefined;
   readonly maxRunDisplay: string;
   readonly dataDir: string;
   readonly authorityDigest: string;
@@ -74,6 +79,7 @@ export interface ScheduleToolScheduleView {
   readonly rounds: { readonly max: number | null; readonly started: number };
   readonly roundsDisplay: string;
   readonly notifyOnComplete?: ScheduleRecord["notifyOnComplete"] | undefined;
+  readonly toolGrants?: ScheduleToolGrants | undefined;
   readonly trigger: {
     readonly everyMs?: number | undefined;
     readonly display: string;
@@ -109,6 +115,7 @@ export interface ScheduleToolListItem {
   readonly rounds: { readonly max: number | null; readonly started: number };
   readonly roundsDisplay: string;
   readonly notifyOnComplete?: ScheduleRecord["notifyOnComplete"] | undefined;
+  readonly toolGrants?: ScheduleToolGrants | undefined;
   readonly trigger: string;
   readonly timeZone?: string | undefined;
   readonly cwd: string;
@@ -172,4 +179,5 @@ export interface ScheduleToolPort {
     query: ScheduleToolListQuery,
     sessionCwd: string,
   ): Promise<ScheduleToolListOutcome | ScheduleToolError>;
+  probeReadinessWarnings?(dataDir: string): Promise<readonly ScheduleReadinessWarning[]>;
 }

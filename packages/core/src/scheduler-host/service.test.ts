@@ -48,6 +48,31 @@ test("scheduler service identity 指向 roll schedule daemon --foreground", () =
   assert.equal(plan.serviceTarget, `gui/501/${SCHEDULER_SERVICE_LABEL}`);
 });
 
+test("scheduler service identity 传入 macOsHostExecutable 时由 Roll Server 监督启动", () => {
+  const invocation = createBundledRollInvocation({
+    command: "/bundle/node",
+    cliEntrypoint: "/bundle/roll.js",
+    execArgv: [],
+  });
+  const home = "/Users/tester";
+  const dataDir = resolve(home, ".roll-agent", "scheduler");
+  const paths = createSchedulerPaths(dataDir, home);
+  const hostExec =
+    "/Users/tester/Library/Application Support/Roll/Roll Server.app/Contents/MacOS/RollServer";
+  const identity = schedulerServiceIdentity(paths, invocation, {
+    maxConcurrentRuns: 2,
+    macOsHostExecutable: hostExec,
+  });
+  assert.deepEqual(identity.programArguments.slice(0, 5), [
+    hostExec,
+    "--supervise",
+    "--control-socket",
+    paths.controlSocketPath,
+    "--",
+  ]);
+  assert.equal(identity.programArguments[5], "/bundle/node");
+});
+
 test("scheduler service identity 把 metadata generation 传给 daemon 启动握手", () => {
   const invocation = createBundledRollInvocation({
     command: "/bundle/node",

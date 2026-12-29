@@ -12,6 +12,7 @@ export const SCHEDULE_ACTION_PATHS = {
   approve: "/api/schedule/approvals/approve",
   reject: "/api/schedule/approvals/reject",
   "test-notification": "/api/schedule/notifications/test",
+  "request-permission": "/api/schedule/permissions/request",
 } as const;
 
 export type ScheduleAction = keyof typeof SCHEDULE_ACTION_PATHS;
@@ -48,6 +49,10 @@ const SCHEDULE_ACTION_PRESENTATIONS: Readonly<Record<ScheduleAction, ScheduleAct
       label: "发送测试通知",
       progress: "正在向已保存配置中的桌面与 Webhook 通道发送测试通知…",
     },
+    "request-permission": {
+      label: "授权系统权限",
+      progress: "正在以 Roll Server 身份注册系统权限并打开 macOS 系统设置…",
+    },
   };
 
 export function describeScheduleAction(action: ScheduleAction): ScheduleActionPresentation {
@@ -70,13 +75,23 @@ export function describeScheduleActionResult(
   if (action === "approve") {
     const outcome = typeof result?.outcome === "string" ? result.outcome : undefined;
     const error = typeof result?.error === "string" ? result.error : undefined;
+    const remembered =
+      typeof result?.rememberedGrant === "object" && result.rememberedGrant !== null
+        ? (result.rememberedGrant as Readonly<Record<string, unknown>>)
+        : undefined;
+    const rememberNote =
+      remembered?.applied === true
+        ? `（已加入本任务永久允许${typeof remembered.description === "string" ? `：${remembered.description}` : ""}）`
+        : typeof remembered?.skippedReason === "string"
+          ? `（未加入永久允许：${remembered.skippedReason}）`
+          : "";
     if (outcome === "completed") {
-      return { tone: "success", message: "已批准操作已成功执行并完成续跑收尾。" };
+      return { tone: "success", message: `已批准操作已成功执行并完成续跑收尾${rememberNote}。` };
     }
     if (outcome === "needs_confirmation") {
       return {
         tone: "warning",
-        message: "已批准操作已成功执行，续跑过程中又遇到新的待确认操作，请继续处理。",
+        message: `已批准操作已成功执行${rememberNote}，续跑过程中又遇到新的待确认操作，请继续处理。`,
       };
     }
     if (outcome === "continuation-failed") {
@@ -136,6 +151,17 @@ export function describeScheduleActionResult(
   }
   if (action === "test-notification") {
     return formatTestNotificationToast(result);
+  }
+  if (action === "request-permission") {
+    const permission = typeof result?.permission === "string" ? result.permission : "";
+    const labelName = permission === "screen-recording" ? "录屏与系统录音" : "辅助功能";
+    return {
+      tone: "success",
+      message:
+        permission === "screen-recording"
+          ? `已打开「${labelName}」设置：请勾选 Roll Server，完成后点「重启服务」即可生效。`
+          : `已打开「${labelName}」设置：请为 Roll Server 开启完整权限（控制整台 Mac 和所有 App），页面将自动刷新状态。`,
+    };
   }
   if (action === "extend" && result?.extended === false) {
     return { tone: "success", message: "这次追加轮数已处理，未重复增加额度。" };
@@ -235,6 +261,22 @@ export function deriveScheduleWarnings(status: ScheduleStatusSummary): readonly 
     warnings.push(
       `有 ${keys.length} 个密钥（${preview}）目前只在你的终端里配置过，后台自动运行的定时任务读取不到它们，运行会因此失败。修复方法：把这些密钥写入文件 ~/.roll-agent/secrets.env（每行一条，格式「名称=值」，并把文件权限设为仅本人可读），保存后下次运行自动生效。`,
     );
+  }
+  const hostPerms = status.service.hostPermissions;
+  if (
+    hostPerms !== undefined &&
+    !hostPerms.readyForDesktopAutomation &&
+    hostPerms.source !== "unavailable"
+  ) {
+    if (hostPerms.accessibility === "partial") {
+      warnings.push(
+        "后台 Roll Server 辅助功能目前仅授权了部分 App（macOS 保护覆盖模式），定时任务切换窗口或操作小程序等关联组件会报 -25211。请在下方「后台系统权限」中打开辅助功能，为 Roll Server 改为完整权限（控制整台 Mac 和所有 App）。",
+      );
+    } else if (hostPerms.accessibility !== "full" || hostPerms.screenRecording !== "granted") {
+      warnings.push(
+        "后台 Roll Server 尚未配齐 macOS 辅助功能与录屏权限，涉及桌面/如意操控的定时任务将会被系统拦截。请在下方「后台系统权限」一键完成首次配置。",
+      );
+    }
   }
   if (status.service.metadataStatus === "invalid") {
     warnings.push(

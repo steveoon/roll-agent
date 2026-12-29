@@ -753,6 +753,7 @@ function isScheduleRow(value: unknown): value is ScheduleRow {
     optionalString(value.lastRunAt) &&
     optionalString(value.lastError) &&
     optionalString(value.maxRun) &&
+    optionalString(value.toolGrantsDisplay) &&
     (value.liveRun === undefined ||
       (isRecord(value.liveRun) &&
         typeof value.liveRun.id === "string" &&
@@ -807,6 +808,9 @@ function isScheduleApprovalRow(value: unknown): value is ScheduleApprovalRow {
     optionalString(value.inputJson) &&
     optionalString(value.reason) &&
     optionalString(value.nonReplayableReason) &&
+    (value.canRememberForSchedule === undefined ||
+      typeof value.canRememberForSchedule === "boolean") &&
+    optionalString(value.rememberGrantDescription) &&
     optionalString(value.decidedAt) &&
     optionalString(value.decisionNote) &&
     optionalString(value.executionStartedAt) &&

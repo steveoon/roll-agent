@@ -18,7 +18,7 @@
   replacement 以 `installing + replacementFrom + generation` 持久化恢复身份。
 - `roll schedule add --max-run` 是每任务上限（60s–24h，缺省 1h）；timeout 终态重分类必须使用
   original attempt + `timedOutAtMs` CAS，避免覆盖时限内成功或后续 attempt。
-- 待确认审批表 `schedule_approvals` 与任务完成通知策略持久化于 `schedules.db` v12（只读查询保持兼容 v5–v12 且不写文件）：`schedule_approvals` 将
+- 待确认审批表 `schedule_approvals`、任务级能力白名单 `schedules.tool_grants_json`、运行失败分类 `invocations.failure_kind` 与任务完成通知策略持久化于 `schedules.db` v13（只读查询保持兼容 v5–v13 且不写文件）：`schedule_approvals` 将
   `decision`、`executionStatus`、`continuationStatus` 三段独立记账；`schedules.notify_on_complete`（`inherit` / `on` / `off`，默认 `inherit`）允许按任务覆盖全局 `scheduler.notifications.on-complete`（默认关闭）；`invocations.round_number` 在 `claimDue` 扣减轮数时持久化本次自动运行的 1-based 轮号（避免延迟放行时误用任务累计 `roundsStarted`）；`invocations.completion_notified_attempt` 配合 `ScheduleStore.claimInvocationCompletionNotification` 在 `BEGIN IMMEDIATE` 事务内原子复核 `mode = 'scheduled'`，且当同 `(invocation_id, attempt)` 存在审批项时要求全部审批均已获批成功并完成合法续跑（`approved + succeeded + completed/needs_confirmation` 且至少一条 `completed`，保持 `A → C` 连续放行语义，对拒绝/过期/失败/跳过顺序无关地不误报整轮成功），保证常规完成与并发多审批续跑收尾每轮至多触发一次完成通知（不误报手动 `run-now`、仅执行不续跑、未决或部分未执行多审批以及重试中间态）。`roll.edit_file` 与
   `roll.write_file` 在无人值守拦截期仍先通过原有读前/匹配前置校验，并将审批瞬间的原始字节
   `baselineDigest`（`string | null`）与路径准入快照持久化到 `preconditions_json`（不污染
@@ -38,6 +38,13 @@
   中途崩溃时保留动作成功并将续跑标为 `failed`。桌面 / Webhook 通知（待确认与完成通知）均严格脱敏，不外发模型正文 `outputExcerpt`、完整命令或原始工具入参，普通
   `roll chat --json` 保持原有摘要契约不输出原始工具入参，仅本机审批详情/放行确认预览展示格式化原
   样参数。
+- 定时任务执行策略与 macOS 后台宿主约定：
+  - macOS 用户服务（LaunchAgent）默认通过开源原生宿主 `Roll Server.app`（`com.roll-agent.server`，原子同步至 `~/Library/Application Support/Roll/Roll Server.app`）以 `--supervise --control-socket <sock> -- <node> ...` 启动调度 daemon，保持 `Roll Server.app` 为整棵后代进程树的 macOS TCC Responsible Process；旧版裸 `node` LaunchAgent 自动识别为 `outdated` 并在 `service restart`/`install` 时平滑升级。控制面 socket（`0700` 目录 + `0600` + `getpeereid` 校验同 UID）仅提供真实后台进程的 `probe`/`request` 权限探测与引导注册。
+  - `schedule setup` 升级或刷新权限时用已安装服务的控制通道和重启设置，保留账本目录、并发数与保留策略。独立探针只供诊断。
+  - 单轮执行中若检测到未恢复的系统权限阻断（如 `perm_denied` / `ax_error -25211` / `desktop_status` 报告受限），以 `terminal: true, failureKind: "permission_denied"` 结算。自动调度被暂停时发送一次脱敏权限告警。
+  - `desktop_batch` 在外层调用成功时也可能包含失败。仅从失败步骤的 `error` 和收尾的 `observeError` 判断权限错误。单步和批量按同一 Agent 的对应操作判断恢复，成功列窗不能清除观察失败。
+  - 任务授权只处理原策略要求确认的操作。内建写入和编辑工具通过 `fileWriteBaseline.admittedExternal` 标识工作区外写入，这类写入不能凭工具名免确认。
+  - 任务级能力白名单 `ScheduleToolGrantPolicy`（`packages/runtime/src/policy/schedule-grant-policy.ts`）位于 `ConfigurableToolPolicy` 与 `UnattendedToolPolicy` 之间：绝不绕过底层 `deny` 与 `destructiveHint` 红线；工作区外只读文件访问（`gateExternalPath` 已统一收口先经过 `ToolPolicy`）仅在显式 `allowReadPaths` 规范化命中（防前缀伪匹配与 symlink 逃逸）时放行；安全 Shell 仅在 `allowSafeShell` 下放行工作区内非危险命令。审批放行支持 `rememberForSchedule`（经 `derivePermanentGrantPatchFromApproval` 过滤破坏性/写文件/危险或越界 Shell 后原子追加到 `schedules.tool_grants_json`，续跑立即生效）。
 - 定时会话生命周期清理遵循跨库 fail-closed 编排（`packages/core/src/scheduler-host/prune-scheduled-threads.ts`）：账本 `pruneInvocations` 与定时会话清理共用同一份 `scheduler.retention` 策略（默认 30 天、单任务最多 100 条；daemon 启动时锁定保留期配置快照，运行期不热加载重读以免配置文件移走时回退默认 30 天，配置损坏无法确认时跳过清理绝不降级使用更短期限；`service install` / `service restart` 将安装当时解析出的 `retention` 一并固化进服务启动参数与 `scheduler-service.json`，早期未固化 `retention` 的旧服务定义跳过自动清理以避免项目外回退默认 30 天），并统一保护活跃运行（含 `tree_unsettled`）与未完结审批（含 `needs_confirmation` 下的 `pending` / `running` / `uncertain` / `continuation_status=running`；只要所属 `invocations` 行仍存活就不拆散删除同轮已终结的 `schedule_approvals`，确保同轮完成通知判定始终面对完整审批集合）。先在对应 `threads.db` 通过 `ThreadStore.deleteScheduledThread` 校验 `origin.kind === "scheduled"`、调度三元组及归属 `ledgerDir` 且未被占用后级联删除，确认删除或缺失后再成对移除 `schedule_thread_refs`，并对同 `ledgerDir` 孤儿 `scheduled` 线程做兜底清理（绝不删除 `interactive`、人工派生讨论、未迁移 `origin_json IS NULL` 或异库线程）。数据库压缩显式区分 `skip | auto | force` 三态：`auto`（daemon 每小时巡检）与 `force`（手动 `roll schedule prune`）在无新删除时也会检查空闲页以支持忙后空闲补压，且均通过 `SessionClaims.maintenance()` 无占用门禁执行 `VACUUM`；`--skip-compact` 走 `skip` 绝不触发 `VACUUM`。
 
 ## 使用与排查

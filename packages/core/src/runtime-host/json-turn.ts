@@ -15,8 +15,17 @@ export interface JsonTurnConfirmationEvent {
   readonly reason?: string;
 }
 
+export interface JsonTurnToolResultEvent {
+  readonly agentName: string;
+  readonly toolName: string;
+  readonly executionId?: string;
+  readonly isError: boolean;
+  readonly output: unknown;
+}
+
 export interface RunJsonTurnOptions {
   readonly onConfirmationRequired?: (event: JsonTurnConfirmationEvent) => void;
+  readonly onToolResult?: (event: JsonTurnToolResultEvent) => void;
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -66,6 +75,15 @@ export async function runJsonTurn(
             summary: `${event.agentName}.${event.toolName}`,
             agentName: event.agentName,
             toolName: event.toolName,
+          });
+          break;
+        case "tool-result":
+          options?.onToolResult?.({
+            agentName: event.agentName,
+            toolName: event.toolName,
+            ...(event.executionId !== undefined ? { executionId: event.executionId } : {}),
+            isError: event.isError,
+            output: event.display ?? event.output,
           });
           break;
         case "confirmation-required":

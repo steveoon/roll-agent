@@ -22,6 +22,7 @@ const valid = {
   rounds: 2,
   maxRun: null,
   notifyOnComplete: null,
+  toolGrants: null,
 };
 
 function fixture(

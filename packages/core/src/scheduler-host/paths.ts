@@ -22,8 +22,17 @@ export interface SchedulerPaths {
   readonly dataDir: string;
   readonly logPath: string;
   readonly daemonRecordPath: string;
+  readonly controlSocketPath: string;
   readonly launchAgentPath: string;
   readonly windowsTaskXmlPath: string;
+}
+
+export function installedRollServerAppPath(homeDir: string = homedir()): string {
+  return join(homeDir, "Library", "Application Support", "Roll", "Roll Server.app");
+}
+
+export function rollServerExecutablePath(appDir: string): string {
+  return join(appDir, "Contents", "MacOS", "RollServer");
 }
 
 export function createSchedulerPaths(dataDir: string, homeDir: string = homedir()): SchedulerPaths {
@@ -32,6 +41,7 @@ export function createSchedulerPaths(dataDir: string, homeDir: string = homedir(
     dataDir: resolvedDataDir,
     logPath: join(resolvedDataDir, "scheduler.log"),
     daemonRecordPath: join(resolvedDataDir, "daemon.json"),
+    controlSocketPath: join(resolvedDataDir, "roll-server.sock"),
     launchAgentPath: join(homeDir, "Library", "LaunchAgents", `${SCHEDULER_SERVICE_LABEL}.plist`),
     windowsTaskXmlPath: join(resolvedDataDir, "scheduler-task.xml"),
   };

@@ -11,7 +11,11 @@ import { resolveFileToolsSettings } from "./settings.ts";
 import { buildReadFileTool, executeReadFile } from "./read-file-tool.ts";
 import type { ApprovalRequest } from "../build-tools.ts";
 import { ToolRegistry } from "../naming.ts";
+import { ConfigurableToolPolicy } from "../../policy/configurable-policy.ts";
 import { DefaultToolPolicy } from "../../policy/default-policy.ts";
+import { ScheduleToolGrantPolicy } from "../../policy/schedule-grant-policy.ts";
+import { UnattendedToolPolicy } from "../../policy/unattended-policy.ts";
+import { SCHEDULE_TOOL_GRANT_MODES } from "../../scheduler/tool-grants.ts";
 import { SessionApprovalMemory } from "../../approval/approval-memory.ts";
 import { TOOL_OUTCOME_KINDS, type NormalizedToolResult } from "../normalize-result.ts";
 import { ToolExecutionCoordinator } from "../tool-execution-coordinator.ts";
@@ -345,4 +349,90 @@ test("workdir 外路径 scope=session 批准后第二次读取免弹", async () 
   )) as NormalizedToolResult;
   assert.equal(second.outcome.kind, TOOL_OUTCOME_KINDS.success);
   assert.equal(approvals.length, 1);
+});
+
+test("gateExternalPath 走 ToolPolicy：allowReadPaths 放行、deny 拒绝、无人值守转入待确认", async () => {
+  const workdir = realpathSync(mkdtempSync(join(tmpdir(), "read-tool-policy-work-")));
+  const outsideDir = realpathSync(mkdtempSync(join(tmpdir(), "read-tool-policy-out-")));
+  const outsidePath = join(outsideDir, "allowed.txt");
+  writeFileSync(outsidePath, "外部可读内容", "utf8");
+
+  // 1) 任务级 allowReadPaths 放行：零交互审批直接成功
+  const grantedApprovals: ApprovalRequest[] = [];
+  const grantedPolicy = new UnattendedToolPolicy(
+    new ScheduleToolGrantPolicy({
+      inner: new ConfigurableToolPolicy({ defaultMode: "guarded" }),
+      grants: {
+        mode: SCHEDULE_TOOL_GRANT_MODES.grants,
+        allowTools: [],
+        allowReadPaths: [outsideDir],
+      },
+      workdir,
+    }),
+  );
+  const grantedTool = buildReadFileTool(
+    resolveFileToolsSettings({ workdir }),
+    new FileStateTracker(),
+    new ToolRegistry(),
+    {
+      policy: grantedPolicy,
+      requestApproval: async (req) => {
+        grantedApprovals.push(req);
+        return { approved: false };
+      },
+    },
+  ).roll__read_file;
+  assert.ok(grantedTool?.execute);
+  const grantedRes = (await grantedTool.execute(
+    { path: outsidePath },
+    executeOptions({ toolCallId: "p1" }),
+  )) as NormalizedToolResult;
+  assert.equal(grantedRes.outcome.kind, TOOL_OUTCOME_KINDS.success);
+  assert.equal(grantedApprovals.length, 0);
+  assert.equal(grantedPolicy.deniedConfirmations.length, 0);
+
+  // 2) 未授权外路径在无人值守策略下记录 deniedConfirmations 并返回 policy_denied（不卡死交互）
+  const unattended = new UnattendedToolPolicy(
+    new ConfigurableToolPolicy({ defaultMode: "guarded" }),
+  );
+  const blockedTool = buildReadFileTool(
+    resolveFileToolsSettings({ workdir }),
+    new FileStateTracker(),
+    new ToolRegistry(),
+    {
+      policy: unattended,
+      requestApproval: async () => {
+        throw new Error("无人值守不应调用 requestApproval");
+      },
+    },
+  ).roll__read_file;
+  assert.ok(blockedTool?.execute);
+  const blockedRes = (await blockedTool.execute(
+    { path: outsidePath },
+    executeOptions({ toolCallId: "p2" }),
+  )) as NormalizedToolResult;
+  assert.equal(blockedRes.outcome.kind, TOOL_OUTCOME_KINDS.policyDenied);
+  assert.equal(unattended.deniedConfirmations.length, 1);
+  assert.equal(unattended.deniedConfirmations[0]?.toolName, "read_file");
+
+  // 3) 显式 overrides=deny 直接拒绝
+  const denyPolicy = new ConfigurableToolPolicy({
+    defaultMode: "guarded",
+    overrides: { "roll.read_file": "deny" },
+  });
+  const deniedTool = buildReadFileTool(
+    resolveFileToolsSettings({ workdir }),
+    new FileStateTracker(),
+    new ToolRegistry(),
+    {
+      policy: denyPolicy,
+      requestApproval: async () => ({ approved: true }),
+    },
+  ).roll__read_file;
+  assert.ok(deniedTool?.execute);
+  const deniedRes = (await deniedTool.execute(
+    { path: outsidePath },
+    executeOptions({ toolCallId: "p3" }),
+  )) as NormalizedToolResult;
+  assert.equal(deniedRes.outcome.kind, TOOL_OUTCOME_KINDS.policyDenied);
 });

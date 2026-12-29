@@ -51,6 +51,7 @@ export type ScheduledTurnOutcome =
       readonly threadId?: string;
       readonly error: string;
       readonly terminal?: boolean;
+      readonly failureKind?: "permission_denied";
     };
 
 export type ScheduledTurnRunner = (
@@ -113,6 +114,11 @@ export interface ExecuteInvocationOptions {
     readonly schedule: ScheduleRecord;
     readonly invocation: InvocationRecord;
     readonly completedAtMs: number;
+  }) => Promise<void> | void;
+  readonly onPermissionBlocked?: (input: {
+    readonly schedule: ScheduleRecord;
+    readonly invocation: InvocationRecord;
+    readonly error: string;
   }) => Promise<void> | void;
   readonly executor?: ExecutorIdentity;
   readonly now?: () => number;
@@ -277,10 +283,28 @@ export async function executeInvocation(
       options.ownershipToken,
       outcome.error,
       now(),
-      { terminal: outcome.terminal === true },
+      {
+        terminal: outcome.terminal === true,
+        ...(outcome.failureKind !== undefined ? { failureKind: outcome.failureKind } : {}),
+      },
     );
     if (failure === INVOCATION_FAILURE_OUTCOMES.treeUnsettled) {
       return unsettledBy(settled);
+    }
+    if (
+      outcome.failureKind === "permission_denied" &&
+      failure === INVOCATION_FAILURE_OUTCOMES.terminalPaused &&
+      options.onPermissionBlocked !== undefined
+    ) {
+      try {
+        await options.onPermissionBlocked({
+          schedule: begun.schedule,
+          invocation: begun.invocation,
+          error: outcome.error,
+        });
+      } catch {
+        /* Best-effort notification must never fail invocation settlement. */
+      }
     }
     return {
       kind: EXECUTE_INVOCATION_KINDS.failed,

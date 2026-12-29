@@ -26,7 +26,11 @@ export interface ScheduleApprovalPort {
   list(options?: { readonly includeHistory?: boolean }): Promise<readonly ScheduleApprovalRecord[]>;
   approve(
     id: string,
-    options?: { readonly skipContinuation?: boolean; readonly signal?: AbortSignal },
+    options?: {
+      readonly skipContinuation?: boolean;
+      readonly rememberForSchedule?: boolean;
+      readonly signal?: AbortSignal;
+    },
   ): Promise<ExecuteScheduledApprovalResult>;
   reject(id: string, note?: string): Promise<RejectApprovalResult>;
 }
@@ -278,6 +282,12 @@ export function describeApprovalExecuteResult(
     result.approval.executionExitCode === undefined
       ? ""
       : `（退出码 ${String(result.approval.executionExitCode)}）`;
+  const rememberSuffix =
+    result.rememberedGrant?.applied === true
+      ? `；已加入本任务永久允许（${formatSingleLine(result.rememberedGrant.description ?? `${result.approval.agentName}.${result.approval.toolName}`)}）`
+      : result.rememberedGrant?.skippedReason !== undefined
+        ? `（未加入永久允许：${formatSingleLine(result.rememberedGrant.skippedReason)}）`
+        : "";
   const handlers: Readonly<
     Record<
       Exclude<ExecuteScheduledApprovalResult["outcome"], typeof EXECUTE_APPROVAL_OUTCOMES.notFound>,
@@ -288,12 +298,12 @@ export function describeApprovalExecuteResult(
       tone: "info",
       text:
         result.approval.continuationStatus === SCHEDULE_APPROVAL_CONTINUATION_STATUSES.skipped
-          ? `操作已确定性执行成功${exitText}（已按要求跳过续跑）`
-          : `操作已确定性执行成功${exitText}，续跑收尾已完成`,
+          ? `操作已确定性执行成功${exitText}（已按要求跳过续跑）${rememberSuffix}`
+          : `操作已确定性执行成功${exitText}，续跑收尾已完成${rememberSuffix}`,
     }),
     [EXECUTE_APPROVAL_OUTCOMES.needsConfirmation]: () => ({
       tone: "warning",
-      text: `原操作已执行成功${exitText}，但续跑遇到新受限操作（新增 ${String(result.followUpApprovals?.length ?? 0)} 项待确认），返回列表可继续处理`,
+      text: `原操作已执行成功${exitText}${rememberSuffix}，但续跑遇到新受限操作（新增 ${String(result.followUpApprovals?.length ?? 0)} 项待确认），返回列表可继续处理`,
     }),
     [EXECUTE_APPROVAL_OUTCOMES.executionFailed]: () => ({
       tone: "warning",
@@ -526,6 +536,7 @@ export class ApprovalBrowserController {
 
   async approve(options?: {
     readonly skipContinuation?: boolean;
+    readonly rememberForSchedule?: boolean;
     readonly signal?: AbortSignal;
   }): Promise<ExecuteScheduledApprovalResult | undefined> {
     const { view, busy } = this.#state;

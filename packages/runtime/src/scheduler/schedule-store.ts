@@ -25,6 +25,7 @@ import {
   CANCEL_INVOCATION_OUTCOMES,
   COMPLETE_INVOCATION_OUTCOMES,
   EXECUTOR_LIVENESS,
+  INVOCATION_FAILURE_KINDS,
   INVOCATION_FAILURE_OUTCOMES,
   INVOCATION_LIVE_STATUSES,
   INVOCATION_MODES,
@@ -67,6 +68,7 @@ import {
   type ExecutorLivenessProbe,
   type FailInvocationOptions,
   type FinalizeCancellationInput,
+  type InvocationFailureKind,
   type InvocationFailureOutcome,
   type InvocationMode,
   type InvocationRecord,
@@ -85,8 +87,17 @@ import {
   type ScheduleRunHistoryEntry,
 } from "./types.ts";
 
+import {
+  mergeScheduleToolGrantPatch,
+  normalizeScheduleToolGrants,
+  parseScheduleToolGrantsJson,
+  serializeScheduleToolGrants,
+  type ScheduleToolGrantPatch,
+  type ScheduleToolGrants,
+} from "./tool-grants.ts";
+
 const BUSY_TIMEOUT_MS = 15_000;
-const READABLE_SCHEMA_VERSIONS: readonly number[] = [5, 6, 7, 8, 9, 10, 11, SCHEMA_VERSION];
+const READABLE_SCHEMA_VERSIONS: readonly number[] = [5, 6, 7, 8, 9, 10, 11, 12, SCHEMA_VERSION];
 const TERMINAL_STATUS_PLACEHOLDERS = INVOCATION_TERMINAL_STATUSES.map(() => "?").join(", ");
 
 const LIVENESS_PROBE_RESULTS = {
@@ -154,6 +165,7 @@ interface ScheduleRow {
   readonly status: string;
   readonly authority_digest: string | null;
   readonly host_context?: string | null;
+  readonly tool_grants_json?: string | null;
   readonly max_run_ms: unknown;
   readonly max_rounds?: unknown;
   readonly rounds_started?: unknown;
@@ -183,6 +195,7 @@ interface InvocationRow {
   readonly thread_id: string | null;
   readonly output_excerpt: string | null;
   readonly error: string | null;
+  readonly failure_kind?: string | null;
   readonly pending_actions_json: string;
   readonly created_at: number;
   readonly started_at: number | null;
@@ -513,6 +526,11 @@ function toExecutorIdentity(row: InvocationRow): ExecutorIdentity | undefined {
     : undefined;
 }
 
+function normalizeFailureKind(value: unknown): InvocationFailureKind | undefined {
+  if (typeof value !== "string") return undefined;
+  return Object.values(INVOCATION_FAILURE_KINDS).find((kind) => kind === value);
+}
+
 function toInvocationRecord(row: InvocationRow): InvocationRecord {
   if (!isInvocationMode(row.mode) || !isInvocationStatus(row.status)) {
     throw new ScheduleStoreError(
@@ -521,6 +539,7 @@ function toInvocationRecord(row: InvocationRow): InvocationRecord {
     );
   }
   const treeTrackedGroups = parseTrackedGroups(row.tree_tracked_pgids, row.id);
+  const failureKind = normalizeFailureKind(row.failure_kind);
   return {
     id: row.id,
     scheduleId: row.schedule_id,
@@ -541,6 +560,7 @@ function toInvocationRecord(row: InvocationRow): InvocationRecord {
     threadId: row.thread_id ?? undefined,
     outputExcerpt: row.output_excerpt ?? undefined,
     error: row.error ?? undefined,
+    ...(failureKind !== undefined ? { failureKind } : {}),
     pendingActions: parsePendingActions(row.pending_actions_json),
     treeTrackedPgids: treeTrackedGroups.map((group) => group.pgid),
     treeTrackedGroups,
@@ -625,6 +645,15 @@ function toScheduleRecord(row: ScheduleRow, db: DatabaseSync): ScheduleRecord {
             latest.tree_unsettled === 1 ||
             (latest.tree_tracked_pgids !== null && latest.tree_tracked_pgids.trim() !== "[]"),
         };
+  let toolGrants: ScheduleToolGrants | undefined;
+  try {
+    toolGrants = parseScheduleToolGrantsJson(row.tool_grants_json);
+  } catch (error) {
+    throw new ScheduleStoreError(
+      SCHEDULE_STORE_ERROR_CODES.invalid,
+      `schedule ${row.id} 的 toolGrants 非法: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
   return {
     id: row.id,
     name: row.name,
@@ -633,6 +662,7 @@ function toScheduleRecord(row: ScheduleRow, db: DatabaseSync): ScheduleRecord {
     trigger: parseTriggerJson(row.trigger_json),
     status: row.status,
     authorityDigest: row.authority_digest ?? undefined,
+    ...(toolGrants === undefined ? {} : { toolGrants }),
     ...(row.host_context == null ? {} : { hostContext: parseHostContext(row.host_context) }),
     maxRunMs: validateMaxRunMs(row.max_run_ms),
     maxRounds,
@@ -684,6 +714,18 @@ function parseHostContext(value: unknown) {
   return parsed.data;
 }
 
+function validateToolGrants(value: ScheduleToolGrants | undefined): ScheduleToolGrants | undefined {
+  if (value === undefined) return undefined;
+  try {
+    return normalizeScheduleToolGrants(value);
+  } catch (error) {
+    throw new ScheduleStoreError(
+      SCHEDULE_STORE_ERROR_CODES.invalid,
+      `toolGrants 不合法: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 function validateCreateInput(input: CreateScheduleInput): {
   readonly name: string;
   readonly prompt: string;
@@ -692,6 +734,7 @@ function validateCreateInput(input: CreateScheduleInput): {
   readonly maxRunMs: number | undefined;
   readonly maxRounds: number | undefined;
   readonly notifyOnComplete: ScheduleCompletionNotificationMode;
+  readonly toolGrants: ScheduleToolGrants | undefined;
 } {
   if (input.hostContext !== undefined) parseHostContext(input.hostContext);
   const name = input.name.trim();
@@ -723,6 +766,7 @@ function validateCreateInput(input: CreateScheduleInput): {
     maxRunMs: validateMaxRunMs(input.maxRunMs),
     maxRounds: validateMaxRounds(input.maxRounds),
     notifyOnComplete: validateNotifyOnComplete(input.notifyOnComplete),
+    toolGrants: validateToolGrants(input.toolGrants),
   };
 }
 
@@ -862,6 +906,7 @@ export class ScheduleStore {
            max_rounds INTEGER CHECK (max_rounds IS NULL OR (typeof(max_rounds) = 'integer' AND max_rounds BETWEEN 1 AND 9007199254740991)),
            rounds_started INTEGER NOT NULL DEFAULT 0 CHECK (typeof(rounds_started) = 'integer' AND rounds_started BETWEEN 0 AND 9007199254740991),
            notify_on_complete TEXT NOT NULL DEFAULT 'inherit' CHECK (notify_on_complete IN ('inherit', 'on', 'off')),
+           tool_grants_json TEXT,
            next_run_at INTEGER,
            last_run_at INTEGER,
            last_error TEXT,
@@ -886,6 +931,7 @@ export class ScheduleStore {
            thread_id TEXT,
            output_excerpt TEXT,
            error TEXT,
+           failure_kind TEXT,
            pending_actions_json TEXT NOT NULL DEFAULT '[]',
            created_at INTEGER NOT NULL,
            started_at INTEGER,
@@ -991,12 +1037,18 @@ export class ScheduleStore {
             "ALTER TABLE schedules ADD COLUMN notify_on_complete TEXT NOT NULL DEFAULT 'inherit' CHECK (notify_on_complete IN ('inherit', 'on', 'off'))",
           );
         }
+        if (!scheduleColumns.some((column) => column.name === "tool_grants_json")) {
+          this.db.exec("ALTER TABLE schedules ADD COLUMN tool_grants_json TEXT");
+        }
         const invocationColumns = this.db.prepare("PRAGMA table_info(invocations)").all();
         if (!invocationColumns.some((column) => column.name === "completion_notified_attempt")) {
           this.db.exec("ALTER TABLE invocations ADD COLUMN completion_notified_attempt INTEGER");
         }
         if (!invocationColumns.some((column) => column.name === "round_number")) {
           this.db.exec("ALTER TABLE invocations ADD COLUMN round_number INTEGER");
+        }
+        if (!invocationColumns.some((column) => column.name === "failure_kind")) {
+          this.db.exec("ALTER TABLE invocations ADD COLUMN failure_kind TEXT");
         }
         const approvalColumns = this.db.prepare("PRAGMA table_info(schedule_approvals)").all();
         if (!approvalColumns.some((column) => column.name === "preconditions_json")) {
@@ -1146,12 +1198,14 @@ export class ScheduleStore {
     const defaultMaxRunMs = String(SCHEDULER_LIMITS.maxRunMs);
     return this.transaction(() => {
       const creationTimeMs = nowMs ?? Date.now();
+      const toolGrantsJson = serializeScheduleToolGrants(valid.toolGrants);
       const existing = this.db
         .prepare(
           `SELECT * FROM schedules
             WHERE status = ? AND prompt = ? AND cwd = ? AND trigger_json = ?
               AND COALESCE(max_run_ms, ${defaultMaxRunMs}) = COALESCE(?, ${defaultMaxRunMs})
-              AND max_rounds IS ? AND host_context IS ? AND notify_on_complete = ?`,
+              AND max_rounds IS ? AND host_context IS ? AND notify_on_complete = ?
+              AND tool_grants_json IS ?`,
         )
         .get(
           SCHEDULE_STATUSES.active,
@@ -1162,6 +1216,7 @@ export class ScheduleStore {
           valid.maxRounds ?? null,
           input.hostContext ?? null,
           valid.notifyOnComplete,
+          toolGrantsJson,
         ) as ScheduleRow | undefined;
       if (existing !== undefined) {
         const nextDigest = input.authorityDigest ?? null;
@@ -1225,8 +1280,9 @@ export class ScheduleStore {
       .prepare(
         `INSERT INTO schedules
            (id, name, prompt, cwd, trigger_json, status, authority_digest, max_run_ms,
-            next_run_at, created_at, updated_at, max_rounds, host_context, notify_on_complete)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            next_run_at, created_at, updated_at, max_rounds, host_context, notify_on_complete,
+            tool_grants_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1243,8 +1299,52 @@ export class ScheduleStore {
         valid.maxRounds ?? null,
         input.hostContext ?? null,
         valid.notifyOnComplete,
+        serializeScheduleToolGrants(valid.toolGrants),
       );
     return this.requireSchedule(id);
+  }
+
+  setScheduleToolGrants(
+    id: string,
+    grants: ScheduleToolGrants | undefined,
+    nowMs: number = Date.now(),
+  ): ScheduleRecord | undefined {
+    const validated = validateToolGrants(grants);
+    const serialized = serializeScheduleToolGrants(validated);
+    return this.transaction(() => {
+      const result = this.db
+        .prepare("UPDATE schedules SET tool_grants_json = ?, updated_at = ? WHERE id = ?")
+        .run(serialized, nowMs, id);
+      if (result.changes !== 1) return undefined;
+      return this.requireSchedule(id);
+    });
+  }
+
+  appendScheduleToolGrant(
+    id: string,
+    patch: ScheduleToolGrantPatch,
+    nowMs: number = Date.now(),
+  ): ScheduleRecord | undefined {
+    return this.transaction(() => {
+      const row = this.db.prepare("SELECT * FROM schedules WHERE id = ?").get(id) as
+        | ScheduleRow
+        | undefined;
+      if (row === undefined) return undefined;
+      const existing = parseScheduleToolGrantsJson(row.tool_grants_json);
+      let merged: ScheduleToolGrants;
+      try {
+        merged = mergeScheduleToolGrantPatch(existing, patch);
+      } catch (error) {
+        throw new ScheduleStoreError(
+          SCHEDULE_STORE_ERROR_CODES.invalid,
+          `toolGrants 合并失败: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      this.db
+        .prepare("UPDATE schedules SET tool_grants_json = ?, updated_at = ? WHERE id = ?")
+        .run(serializeScheduleToolGrants(merged), nowMs, id);
+      return this.requireSchedule(id);
+    });
   }
 
   setScheduleNotifyOnComplete(
@@ -2408,7 +2508,7 @@ export class ScheduleStore {
         if (this.treeBlocksTerminal(row)) {
           return INVOCATION_FAILURE_OUTCOMES.treeUnsettled;
         }
-        this.markTerminalFailureInTransaction(row, error, nowMs);
+        this.markTerminalFailureInTransaction(row, error, nowMs, options.failureKind);
         return row.mode === INVOCATION_MODES.scheduled &&
           this.getSchedule(row.schedule_id)?.status === SCHEDULE_STATUSES.paused
           ? INVOCATION_FAILURE_OUTCOMES.terminalPaused
@@ -2976,7 +3076,7 @@ export class ScheduleStore {
     id: string,
     error: string,
     nowMs: number,
-    options: { readonly force?: boolean } = {},
+    options: { readonly force?: boolean; readonly failureKind?: InvocationFailureKind } = {},
   ): boolean {
     const row = this.db.prepare("SELECT * FROM invocations WHERE id = ?").get(id) as
       | InvocationRow
@@ -2990,20 +3090,29 @@ export class ScheduleStore {
     this.db
       .prepare(
         `UPDATE invocations
-           SET status = ?, error = ?, finished_at = ?, claimed_by = NULL, ownership_token = NULL,
-               lease_until = NULL, retry_at = NULL, tree_tracked_pgids = NULL,
-               tree_unsettled = 0, tree_survivor_pids = NULL
+           SET status = ?, error = ?, failure_kind = ?, finished_at = ?, claimed_by = NULL,
+               ownership_token = NULL, lease_until = NULL, retry_at = NULL,
+               tree_tracked_pgids = NULL, tree_unsettled = 0, tree_survivor_pids = NULL
          WHERE id = ?`,
       )
-      .run(INVOCATION_STATUSES.failed, error, nowMs, id);
+      .run(INVOCATION_STATUSES.failed, error, options.failureKind ?? null, nowMs, id);
     if (row.mode === INVOCATION_MODES.scheduled) {
       this.reconcileRoundsInTransaction(row.schedule_id, nowMs);
     }
     return true;
   }
 
-  private markTerminalFailureInTransaction(row: InvocationRow, error: string, nowMs: number): void {
-    if (!this.finishInvocationAsFailedInTransaction(row.id, error, nowMs)) {
+  private markTerminalFailureInTransaction(
+    row: InvocationRow,
+    error: string,
+    nowMs: number,
+    failureKind?: InvocationFailureKind,
+  ): void {
+    if (
+      !this.finishInvocationAsFailedInTransaction(row.id, error, nowMs, {
+        ...(failureKind !== undefined ? { failureKind } : {}),
+      })
+    ) {
       return;
     }
     if (row.mode === INVOCATION_MODES.scheduled) {

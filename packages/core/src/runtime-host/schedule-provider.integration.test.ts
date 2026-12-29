@@ -12,6 +12,7 @@ const defaults = {
   rounds: null,
   maxRun: null,
   notifyOnComplete: null,
+  toolGrants: null,
 };
 
 function modelTool() {

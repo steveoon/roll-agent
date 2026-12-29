@@ -1,4 +1,5 @@
 import type { ScheduleHostContext } from "../host-contracts/schedule-context.ts";
+import type { ScheduleToolGrants } from "./tool-grants.ts";
 import type { TriggerSpec } from "./trigger.ts";
 
 export const SCHEDULE_STATUSES = {
@@ -50,6 +51,12 @@ export const INVOCATION_FAILURE_OUTCOMES = {
 } as const;
 export type InvocationFailureOutcome =
   (typeof INVOCATION_FAILURE_OUTCOMES)[keyof typeof INVOCATION_FAILURE_OUTCOMES];
+
+export const INVOCATION_FAILURE_KINDS = {
+  permissionDenied: "permission_denied",
+} as const;
+export type InvocationFailureKind =
+  (typeof INVOCATION_FAILURE_KINDS)[keyof typeof INVOCATION_FAILURE_KINDS];
 
 export const INVOCATION_TERMINAL_STATUSES = [
   INVOCATION_STATUSES.completed,
@@ -150,6 +157,7 @@ export interface ScheduleRecord {
   readonly trigger: TriggerSpec;
   readonly status: ScheduleStatus;
   readonly authorityDigest: string | undefined;
+  readonly toolGrants?: ScheduleToolGrants | undefined;
   readonly maxRunMs: number | undefined;
   readonly maxRounds: number | undefined;
   readonly roundsStarted: number;
@@ -180,6 +188,7 @@ export interface InvocationRecord {
   readonly threadId: string | undefined;
   readonly outputExcerpt: string | undefined;
   readonly error: string | undefined;
+  readonly failureKind?: InvocationFailureKind | undefined;
   readonly pendingActions: readonly string[];
   readonly treeTrackedPgids: readonly number[];
   readonly treeTrackedGroups: readonly PersistedTrackedGroup[];
@@ -251,6 +260,7 @@ export interface CreateScheduleInput {
   /** Approval snapshot, checked atomically when inserting a new schedule. */
   readonly expectedFirstRunAtMs?: number;
   readonly authorityDigest?: string;
+  readonly toolGrants?: ScheduleToolGrants | undefined;
   readonly maxRunMs?: number;
   readonly maxRounds?: number;
   readonly notifyOnComplete?: ScheduleCompletionNotificationMode;
@@ -285,6 +295,7 @@ export interface ScheduleExtensionResult {
 
 export interface FailInvocationOptions {
   readonly terminal?: boolean;
+  readonly failureKind?: InvocationFailureKind | undefined;
 }
 
 export interface CompleteInvocationInput {

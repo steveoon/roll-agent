@@ -323,6 +323,7 @@ globalThis.fetch = (input, options) => {
                         rounds: 1,
                         maxRun: "1m",
                         notifyOnComplete: null,
+                        toolGrants: null,
                       }),
                     },
                   },

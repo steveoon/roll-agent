@@ -77,6 +77,9 @@ export function createScheduleApprovalPort(
           ...(options?.skipContinuation !== undefined
             ? { skipContinuation: options.skipContinuation }
             : {}),
+          ...(options?.rememberForSchedule !== undefined
+            ? { rememberForSchedule: options.rememberForSchedule }
+            : {}),
           ...(options?.signal !== undefined ? { stopSignal: options.signal } : {}),
           now,
         });

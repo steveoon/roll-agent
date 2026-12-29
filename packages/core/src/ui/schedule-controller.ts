@@ -21,6 +21,11 @@ import {
   EXECUTE_APPROVAL_OUTCOMES,
   type ExecuteScheduledApprovalResult,
 } from "../scheduler-host/execute-approval.ts";
+import type {
+  MacOsHostPermissions,
+  MacOsRequestablePermission,
+} from "../scheduler-host/macos-server-host.ts";
+import { MACOS_REQUESTABLE_PERMISSIONS } from "../scheduler-host/macos-server-host.ts";
 import type { SendTestApprovalNotificationResult } from "../scheduler-host/notifications.ts";
 import type { RollUiScheduleController } from "./contracts.ts";
 
@@ -87,6 +92,10 @@ export interface ScheduleHostPort {
   installService(): Promise<unknown>;
   restartService(): Promise<unknown>;
   uninstallService(): Promise<unknown>;
+  requestPermission?(input: {
+    readonly permission: MacOsRequestablePermission;
+    readonly openSettings: boolean;
+  }): Promise<MacOsHostPermissions | undefined>;
 }
 
 export interface RollUiScheduleControllerOptions {
@@ -97,6 +106,7 @@ export interface RollUiScheduleControllerOptions {
   readonly approve?: (input: {
     readonly id: string;
     readonly skipContinuation?: boolean;
+    readonly rememberForSchedule?: boolean;
   }) => Promise<ExecuteScheduledApprovalResult>;
   readonly testNotification?: () => Promise<SendTestApprovalNotificationResult>;
 }
@@ -243,6 +253,7 @@ function parseApprovalsRequest(request: unknown): ListApprovalsRequest {
 function parseApproveRequest(request: unknown): {
   readonly id: string;
   readonly skipContinuation: boolean;
+  readonly rememberForSchedule?: boolean;
 } {
   if (!isRecord(request)) {
     throw new RollUiScheduleRequestError("请求需要包含审批 id 的 JSON 对象。");
@@ -252,7 +263,13 @@ function parseApproveRequest(request: unknown): {
   if (typeof skipContinuation !== "boolean") {
     throw new RollUiScheduleRequestError("skipContinuation 必须是布尔值。");
   }
-  return { id, skipContinuation };
+  if (request.rememberForSchedule === undefined) {
+    return { id, skipContinuation };
+  }
+  if (typeof request.rememberForSchedule !== "boolean") {
+    throw new RollUiScheduleRequestError("rememberForSchedule 必须是布尔值。");
+  }
+  return { id, skipContinuation, rememberForSchedule: request.rememberForSchedule };
 }
 
 function parseRejectRequest(request: unknown): { readonly id: string; readonly reason?: string } {
@@ -267,6 +284,28 @@ function parseRejectRequest(request: unknown): { readonly id: string; readonly r
     throw new RollUiScheduleRequestError("reason 必须是长度不超过 500 的字符串。");
   }
   return { id, reason: request.reason.trim() };
+}
+
+function parseRequestPermissionRequest(request: unknown): {
+  readonly permission: MacOsRequestablePermission;
+  readonly openSettings: boolean;
+} {
+  if (!isRecord(request)) {
+    throw new RollUiScheduleRequestError("请求需要包含权限类型的 JSON 对象。");
+  }
+  const allowed = Object.values(MACOS_REQUESTABLE_PERMISSIONS);
+  const matched =
+    typeof request.permission === "string"
+      ? allowed.find((item) => item === request.permission)
+      : undefined;
+  if (matched === undefined) {
+    throw new RollUiScheduleRequestError(`permission 必须是 ${allowed.join("/")}。`);
+  }
+  const openSettings = request.openSettings ?? true;
+  if (typeof openSettings !== "boolean") {
+    throw new RollUiScheduleRequestError("openSettings 必须是布尔值。");
+  }
+  return { permission: matched, openSettings };
 }
 
 export type SerializedScheduleRun = SerializedInvocation & { readonly scheduleName: string };
@@ -503,6 +542,9 @@ export function createRollUiScheduleController(
           ...(result.followUpApprovals !== undefined
             ? { followUpApprovals: result.followUpApprovals.map(serializeApproval) }
             : {}),
+          ...(result.rememberedGrant !== undefined
+            ? { rememberedGrant: result.rememberedGrant }
+            : {}),
           ...(result.error !== undefined ? { error: result.error } : {}),
         };
       });
@@ -534,6 +576,21 @@ export function createRollUiScheduleController(
         throw new Error("当前配置台未配置通知测试处理器");
       }
       return mutate(() => runTest());
+    },
+    requestPermission: async (request) => {
+      const parsed = parseRequestPermissionRequest(request);
+      const requestPerm = options.host.requestPermission;
+      if (requestPerm === undefined) {
+        throw new Error("当前平台或配置台不支持系统权限引导");
+      }
+      return mutate(async () => {
+        const hostPermissions = await requestPerm(parsed);
+        return {
+          ok: true as const,
+          permission: parsed.permission,
+          ...(hostPermissions !== undefined ? { hostPermissions } : {}),
+        };
+      });
     },
   };
 }

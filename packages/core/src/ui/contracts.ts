@@ -114,6 +114,7 @@ export interface RollUiScheduleController {
   approveApproval(request: unknown): Awaitable<unknown>;
   rejectApproval(request: unknown): Awaitable<unknown>;
   testNotification(): Awaitable<unknown>;
+  requestPermission?(request: unknown): Awaitable<unknown>;
 }
 
 export interface RollUiStaticAsset {
