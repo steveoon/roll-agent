@@ -1320,3 +1320,100 @@ export async function sendTestApprovalNotification(input: {
     webhook,
   };
 }
+
+/**
+ * Dispatches a sanitized alert when a scheduled invocation is paused due to missing OS permissions.
+ * Never includes model prose, raw tool arguments, or sensitive paths.
+ */
+export async function dispatchPermissionBlockedNotification(input: {
+  readonly scheduleId: string;
+  readonly scheduleName: string;
+  readonly invocationId: string;
+  readonly config: SchedulerNotificationsConfig;
+  readonly deps?: ApprovalNotificationDeps;
+}): Promise<{ readonly desktopSent: boolean; readonly webhookSent: boolean }> {
+  const nowMs = input.deps?.now?.() ?? Date.now();
+  const platform = input.deps?.platform ?? process.platform;
+  const warn = input.deps?.warn ?? (() => undefined);
+  const sendDesktop =
+    input.deps?.sendDesktop ?? ((msg) => sendNativeDesktopNotification(msg, platform));
+  const fetchFn = input.deps?.fetchFn ?? fetch;
+
+  let desktopSent = false;
+  if (input.config.desktop) {
+    try {
+      await sendDesktop({
+        title: `Roll 定时任务已暂停 · 缺少系统权限`,
+        body: `「${input.scheduleName}」被系统权限拦截，请运行 roll schedule setup 或在 roll ui 完成 Roll Server 授权后恢复`,
+      });
+      desktopSent = true;
+    } catch (error) {
+      warn(
+        `定时任务权限阻断桌面通知发送失败（已忽略）：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  let webhookSent = false;
+  if (input.config.webhookUrl !== undefined) {
+    try {
+      const body: object =
+        input.config.webhookFormat === "feishu"
+          ? buildFeishuSignedCardBody(
+              {
+                schema: "2.0",
+                config: {
+                  update_multi: true,
+                  width_mode: "default",
+                  summary: {
+                    content: `Roll 定时任务「${input.scheduleName}」因系统权限不足已暂停`,
+                  },
+                },
+                header: {
+                  title: { tag: "plain_text", content: "Roll 定时任务已暂停" },
+                  subtitle: { tag: "plain_text", content: input.scheduleName },
+                  template: FEISHU_CARD_HEADER_TEMPLATES.orange,
+                  text_tag_list: [
+                    {
+                      tag: "text_tag",
+                      text: { tag: "plain_text", content: "缺少系统权限" },
+                      color: FEISHU_CARD_TAG_COLORS.orange,
+                    },
+                  ],
+                  icon: { tag: "standard_icon", token: "warning_outlined", color: "orange" },
+                },
+                body: {
+                  direction: "vertical",
+                  padding: "12px 16px 14px 16px",
+                  vertical_spacing: "8px",
+                  elements: [
+                    {
+                      tag: "markdown",
+                      content:
+                        "该定时任务因缺少后台 **Roll Server** 系统权限（辅助功能完整权限或录屏）被拦截，已自动暂停避免空转。\n\n请在电脑终端运行 `roll schedule setup` 或打开 `roll ui`「定时任务管理」完成一次授权，再恢复任务。",
+                    },
+                  ],
+                },
+              },
+              input.config.webhookSecret,
+              nowMs,
+            )
+          : {
+              event: "schedule.permission_blocked",
+              timestamp: new Date(nowMs).toISOString(),
+              scheduleId: input.scheduleId,
+              scheduleName: input.scheduleName,
+              invocationId: input.invocationId,
+              action: "roll schedule setup",
+            };
+      await postWebhookPayload({ config: input.config, body, fetchFn });
+      webhookSent = true;
+    } catch (error) {
+      warn(
+        `定时任务权限阻断 Webhook 通知发送失败（已忽略）：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  return { desktopSent, webhookSent };
+}

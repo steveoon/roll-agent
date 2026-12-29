@@ -24,6 +24,12 @@ pnpm release-github-releases
 - 核对最终签名产物的 SHA-256 后更新 `scripts/verify-published-packages.mjs` 的 `RUYI_SHA256`。审计实际 tarball，拒绝源码、调试文件及摘要不匹配的助手。
 - 使用新用户目录、无编译缓存的 macOS 环境，分别在默认 npm 配置及禁用安装脚本时测试 `roll agent install ruyi`、`roll run ruyi-agent desktop_status`，确认 `binarySource` 为 `bundled`、`visionOcrReady` 为 `true`，再用已授权的测试窗口核对 OCR 与操作效果。
 
+## macOS `Roll Server.app` 调度宿主
+
+- 开源源码维护在 `packages/core/native/darwin/roll-server/`，预构建双架构产物（arm64 + x86_64）位于 `packages/core/native/prebuilt/darwin/Roll Server.app/`，构建 `@roll-agent/core` 时自动拷贝至 `packages/core/dist/native/darwin/Roll Server.app/`，用户安装时不编译 Swift。
+- 在签名环境更新原生源码或图标后，通过 `ROLL_APPLE_SIGN_IDENTITY="<identity>" node packages/core/scripts/build-darwin-roll-server.mjs --rebuild-prebuilt` 重建并签名通用产物（发布前按需完成 Developer ID 签名与公证，不得将签名标识或本机路径写入公开仓库与文档）。
+- `scripts/verify-published-packages.mjs` 审计 `@roll-agent/core` tarball 时会校验 `Roll Server.app` 的 `Info.plist`、`RollServer` 可执行文件与 `AppIcon.icns` 完整打包。
+
 ## 发布供应链防护检查清单
 
 每个新的 package version 被 publish 前，都必须按以下链路检查：

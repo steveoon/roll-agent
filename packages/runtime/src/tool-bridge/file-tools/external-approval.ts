@@ -7,6 +7,10 @@ import {
 import { FILE_TOOLS_AGENT_NAME } from "./settings.ts";
 
 const EXTERNAL_PATH_APPROVAL_REASON = "读取工作目录以外的文件";
+const EXTERNAL_READ_ANNOTATIONS = {
+  readOnlyHint: true,
+  escapesWorkspaceHint: true,
+} as const;
 
 export async function gateExternalPath(
   ctx: ToolBridgeContext,
@@ -14,6 +18,24 @@ export async function gateExternalPath(
   input: Record<string, unknown>,
   toolId?: string,
 ): Promise<NormalizedToolResult | undefined> {
+  if (ctx.policy !== undefined) {
+    const decision = ctx.policy.check({
+      agentName: FILE_TOOLS_AGENT_NAME,
+      toolName,
+      input,
+      annotations: EXTERNAL_READ_ANNOTATIONS,
+    });
+    if (decision.action === "allow") {
+      return undefined;
+    }
+    if (decision.action === "deny") {
+      return failedToolResult(
+        TOOL_OUTCOME_KINDS.policyDenied,
+        `策略拒绝执行${decision.reason ? `: ${decision.reason}` : ""}`,
+        decision.reason ? { reason: decision.reason } : {},
+      );
+    }
+  }
   const memoryKey = `${toolName}:external`;
   if (ctx.approvalMemory?.isGranted(memoryKey)) {
     return undefined;

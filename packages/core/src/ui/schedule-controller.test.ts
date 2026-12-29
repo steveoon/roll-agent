@@ -525,6 +525,13 @@ test("schedule-controller 暴露 pendingApprovals、listApprovals、approveAppro
     assert.equal(approved.outcome, "completed");
     assert.deepEqual(approveCalls, [{ id: approval.id, skipContinuation: false }]);
 
+    await controller.approveApproval({ id: approval.id, rememberForSchedule: true });
+    assert.deepEqual(approveCalls[1], {
+      id: approval.id,
+      skipContinuation: false,
+      rememberForSchedule: true,
+    });
+
     const rejected = (await controller.rejectApproval({
       id: approval.id,
       reason: "不需要",
@@ -544,7 +551,8 @@ test("schedule-controller 暴露 pendingApprovals、listApprovals、approveAppro
     assert.equal(updatedNotify.schedule.notifyOnComplete, "on");
     assert.equal(updatedNotify.schedule.notifyOnCompleteDisplay, "开启");
     await assert.rejects(
-      async () => await controller.setNotifyOnComplete({ id: schedule.id, notifyOnComplete: "bogus" }),
+      async () =>
+        await controller.setNotifyOnComplete({ id: schedule.id, notifyOnComplete: "bogus" }),
       /inherit\/on\/off/u,
     );
   } finally {

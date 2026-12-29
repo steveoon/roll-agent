@@ -266,7 +266,8 @@ export function buildVerifyFileTool(
       }
       const path = resolveFilePath(settings.workdir, parsed.data.path);
       const displayPath = formatPathForApproval(settings.workdir, parsed.data.path);
-      if (escapesWorkdir(settings.workdir, parsed.data.path)) {
+      const external = escapesWorkdir(settings.workdir, parsed.data.path);
+      if (external) {
         const gated = await gateExternalPath(ctx, VERIFY_FILE_TOOL_NAME, parsed.data, id);
         if (gated !== undefined) {
           return gated;
@@ -296,7 +297,6 @@ export function buildVerifyFileTool(
           .map((verifier) => previewCommandLine(verifier, settings.workdir, path))
           .join("; ");
         const runnerNames = executing.map((verifier) => verifier.id).join("、");
-        const external = escapesWorkdir(settings.workdir, parsed.data.path);
         return gateToolCall(
           ctx,
           FILE_TOOLS_AGENT_NAME,
@@ -314,6 +314,9 @@ export function buildVerifyFileTool(
                 }),
           },
         );
+      }
+      if (external) {
+        return undefined;
       }
       return gateToolCall(
         ctx,

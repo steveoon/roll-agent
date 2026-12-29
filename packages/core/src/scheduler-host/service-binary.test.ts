@@ -64,3 +64,32 @@ test("记录与当前完全一致时报 current 且无 reason", () => {
   assert.equal(report.entrypointExists, true);
   assert.equal(report.versionMismatch, false);
 });
+
+test("从裸 node 升级到 Roll Server.app 托管时报 outdated，宿主缺失时报 broken", () => {
+  const withHost = {
+    ...current,
+    hostAppPath:
+      "/Users/tester/Library/Application Support/Roll/Roll Server.app/Contents/MacOS/RollServer",
+    hostAppDigest: "sha256-v1",
+  };
+  const upgrade = describeSchedulerServiceBinary(current, withHost, () => true);
+  assert.equal(upgrade.status, SCHEDULER_SERVICE_BINARY_STATUSES.outdated);
+  assert.match(upgrade.reason ?? "", /Roll Server\.app/u);
+
+  const missingHost = describeSchedulerServiceBinary(
+    withHost,
+    withHost,
+    (path) => path !== withHost.hostAppPath,
+  );
+  assert.equal(missingHost.status, SCHEDULER_SERVICE_BINARY_STATUSES.broken);
+  assert.equal(missingHost.hostAppExists, false);
+  assert.match(missingHost.reason ?? "", /Roll Server 宿主已不存在/u);
+
+  const digestDrift = describeSchedulerServiceBinary(
+    withHost,
+    { ...withHost, hostAppDigest: "sha256-v2" },
+    () => true,
+  );
+  assert.equal(digestDrift.status, SCHEDULER_SERVICE_BINARY_STATUSES.outdated);
+  assert.match(digestDrift.reason ?? "", /宿主版本已更新/u);
+});

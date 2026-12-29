@@ -14,7 +14,18 @@ import {
   acquireAgentLifecycleLock,
   type AgentLifecycleLock,
 } from "../../registry/process-manager.ts";
-import { SCHEDULER_DAEMON_LOCK_NAME, createSchedulerPaths } from "../../scheduler-host/paths.ts";
+import {
+  SCHEDULER_DAEMON_LOCK_NAME,
+  createSchedulerPaths,
+  installedRollServerAppPath,
+  rollServerExecutablePath,
+} from "../../scheduler-host/paths.ts";
+import {
+  probeMacOsHostPermissions,
+  resolveBundledRollServerApp,
+  syncInstalledRollServerApp,
+  type MacOsHostPermissions,
+} from "../../scheduler-host/macos-server-host.ts";
 import {
   SCHEDULER_REPLACEMENT_OUTCOMES,
   replaceSchedulerServiceWithAdmission,
@@ -137,10 +148,15 @@ export async function assertNodeSqliteAvailable(): Promise<void> {
 
 export function currentSchedulerServiceBinary(): SchedulerServiceBinary {
   const invocation = createBundledRollInvocation();
+  const bundledHost = resolveBundledRollServerApp();
+  const hostAppPath =
+    bundledHost === undefined ? undefined : rollServerExecutablePath(installedRollServerAppPath());
   return {
     command: invocation.command,
     cliEntrypoint: invocation.cliEntrypoint,
     rollVersion: getCurrentVersion(),
+    ...(hostAppPath !== undefined ? { hostAppPath } : {}),
+    ...(bundledHost !== undefined ? { hostAppDigest: bundledHost.digest } : {}),
   };
 }
 
@@ -157,6 +173,7 @@ export interface SchedulerServiceProbe {
   readonly running: boolean;
   readonly installedDataDir?: string;
   readonly binary?: SchedulerServiceBinaryReport;
+  readonly hostPermissions?: MacOsHostPermissions;
   readonly error?: string;
 }
 
@@ -179,10 +196,22 @@ export async function probeSchedulerService(
         };
   }
   try {
+    const effectiveSettings =
+      inspection.status === "valid" ? inspection.state : defaultSchedulerServiceSettings();
     const status = await createSchedulerServiceController({
-      ...(inspection.status === "valid" ? inspection.state : defaultSchedulerServiceSettings()),
+      ...effectiveSettings,
       platform,
     }).status();
+    const hostPermissions =
+      platform === "darwin"
+        ? await probeMacOsHostPermissions({
+            controlSocketPath: createSchedulerPaths(effectiveSettings.dataDir).controlSocketPath,
+            ...(inspection.status === "valid" && inspection.state.binary?.hostAppPath !== undefined
+              ? { installedAppExecutablePath: inspection.state.binary.hostAppPath }
+              : {}),
+            allowStandaloneFallback: !status.running,
+          })
+        : undefined;
     return {
       metadataStatus: inspection.status,
       ...(inspection.status === "valid"
@@ -193,6 +222,7 @@ export async function probeSchedulerService(
       ...(inspection.status === "valid"
         ? { binary: describeInstalledSchedulerServiceBinary(inspection.state) }
         : {}),
+      ...(hostPermissions !== undefined ? { hostPermissions } : {}),
       ...(inspection.status === "invalid" ? { error: inspection.error } : {}),
     };
   } catch (error) {
@@ -278,9 +308,14 @@ export async function installSchedulerServiceGeneration(
   if (generation === undefined) {
     throw new Error("scheduler service installing metadata 缺少 generation");
   }
+  const syncedHost =
+    process.platform === "darwin" && dependencies.createController === undefined
+      ? syncInstalledRollServerApp()
+      : undefined;
   const controller = (dependencies.createController ?? createSchedulerServiceController)({
     ...settings,
     generation,
+    ...(syncedHost !== undefined ? { macOsHostExecutable: syncedHost.executablePath } : {}),
   });
   const waitForGeneration = dependencies.waitForGeneration ?? waitForDaemonGeneration;
   const paths = createSchedulerPaths(settings.dataDir);

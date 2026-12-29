@@ -28,6 +28,7 @@ import {
   computeFirstRunAtMs,
   describeTrigger,
   formatDuration,
+  normalizeScheduleToolGrants,
   parseMaxRunText,
   readScheduleLedger,
   type ScheduleRecord,
@@ -42,6 +43,11 @@ import {
 import { probeExecutorLiveness } from "./executor-liveness.ts";
 import { probeInvocationTreeSettled, trackedGroupsFromPersisted } from "./invocation-tree.ts";
 import { describeScheduleRounds } from "./schedule-rounds.ts";
+import {
+  MACOS_ACCESSIBILITY_STATES,
+  MACOS_SCREEN_RECORDING_STATES,
+  probeMacOsHostPermissions,
+} from "./macos-server-host.ts";
 import { createSchedulerPaths } from "./paths.ts";
 import {
   SCHEDULER_SERVICE_STATE_PHASES,
@@ -168,6 +174,18 @@ function probeReadiness(
       message: `已安装的调度服务固定在数据目录 ${installedDataDir ?? ""}，与当前配置 ${paths.dataDir} 不一致；该任务不会被现有服务执行`,
     });
   }
+  if (
+    process.platform === "darwin" &&
+    serviceInstalled &&
+    inspection.status === "valid" &&
+    inspection.state.binary?.hostAppPath === undefined
+  ) {
+    warnings.push({
+      code: "legacy-node-host",
+      message:
+        "当前调度服务仍直接运行在裸 node 下（macOS 系统权限归属不稳定）；运行 roll schedule service restart 升级为 Roll Server.app 托管，再运行 roll schedule setup 完成一次权限配置",
+    });
+  }
   const placeholderWarning = probeUnresolvedPlaceholders(configCwd, secretsPath, hostContext);
   if (placeholderWarning !== undefined) {
     warnings.push(placeholderWarning);
@@ -180,6 +198,62 @@ function probeReadiness(
   };
 }
 
+async function probeMacOsReadinessWarnings(
+  dataDir: string,
+  serviceStatePath: string,
+): Promise<readonly ScheduleReadinessWarning[]> {
+  if (process.platform !== "darwin") {
+    return [];
+  }
+  const inspection = inspectSchedulerServiceState(serviceStatePath);
+  const serviceInstalled =
+    inspection.status === "valid" &&
+    inspection.state.phase === SCHEDULER_SERVICE_STATE_PHASES.installed;
+  if (!serviceInstalled || inspection.state.binary?.hostAppPath === undefined) {
+    return [];
+  }
+  const paths = createSchedulerPaths(dataDir);
+  const perms = await probeMacOsHostPermissions({
+    controlSocketPath: paths.controlSocketPath,
+    installedAppExecutablePath: inspection.state.binary.hostAppPath,
+    allowStandaloneFallback: false,
+    timeoutMs: 1_500,
+  });
+  if (perms === undefined || perms.source === "unavailable" || perms.readyForDesktopAutomation) {
+    return [];
+  }
+  const issues: string[] = [];
+  if (perms.accessibility === MACOS_ACCESSIBILITY_STATES.partial) {
+    issues.push("辅助功能目前仅授权了部分 App（需改为允许 Roll Server 控制整台 Mac 和所有 App）");
+  } else if (perms.accessibility !== MACOS_ACCESSIBILITY_STATES.full) {
+    issues.push("缺少 Roll Server 完整辅助功能权限");
+  }
+  if (perms.screenRecording !== MACOS_SCREEN_RECORDING_STATES.granted) {
+    issues.push("缺少 Roll Server 录屏与系统录音权限");
+  }
+  if (issues.length === 0) {
+    return [];
+  }
+  return [
+    {
+      code: "macos-permissions-incomplete",
+      message: `后台 Roll Server 权限未完备（${issues.join("；")}）；若本任务涉及桌面/如意操作，请运行 roll schedule setup 或在 roll ui「定时任务管理」完成一次授权`,
+    },
+  ];
+}
+
+function mergeReadinessWarnings(
+  readiness: ScheduleExecutionReadiness,
+  extra: readonly ScheduleReadinessWarning[],
+): ScheduleExecutionReadiness {
+  if (extra.length === 0) {
+    return readiness;
+  }
+  const existingCodes = new Set(readiness.warnings.map((w) => w.code));
+  const merged = [...readiness.warnings, ...extra.filter((w) => !existingCodes.has(w.code))];
+  return { ...readiness, warnings: merged };
+}
+
 function toScheduleView(record: ScheduleRecord): ScheduleToolScheduleView {
   return {
     id: record.id,
@@ -190,6 +264,7 @@ function toScheduleView(record: ScheduleRecord): ScheduleToolScheduleView {
     rounds: { max: record.maxRounds ?? null, started: record.roundsStarted },
     roundsDisplay: describeScheduleRounds(record),
     notifyOnComplete: record.notifyOnComplete,
+    ...(record.toolGrants === undefined ? {} : { toolGrants: record.toolGrants }),
     trigger: {
       ...(record.trigger.kind === "interval" ? { everyMs: record.trigger.everyMs } : {}),
       display: describeTrigger(record.trigger),
@@ -218,6 +293,7 @@ function toListItem(record: ScheduleRecord): ScheduleToolListItem {
     rounds: { max: record.maxRounds ?? null, started: record.roundsStarted },
     roundsDisplay: describeScheduleRounds(record),
     notifyOnComplete: record.notifyOnComplete,
+    ...(record.toolGrants === undefined ? {} : { toolGrants: record.toolGrants }),
     trigger: describeTrigger(record.trigger),
     timeZone:
       record.trigger.kind === "calendar"
@@ -434,6 +510,17 @@ export function createScheduleToolBinding(
           request.maxRun === undefined || request.maxRun.length === 0
             ? undefined
             : parseMaxRunText(request.maxRun);
+        let normalizedToolGrants;
+        if (request.toolGrants !== undefined) {
+          try {
+            normalizedToolGrants = normalizeScheduleToolGrants(request.toolGrants);
+          } catch (error) {
+            return toolError(
+              SCHEDULE_TOOL_ERROR_CODES.invalidInput,
+              `toolGrants 不合法：${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
         const ledger = resolveLedgerContext(sessionCwd, hostContext);
         assertCompatibleSchedulerDaemon(
           createSchedulerPaths(ledger.dataDir).daemonRecordPath,
@@ -453,6 +540,7 @@ export function createScheduleToolBinding(
           ...(request.notifyOnComplete === undefined
             ? {}
             : { notifyOnComplete: request.notifyOnComplete }),
+          ...(normalizedToolGrants === undefined ? {} : { toolGrants: normalizedToolGrants }),
           maxRunDisplay: formatDuration(maxRunMs ?? SCHEDULER_LIMITS.maxRunMs),
           dataDir: ledger.dataDir,
           authorityDigest: resolveAuthorityDigest(cwd, hostContext),
@@ -542,19 +630,24 @@ export function createScheduleToolBinding(
           ...(admission.notifyOnComplete === undefined
             ? {}
             : { notifyOnComplete: admission.notifyOnComplete }),
+          ...(admission.toolGrants === undefined ? {} : { toolGrants: admission.toolGrants }),
         });
-        return {
-          ok: true,
-          created: result.created,
-          reauthorized: result.reauthorized,
-          schedule: toScheduleView(result.schedule),
-          readiness: probeReadiness(
+        const readiness = mergeReadinessWarnings(
+          probeReadiness(
             ledger.dataDir,
             serviceStatePath,
             admission.cwd,
             options.secretsPath,
             hostContext,
           ),
+          await probeMacOsReadinessWarnings(ledger.dataDir, serviceStatePath),
+        );
+        return {
+          ok: true,
+          created: result.created,
+          reauthorized: result.reauthorized,
+          schedule: toScheduleView(result.schedule),
+          readiness,
         };
       } catch (error) {
         return fromKnownError(error);
@@ -602,14 +695,12 @@ export function createScheduleToolBinding(
         offset,
         hasMore: offset + page.length < filtered.length,
         schedules: page.map(toListItem),
-        readiness: probeReadiness(
-          dataDir,
-          serviceStatePath,
-          sessionCwd,
-          options.secretsPath,
-          hostContext,
+        readiness: mergeReadinessWarnings(
+          probeReadiness(dataDir, serviceStatePath, sessionCwd, options.secretsPath, hostContext),
+          await probeMacOsReadinessWarnings(dataDir, serviceStatePath),
         ),
       };
     },
+    probeReadinessWarnings: (dataDir) => probeMacOsReadinessWarnings(dataDir, serviceStatePath),
   };
 }

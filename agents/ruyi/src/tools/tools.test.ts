@@ -10,6 +10,7 @@ import { AgentDesktopClient, type CommandRunOptions } from "../client.ts";
 import { createMacDesktopOverlay, createNoopOverlay } from "../overlay.ts";
 import { createDesktopRuntime, defaultSleep } from "../runtime.ts";
 import { createRuyiTools } from "../index.ts";
+import { createDesktopStatusTool } from "./desktop-status.ts";
 import type { WindowAtPointInfo } from "../vision.ts";
 import { normalizeKeyCombo } from "./schemas.ts";
 
@@ -1379,5 +1380,55 @@ describe("Ruyi desktop tools", () => {
     });
     assert.equal(dispRegClick.isError, false);
     assert.deepEqual(dispRegClick.payload["screenPoint"], { x: 270, y: 210 });
+  });
+
+  it("desktop_status downgrades macOS accessibility to partial when global list-windows hits perm_denied (-25211)", async () => {
+    const client = new AgentDesktopClient({
+      binary: { binaryPath: "mock-bin", env: {}, source: "bundled", packageVersion: "1.4.0" },
+      runner: async (_bin, args) => {
+        if (args[0] === "status") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              ok: true,
+              data: {
+                platform: "macos",
+                version: "1.4.0",
+                permissions: {
+                  accessibility: { state: "granted" },
+                  screen_recording: { state: "granted" },
+                },
+                supported_surfaces: ["window"],
+              },
+            }),
+          };
+        }
+        return {
+          exitCode: 1,
+          stderr: "",
+          stdout: JSON.stringify({
+            ok: false,
+            error: {
+              code: "PERM_DENIED",
+              message: "Accessibility surface read failed for AXFrontmost (ax_error -25211)",
+            },
+          }),
+        };
+      },
+    });
+    const runtime = createDesktopRuntime({
+      platform: "darwin",
+      client,
+      checkVisionReady: async () => true,
+      overlay: createNoopOverlay(),
+    });
+    const statusTool = createDesktopStatusTool(runtime);
+    const result = (await statusTool.execute({}, createFakeCtx())) as Record<string, unknown>;
+    const perms = result["permissions"] as Record<string, { state: string; detail?: string }>;
+    assert.equal(perms["accessibility"]?.state, "partial");
+    assert.match(perms["accessibility"]?.detail ?? "", /-25211/u);
+    const guidance = result["guidance"] as string[];
+    assert.ok(guidance.some((item) => item.includes("部分授权")));
   });
 });

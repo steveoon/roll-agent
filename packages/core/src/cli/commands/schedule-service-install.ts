@@ -4,6 +4,7 @@ import { auditScheduledServicePlaceholders } from "../../config/placeholder-audi
 import { withSchedulerServiceManagementLock } from "../../scheduler-host/service.ts";
 import { log } from "../utils/output.ts";
 import { runScheduleCommand } from "./schedule-command-utils.ts";
+import { runMacOsSchedulerPermissionGuide } from "./schedule-setup.ts";
 import {
   assertNodeSqliteAvailable,
   installSchedulerServiceUnlocked,
@@ -33,6 +34,11 @@ export default defineCommand({
       default: false,
       description: "跳过配置占位符环境预检",
     },
+    "skip-permission-setup": {
+      type: "boolean",
+      default: false,
+      description: "跳过 macOS 后台 Roll Server 系统权限检测与引导",
+    },
   },
   async run({ args }) {
     await runScheduleCommand(async () => {
@@ -49,6 +55,12 @@ export default defineCommand({
           ? "roll schedule daemon 用户服务定义已刷新（正在运行的 daemon 不会重启）。"
           : "roll schedule daemon 用户服务已安装并启动。",
       );
+      if (process.platform === "darwin" && args["skip-permission-setup"] !== true) {
+        await runMacOsSchedulerPermissionGuide({
+          interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+          dataDir: config.scheduler.dataDir,
+        });
+      }
     });
   },
 });

@@ -71,6 +71,7 @@ describe("schedule-state", () => {
       "notify-on-complete",
       "pause",
       "reject",
+      "request-permission",
       "resume",
       "service-install",
       "service-restart",

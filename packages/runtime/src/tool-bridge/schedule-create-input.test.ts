@@ -13,6 +13,7 @@ const defaults = {
   rounds: null,
   maxRun: null,
   notifyOnComplete: null,
+  toolGrants: null,
 };
 
 function modelTool() {
@@ -126,6 +127,30 @@ test("recurrence variants map to the unchanged Core contract and discard only de
       }),
     ),
     { name: "probe", prompt: "noop", every: "10m", notifyOnComplete: "on" },
+  );
+  assert.deepEqual(
+    toScheduleCreateRequest(
+      scheduleCreateInputSchema.parse({
+        ...defaults,
+        recurrence: { kind: "interval", every: "10m" },
+        toolGrants: {
+          allowTools: ["ruyi-agent.*"],
+          allowReadPaths: ["/tmp/docs"],
+          allowSafeShell: true,
+        },
+      }),
+    ),
+    {
+      name: "probe",
+      prompt: "noop",
+      every: "10m",
+      toolGrants: {
+        mode: "grants",
+        allowTools: ["ruyi-agent.*"],
+        allowReadPaths: ["/tmp/docs"],
+        allowSafeShell: true,
+      },
+    },
   );
 });
 

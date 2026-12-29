@@ -50,6 +50,20 @@ export default defineCommand({
       description:
         "自动调度轮次完成后是否发送通知：inherit（默认，跟随全局）、on（开启）、off（关闭）",
     },
+    "grant-tool": {
+      type: "string",
+      description:
+        "任务级工具预授权白名单（逗号分隔），如 ruyi-agent.*,browser-use-agent.zhipin_say_hello；破坏性操作与 deny 策略仍拦截",
+    },
+    "grant-read-path": {
+      type: "string",
+      description: "允许本任务只读访问的工作区外绝对路径前缀（逗号分隔）",
+    },
+    "grant-safe-shell": {
+      type: "boolean",
+      description: "允许本任务在工作区内免确认执行非危险 Shell 命令（危险与越界命令仍拦截）",
+      default: false,
+    },
     now: { type: "boolean", description: "登记后立即触发一次", default: false },
     json: { type: "boolean", description: "JSON 格式输出", default: false },
   },
@@ -124,6 +138,26 @@ export default defineCommand({
       }
       const notifyOnComplete =
         rawNotify === undefined ? undefined : allowedNotifyModes.find((mode) => mode === rawNotify);
+      const grantTools =
+        args["grant-tool"]
+          ?.split(",")
+          .map((item) => item.trim())
+          .filter((item) => item.length > 0) ?? [];
+      const grantReadPaths =
+        args["grant-read-path"]
+          ?.split(",")
+          .map((item) => item.trim())
+          .filter((item) => item.length > 0) ?? [];
+      const grantSafeShell = args["grant-safe-shell"] === true;
+      const toolGrants =
+        grantTools.length > 0 || grantReadPaths.length > 0 || grantSafeShell
+          ? runtime.normalizeScheduleToolGrants({
+              mode: runtime.SCHEDULE_TOOL_GRANT_MODES.grants,
+              allowTools: grantTools,
+              ...(grantReadPaths.length > 0 ? { allowReadPaths: grantReadPaths } : {}),
+              ...(grantSafeShell ? { allowSafeShell: true } : {}),
+            })
+          : undefined;
       const requestedCwd = resolve(args.cwd ?? process.cwd());
       let cwd: string | undefined;
       try {
@@ -149,6 +183,7 @@ export default defineCommand({
           ...(maxRounds === undefined ? {} : { maxRounds }),
           ...(maxRunMs === undefined ? {} : { maxRunMs }),
           ...(notifyOnComplete === undefined ? {} : { notifyOnComplete }),
+          ...(toolGrants === undefined ? {} : { toolGrants }),
         });
         const serialized = serializeSchedule(record);
         if (args.json) {
@@ -159,8 +194,12 @@ export default defineCommand({
           record.notifyOnComplete === runtime.SCHEDULE_COMPLETION_NOTIFICATION_MODES.inherit
             ? ""
             : `，完成通知：${serialized.notifyOnCompleteDisplay}`;
+        const grantsLabel =
+          serialized.toolGrantsDisplay === undefined
+            ? ""
+            : `，预授权：${serialized.toolGrantsDisplay}`;
         log.success(
-          `已登记定时任务 ${record.name}（${serialized.trigger}${serialized.maxRun === undefined ? "" : `，单次上限 ${serialized.maxRun}`}），${record.maxRounds === undefined ? "不限轮数" : `最多自动执行 ${String(record.maxRounds)} 轮`}${notifyLabel}，ID ${record.id}，下次运行 ${serialized.nextRunAt ?? "-"}`,
+          `已登记定时任务 ${record.name}（${serialized.trigger}${serialized.maxRun === undefined ? "" : `，单次上限 ${serialized.maxRun}`}），${record.maxRounds === undefined ? "不限轮数" : `最多自动执行 ${String(record.maxRounds)} 轮`}${notifyLabel}${grantsLabel}，ID ${record.id}，下次运行 ${serialized.nextRunAt ?? "-"}`,
         );
         log.info("需要 roll schedule daemon 在运行才会触发；用 roll schedule status 查看。");
       } finally {

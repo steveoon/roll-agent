@@ -12,6 +12,7 @@ import {
   SCHEDULE_STATUSES,
   type ScheduleCompletionNotificationMode,
 } from "../scheduler/types.ts";
+import { describeScheduleToolGrants } from "../scheduler/tool-grants.ts";
 import { systemTimeZone } from "../scheduler/calendar.ts";
 import { computeNextRunAtMs } from "../scheduler/trigger.ts";
 import { scheduleCreateInputSchema, toScheduleCreateRequest } from "./schedule-create-input.ts";
@@ -108,11 +109,20 @@ function describeNotifyOnComplete(mode: ScheduleCompletionNotificationMode | und
 
 function buildCreateConfirmationDetails(
   admission: ScheduleCreateAdmission,
+  extraWarnings: readonly { readonly code: string; readonly message: string }[] = [],
 ): Record<string, unknown> {
   const timeZone =
     admission.trigger.kind === "calendar"
       ? admission.trigger.calendar.timeZone
       : (admission.trigger.timeZone ?? systemTimeZone());
+  const allWarnings = [...admission.readiness.warnings];
+  const seenCodes = new Set<string>(allWarnings.map((item) => item.code));
+  for (const warning of extraWarnings) {
+    if (!seenCodes.has(warning.code)) {
+      allWarnings.push(warning as ScheduleExecutionReadiness["warnings"][number]);
+      seenCodes.add(warning.code);
+    }
+  }
   return {
     name: admission.name,
     prompt: admission.prompt,
@@ -142,13 +152,20 @@ function buildCreateConfirmationDetails(
         ? "不限轮数"
         : `最多自动执行 ${String(admission.maxRounds)} 轮`,
     notifyOnComplete: describeNotifyOnComplete(admission.notifyOnComplete),
+    ...(admission.toolGrants !== undefined
+      ? {
+          preAuthorizedScope: `运行时自动放行（零确认）：${describeScheduleToolGrants(admission.toolGrants)}`,
+          stillBlockedScope:
+            "未声明的工具沿用全局审批策略。任务授权不能覆盖 deny，也不能自动放行原本需要确认的破坏性操作或工作区外写入。",
+        }
+      : {}),
     lifecycle:
       admission.maxRounds === undefined
         ? "会持续运行，直到暂停或删除；创建时记录当前权限边界"
         : "达到轮数上限后，最后一轮执行、重试及清场结算完毕自动结束；创建时记录当前权限边界",
-    ...(admission.readiness.warnings.length > 0
+    ...(allWarnings.length > 0
       ? {
-          serviceStatus: admission.readiness.warnings.map((warning) => warning.message).join("；"),
+          serviceStatus: allWarnings.map((warning) => warning.message).join("；"),
         }
       : {}),
   };
@@ -193,11 +210,15 @@ export function buildScheduleToolset(
         return toolErrorResult(capturedState);
       }
       const admission = capturedState as ScheduleCreateAdmission;
+      const extraWarnings =
+        deps.port.probeReadinessWarnings !== undefined
+          ? await deps.port.probeReadinessWarnings(admission.dataDir).catch(() => [])
+          : [];
       return gateToolCall(
         ctx,
         SCHEDULE_TOOL_AGENT_NAME,
         SCHEDULE_CREATE_TOOL_NAME,
-        buildCreateConfirmationDetails(admission),
+        buildCreateConfirmationDetails(admission, extraWarnings),
         undefined,
         { explanation: `将登记定时任务「${admission.name}」（${admission.everyDisplay}）` },
       );
@@ -227,7 +248,7 @@ export function buildScheduleToolset(
       : {
           [createId]: tool({
             description:
-              "登记定时任务，每轮无人值守 chat 执行 prompt。startAt=开始时间，recurrence=重复规则，rounds=总轮数，三个维度独立。今天/明天某时不是 daily；缺少两轮间隔先澄清，不能猜成每天一次。信息齐全后只做工具自带的完整参数确认，不重复口头确认。可选值用 null 表示缺省。不支持 cron 或每天开启一组多轮循环。",
+              '登记定时任务，每轮无人值守 chat 执行 prompt。startAt=开始时间，recurrence=重复规则，rounds=总轮数，三个维度独立。今天/明天某时不是 daily；缺少两轮间隔先澄清，不能猜成每天一次。可按任务实际需要的最小工具集合填写 toolGrants（如桌面巡检填 allowTools: ["ruyi-agent.*"]，需发本机通知或跑安全脚本填 allowSafeShell: true）。创建时遵循当前审批策略，任务授权不能覆盖 deny 或放行需要确认的破坏性操作。信息齐全后只做工具自带的完整参数确认，不重复口头确认。可选值用 null 表示缺省。不支持 cron 或每天开启一组多轮循环。',
             inputSchema: modelToolInputSchema(scheduleCreateInputSchema),
             strict: true,
             toModelOutput: ({ output }) => toolResultToModelOutput(output),

@@ -17,6 +17,7 @@ import {
 } from "../lib/schedule-state.ts";
 import type {
   ScheduleApprovalRow,
+  ScheduleHostPermissions,
   ScheduleNotifyOnCompleteMode,
   ScheduleRow,
   ScheduleRunRow,
@@ -58,6 +59,7 @@ export function SchedulePanel({
   const [busy, setBusy] = useState<ScheduleAction>();
   const [busyTarget, setBusyTarget] = useState<string>();
   const [expandedRun, setExpandedRun] = useState<string>();
+  const [permissionPolling, setPermissionPolling] = useState(false);
   const busyRef = useRef<ScheduleAction>(undefined);
   const [extensionConfirmation, setExtensionConfirmation] = useState<string>();
   const extensionDecision = useRef<((approved: boolean) => void) | undefined>(undefined);
@@ -113,6 +115,24 @@ export function SchedulePanel({
   useEffect(() => {
     refresh().catch(() => undefined);
   }, [refresh]);
+
+  useEffect(() => {
+    if (!permissionPolling) return;
+    if (status?.service.hostPermissions?.readyForDesktopAutomation === true) {
+      setPermissionPolling(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      refresh().catch(() => undefined);
+    }, 2_000);
+    const stopTimer = window.setTimeout(() => {
+      setPermissionPolling(false);
+    }, 90_000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(stopTimer);
+    };
+  }, [permissionPolling, refresh, status?.service.hostPermissions?.readyForDesktopAutomation]);
 
   async function runAction(
     action: ScheduleAction,
@@ -232,6 +252,24 @@ export function SchedulePanel({
         }}
       />
 
+      {status?.service.hostPermissions !== undefined && (
+        <HostPermissionsCard
+          permissions={status.service.hostPermissions}
+          serviceInstalled={status.service.installed}
+          acting={controlsBusy}
+          polling={permissionPolling}
+          onRequest={async (permission) => {
+            const ok = await runAction("request-permission", { permission, openSettings: true });
+            if (ok) {
+              setPermissionPolling(true);
+            }
+          }}
+          onRestartService={async () => {
+            await runAction("service-restart");
+          }}
+        />
+      )}
+
       <section className="schedule-block" aria-labelledby="schedule-approvals-title">
         <div className="panel-heading-row">
           <div>
@@ -291,6 +329,13 @@ export function SchedulePanel({
                   runAction("approve", { id: approval.id }, { target: approval.id }).catch(
                     () => undefined,
                   );
+                }}
+                onApproveAndRemember={() => {
+                  runAction(
+                    "approve",
+                    { id: approval.id, rememberForSchedule: true },
+                    { target: approval.id },
+                  ).catch(() => undefined);
                 }}
                 onReject={() => {
                   runAction("reject", { id: approval.id }, { target: approval.id }).catch(
@@ -506,6 +551,133 @@ function ServiceCard({ status, loading, acting, onAction }: ServiceCardProps) {
   );
 }
 
+interface HostPermissionsCardProps {
+  readonly permissions: ScheduleHostPermissions;
+  readonly serviceInstalled: boolean;
+  readonly acting: boolean;
+  readonly polling: boolean;
+  readonly onRequest: (permission: "accessibility" | "screen-recording") => Promise<void>;
+  readonly onRestartService: () => Promise<void>;
+}
+
+function HostPermissionsCard({
+  permissions,
+  serviceInstalled,
+  acting,
+  polling,
+  onRequest,
+  onRestartService,
+}: HostPermissionsCardProps) {
+  const axTone =
+    permissions.accessibility === "full"
+      ? "ok"
+      : permissions.accessibility === "partial"
+        ? "warn"
+        : "error";
+  const axLabel =
+    permissions.accessibility === "full"
+      ? "完整已授权"
+      : permissions.accessibility === "partial"
+        ? "仅部分 App（需改为完整）"
+        : "未授权";
+  const screenTone = permissions.screenRecording === "granted" ? "ok" : "error";
+  const screenLabel = permissions.screenRecording === "granted" ? "已授权" : "未授权";
+
+  return (
+    <article className="companion-card" aria-labelledby="schedule-permissions-title">
+      <div className="panel-heading-row">
+        <div>
+          <p className="eyebrow">MACOS HOST PERMISSIONS</p>
+          <h3 id="schedule-permissions-title">后台系统权限（{permissions.displayName}）</h3>
+        </div>
+        <span className={`schedule-pill ${permissions.readyForDesktopAutomation ? "ok" : "warn"}`}>
+          {permissions.readyForDesktopAutomation
+            ? "全部就绪"
+            : polling
+              ? "等待授权生效中…"
+              : "需要配置"}
+        </span>
+      </div>
+      <div className="companion-meta">
+        <span>权限主体</span>
+        <code>
+          {permissions.displayName} ({permissions.bundleId})
+        </code>
+        <span>辅助功能</span>
+        <code>
+          <span className={`schedule-pill ${axTone}`}>{axLabel}</span>
+          {permissions.accessibilityDetail ? ` ${permissions.accessibilityDetail}` : ""}
+        </code>
+        <span>录屏与系统录音</span>
+        <code>
+          <span className={`schedule-pill ${screenTone}`}>{screenLabel}</span>
+        </code>
+        <span>探测来源</span>
+        <code>
+          {permissions.source === "live-socket"
+            ? "运行中的后台 Roll Server 实时探针"
+            : permissions.source === "standalone-probe"
+              ? "Roll Server 独立探针（后台服务未运行）"
+              : (permissions.error ?? "不可用")}
+        </code>
+      </div>
+      {!permissions.readyForDesktopAutomation && (
+        <>
+          {permissions.accessibility !== "full" && (permissions.osMajorVersion ?? 0) >= 27 && (
+            <p className="empty-inline">
+              <small>
+                macOS 27「系统与 App 保护覆盖」主列表仅展示已授权
+                App：点击下方按钮打开设置后，点左下角 「+」→ 在弹出菜单直接选{" "}
+                <strong>Roll Server</strong> → 选择「控制整台 Mac 和所有 App」确认即可。
+              </small>
+            </p>
+          )}
+          <div className="companion-actions schedule-service-actions">
+            {permissions.accessibility !== "full" && (
+              <button
+                type="button"
+                className="primary-button"
+                disabled={acting}
+                onClick={() => {
+                  onRequest("accessibility").catch(() => undefined);
+                }}
+              >
+                授权辅助功能（打开设置）
+              </button>
+            )}
+            {permissions.screenRecording !== "granted" && (
+              <button
+                type="button"
+                className={
+                  permissions.accessibility === "full" ? "primary-button" : "secondary-button"
+                }
+                disabled={acting}
+                onClick={() => {
+                  onRequest("screen-recording").catch(() => undefined);
+                }}
+              >
+                授权录屏（打开设置）
+              </button>
+            )}
+            {serviceInstalled && !permissions.readyForDesktopAutomation && (
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={acting}
+                onClick={() => {
+                  onRestartService().catch(() => undefined);
+                }}
+              >
+                我已授权，重启 Roll Server 生效并复检
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </article>
+  );
+}
+
 interface ScheduleItemProps {
   readonly schedule: ScheduleRow;
   readonly busy: boolean;
@@ -546,6 +718,9 @@ function ScheduleItem({
           )}
         </div>
         <small>{schedule.roundsDisplay}</small>
+        {schedule.toolGrantsDisplay !== undefined && (
+          <small>已预授权白名单：{schedule.toolGrantsDisplay}</small>
+        )}
         <small>
           {schedule.status === "completed"
             ? "自动周期已结束，运行历史保留"
@@ -746,6 +921,7 @@ interface ApprovalItemProps {
   readonly expanded: boolean;
   readonly onToggleDetail: () => void;
   readonly onApprove: () => void;
+  readonly onApproveAndRemember: () => void;
   readonly onReject: () => void;
 }
 
@@ -756,6 +932,7 @@ function ApprovalItem({
   expanded,
   onToggleDetail,
   onApprove,
+  onApproveAndRemember,
   onReject,
 }: ApprovalItemProps) {
   const presentation = describeApprovalStatus(approval);
@@ -884,14 +1061,27 @@ function ApprovalItem({
                 拒绝
               </button>
               {approval.replayable && (
-                <button
-                  type="button"
-                  className="primary-button schedule-approval-btn"
-                  disabled={busy}
-                  onClick={onApprove}
-                >
-                  放行并续跑
-                </button>
+                <>
+                  {approval.canRememberForSchedule === true && (
+                    <button
+                      type="button"
+                      className="secondary-button schedule-approval-btn"
+                      disabled={busy}
+                      title={approval.rememberGrantDescription}
+                      onClick={onApproveAndRemember}
+                    >
+                      放行并永久允许
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="primary-button schedule-approval-btn"
+                    disabled={busy}
+                    onClick={onApprove}
+                  >
+                    放行并续跑
+                  </button>
+                </>
               )}
             </div>
           )}

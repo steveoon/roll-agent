@@ -9,6 +9,7 @@ import type {
   RawPendingApprovalAction,
   UnattendedDeniedConfirmation,
 } from "@roll-agent/runtime";
+import { extractTextContent } from "@roll-agent/runtime/tool-contracts";
 import type { RollConfig } from "../config/schema.ts";
 import type { ChatCommandResult } from "../types/chat.ts";
 import {
@@ -19,7 +20,11 @@ import {
 } from "../runtime-host/engine-factory.ts";
 import { resolveInteractiveChatLlm } from "../runtime-host/chatgpt-resolution.ts";
 import { createHostModelCatalog } from "../runtime-host/host-model-catalog.ts";
-import { runJsonTurn, type JsonTurnConfirmationEvent } from "../runtime-host/json-turn.ts";
+import {
+  runJsonTurn,
+  type JsonTurnConfirmationEvent,
+  type JsonTurnToolResultEvent,
+} from "../runtime-host/json-turn.ts";
 import { computeAuthorityDigest, describeAuthorityDrift } from "./authority.ts";
 import {
   SCHEDULED_TURN_STATUSES,
@@ -38,10 +43,139 @@ export interface CreateScheduledTurnRunnerInput {
   readonly resolveLlm?: typeof resolveInteractiveChatLlm;
 }
 
+const DESKTOP_SPECIFIC_PERMISSION_PATTERNS: readonly RegExp[] = [
+  /Accessibility surface read failed/iu,
+  /ax_error[^0-9-]*-25211/iu,
+  /kTCCService(?:Accessibility|ScreenCapture)/u,
+];
+
+const DESKTOP_TOOL_PERM_DENIED_PATTERNS: readonly RegExp[] = [
+  /"code"\s*:\s*"perm_denied"/u,
+  /\bperm_denied\b/u,
+  ...DESKTOP_SPECIFIC_PERMISSION_PATTERNS,
+];
+
+function isDesktopAutomationTool(
+  event: Pick<JsonTurnToolResultEvent, "agentName" | "toolName">,
+): boolean {
+  if (event.toolName.startsWith("desktop_")) {
+    return true;
+  }
+  const normalizedAgent = event.agentName.toLowerCase();
+  return normalizedAgent.includes("ruyi") || normalizedAgent.includes("desktop");
+}
+
+function serializeToolOutputForInspection(output: unknown): string {
+  if (typeof output === "string") {
+    return output;
+  }
+  try {
+    return JSON.stringify(output);
+  } catch {
+    return String(output);
+  }
+}
+
+export function detectSystemPermissionBlockedToolResult(
+  event: JsonTurnToolResultEvent,
+): string | undefined {
+  if (!event.isError && event.toolName !== "desktop_status") return undefined;
+  const text = serializeToolOutputForInspection(event.output);
+  const desktopTool = isDesktopAutomationTool(event);
+  if (
+    desktopTool &&
+    event.toolName === "desktop_status" &&
+    /"accessibility"\s*:\s*\{\s*"state"\s*:\s*"(?:denied|partial)"/u.test(text)
+  ) {
+    return `${event.agentName}.${event.toolName} 检测到 macOS 辅助功能权限未就绪（denied/partial）`;
+  }
+  if (!event.isError) {
+    return undefined;
+  }
+  const patterns = desktopTool
+    ? DESKTOP_TOOL_PERM_DENIED_PATTERNS
+    : DESKTOP_SPECIFIC_PERMISSION_PATTERNS;
+  if (patterns.some((pattern) => pattern.test(text))) {
+    return `${event.agentName}.${event.toolName} 被系统权限拦截（perm_denied）`;
+  }
+  return undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseBatch(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+  return isRecord(value) ? value : undefined;
+}
+
+// 一次列窗成功不能证明截图、聚焦等操作已恢复。批量与单步工具共用同一操作名。
+function recordPermissionResult(
+  blocks: Map<string, string>,
+  event: JsonTurnToolResultEvent,
+  readRaw: (executionId: string) => unknown,
+): void {
+  const { agentName, toolName, isError, output } = event;
+  function record(name: string, failed: boolean, result?: unknown): void {
+    const key = `${agentName}.${name}`;
+    const blocked = detectSystemPermissionBlockedToolResult({
+      agentName,
+      toolName: name,
+      isError: failed,
+      output: result,
+    });
+    if (blocked !== undefined) {
+      blocks.set(key, blocked);
+    } else if (!failed && name !== "desktop_status") {
+      blocks.delete(key);
+      if (name.startsWith("desktop_") && name !== "desktop_list_windows") {
+        blocks.delete(`${agentName}.desktop_status`);
+      }
+    }
+  }
+
+  if (toolName !== "desktop_batch" || isError) {
+    record(toolName, isError, output);
+    return;
+  }
+  // MCP 的外层调用成功仍可能包含失败的动作。只读取错误字段，避免匹配到 OCR 正文。
+  let batch = parseBatch(output);
+  if (!batch && event.executionId !== undefined) {
+    // 大段 OCR 会使展示文本截断，必要时才从本轮工具记录读取完整 JSON。
+    const raw = readRaw(event.executionId);
+    if (isRecord(raw)) batch = parseBatch(extractTextContent(raw["content"])[0]);
+  }
+  if (!batch) return;
+  if (Array.isArray(batch["results"])) {
+    for (const step of batch["results"]) {
+      if (!isRecord(step) || step["action"] === "wait") continue;
+      const name = typeof step["action"] === "string" ? `desktop_${step["action"]}` : toolName;
+      if (step["ok"] === false) record(name, true, step["error"]);
+      else if (step["ok"] === true) record(name, false);
+    }
+  }
+  if (typeof batch["observeError"] === "string") {
+    record("desktop_observe", true, batch["observeError"]);
+  } else if (isRecord(batch["observation"])) {
+    record("desktop_observe", false);
+  }
+  if (batch["completed"] === true && !batch["observeError"]) {
+    blocks.delete(`${agentName}.desktop_batch`);
+  }
+}
+
 function mapTurnResult(
   result: ChatCommandResult,
   deniedConfirmations: readonly UnattendedDeniedConfirmation[],
   confirmationEvents: readonly JsonTurnConfirmationEvent[],
+  unresolvedPermissionBlocks: readonly string[],
   runtime: RuntimeModule,
   threadsDir: string,
 ): ScheduledTurnOutcome {
@@ -72,20 +206,31 @@ function mapTurnResult(
   }));
   switch (result.status) {
     case "completed":
-      return deniedLabels.length > 0
-        ? {
-            status: SCHEDULED_TURN_STATUSES.needsConfirmation,
-            threadId: result.sessionId,
-            threadsDir,
-            output: result.output,
-            pendingActions: deniedLabels,
-            pendingApprovalActions: runtime.prepareScheduleApprovalActions(deniedRawActions),
-          }
-        : {
-            status: SCHEDULED_TURN_STATUSES.completed,
-            threadId: result.sessionId,
-            output: result.output,
-          };
+      if (deniedLabels.length > 0) {
+        return {
+          status: SCHEDULED_TURN_STATUSES.needsConfirmation,
+          threadId: result.sessionId,
+          threadsDir,
+          output: result.output,
+          pendingActions: deniedLabels,
+          pendingApprovalActions: runtime.prepareScheduleApprovalActions(deniedRawActions),
+        };
+      }
+      if (unresolvedPermissionBlocks.length > 0) {
+        const detail = unresolvedPermissionBlocks.slice(0, 2).join("；");
+        return {
+          status: SCHEDULED_TURN_STATUSES.failed,
+          threadId: result.sessionId,
+          terminal: true,
+          failureKind: "permission_denied",
+          error: `因系统权限不足被阻断，已自动暂停任务避免空转（${detail}）。请运行 roll schedule setup 或打开 roll ui「定时任务管理」完成 Roll Server 完整授权后恢复任务。`,
+        };
+      }
+      return {
+        status: SCHEDULED_TURN_STATUSES.completed,
+        threadId: result.sessionId,
+        output: result.output,
+      };
     case "needs_confirmation": {
       return {
         status: SCHEDULED_TURN_STATUSES.needsConfirmation,
@@ -165,9 +310,13 @@ export function createScheduledTurnRunner(
       | Awaited<ReturnType<ReturnType<typeof createChatEngine>["createSession"]>>
       | undefined;
     try {
-      const policy = new input.runtime.UnattendedToolPolicy(
-        createToolPolicy(input.runtime, input.config),
-      );
+      const basePolicy = createToolPolicy(input.runtime, input.config);
+      const grantedPolicy = new input.runtime.ScheduleToolGrantPolicy({
+        inner: basePolicy,
+        grants: schedule.toolGrants,
+        workdir: schedule.cwd,
+      });
+      const policy = new input.runtime.UnattendedToolPolicy(grantedPolicy);
       engine = createChatEngine({
         runtime: input.runtime,
         config,
@@ -221,13 +370,22 @@ export function createScheduledTurnRunner(
         },
       });
       const confirmationEvents: JsonTurnConfirmationEvent[] = [];
+      const permissionBlocks = new Map<string, string>();
       const result = await runJsonTurn(session, schedule.prompt, input.stopSignal, {
         onConfirmationRequired: (event) => confirmationEvents.push(event),
+        onToolResult: (event) => {
+          recordPermissionResult(
+            permissionBlocks,
+            event,
+            (id) => store.getToolExecution(threadId, id)?.raw.value,
+          );
+        },
       });
       return mapTurnResult(
         result,
         policy.deniedConfirmations,
         confirmationEvents,
+        [...permissionBlocks.values()],
         input.runtime,
         threadsDir,
       );

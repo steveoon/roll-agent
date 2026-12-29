@@ -131,10 +131,7 @@ export function buildReadFileTool(
         escapesWorkdir(settings.workdir, parsed.data.path) &&
         !isWithinOutputDumpDir(resolvedPath)
       ) {
-        const gated = await gateExternalPath(ctx, READ_FILE_TOOL_NAME, parsed.data, id);
-        if (gated !== undefined) {
-          return gated;
-        }
+        return gateExternalPath(ctx, READ_FILE_TOOL_NAME, parsed.data, id);
       }
       return gateToolCall(
         ctx,

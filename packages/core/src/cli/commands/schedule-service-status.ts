@@ -1,6 +1,11 @@
 import { defineCommand } from "citty";
 import { loadConfig } from "../../config/loader.ts";
 import { isDaemonWorkerId } from "../../scheduler-host/daemon-record.ts";
+import {
+  MACOS_ACCESSIBILITY_STATES,
+  MACOS_SCREEN_RECORDING_STATES,
+  probeMacOsHostPermissions,
+} from "../../scheduler-host/macos-server-host.ts";
 import { createSchedulerPaths } from "../../scheduler-host/paths.ts";
 import {
   createSchedulerServiceController,
@@ -69,6 +74,16 @@ export default defineCommand({
         dataDir: installedSettings.dataDir,
         maxConcurrentRuns: installedSettings.maxConcurrentRuns,
       }).status();
+      const hostPermissions =
+        process.platform === "darwin"
+          ? await probeMacOsHostPermissions({
+              controlSocketPath: createSchedulerPaths(installedSettings.dataDir).controlSocketPath,
+              ...(state.status === "valid" && state.state.binary?.hostAppPath !== undefined
+                ? { installedAppExecutablePath: state.state.binary.hostAppPath }
+                : {}),
+              allowStandaloneFallback: !status.running,
+            })
+          : undefined;
       let liveDaemonInvocations: number | undefined;
       let ledgerError: string | undefined;
       if (process.platform === "win32" && state.status === "valid") {
@@ -106,6 +121,7 @@ export default defineCommand({
           state.status === "valid"
             ? describeInstalledSchedulerServiceBinary(state.state)
             : undefined,
+        hostPermissions,
         ledgerError,
         configError,
       };
@@ -149,6 +165,34 @@ export default defineCommand({
           details.binary.reason ??
             `binary: roll v${details.binary.current.rollVersion}（${details.binary.current.command} ${details.binary.current.cliEntrypoint}）`,
         );
+      }
+      if (details.hostPermissions !== undefined) {
+        const hp = details.hostPermissions;
+        if (
+          details.binary?.recorded !== undefined &&
+          details.binary.recorded.hostAppPath === undefined &&
+          hp.source === "unavailable"
+        ) {
+          log.warn(
+            "host: 旧版裸 node 进程（尚未升级为 Roll Server.app 托管；运行 roll schedule service restart 升级）",
+          );
+        } else {
+          log.info(`host: ${hp.displayName}（${hp.bundleId}，探测来源：${hp.source}）`);
+          if (hp.accessibility === MACOS_ACCESSIBILITY_STATES.full) {
+            log.info("permissions.accessibility: 完整已授权");
+          } else if (hp.accessibility === MACOS_ACCESSIBILITY_STATES.partial) {
+            log.warn(
+              "permissions.accessibility: 仅部分 App 授权（建议改为完整权限；运行 roll schedule setup）",
+            );
+          } else {
+            log.warn("permissions.accessibility: 未授权（运行 roll schedule setup 完成引导）");
+          }
+          if (hp.screenRecording === MACOS_SCREEN_RECORDING_STATES.granted) {
+            log.info("permissions.screen_recording: 已授权");
+          } else {
+            log.warn("permissions.screen_recording: 未授权（运行 roll schedule setup 完成引导）");
+          }
+        }
       }
       if (details.ledgerError !== undefined) {
         log.warn(`ledger: ${details.ledgerError}`);

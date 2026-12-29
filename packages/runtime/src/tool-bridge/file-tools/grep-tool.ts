@@ -245,10 +245,7 @@ export function buildGrepTool(
         );
       }
       if (escapesWorkdir(settings.workdir, parsed.data.path ?? ".")) {
-        const gated = await gateExternalPath(ctx, GREP_TOOL_NAME, parsed.data, id);
-        if (gated !== undefined) {
-          return gated;
-        }
+        return gateExternalPath(ctx, GREP_TOOL_NAME, parsed.data, id);
       }
       return gateToolCall(
         ctx,

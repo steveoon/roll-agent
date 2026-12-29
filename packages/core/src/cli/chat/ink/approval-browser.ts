@@ -1,7 +1,10 @@
 import { createElement as h, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ReactElement } from "react";
 import { Box, Text, useInput } from "ink";
-import { SCHEDULE_APPROVAL_DECISIONS } from "@roll-agent/runtime";
+import {
+  SCHEDULE_APPROVAL_DECISIONS,
+  derivePermanentGrantPatchFromApproval,
+} from "@roll-agent/runtime";
 import {
   ApprovalBrowserController,
   formatApprovalDetailText,
@@ -27,6 +30,7 @@ export interface ApprovalBrowserProps {
 
 const PENDING_ACTIONS = {
   approve: "approve",
+  approveRemember: "approve-remember",
   approveOnly: "approve-only",
   reject: "reject",
 } as const;
@@ -34,6 +38,7 @@ type PendingAction = (typeof PENDING_ACTIONS)[keyof typeof PENDING_ACTIONS];
 
 const PENDING_ACTION_PROMPTS: Readonly<Record<PendingAction, string>> = {
   [PENDING_ACTIONS.approve]: "确认在原任务目录精确执行该操作并续跑收尾？",
+  [PENDING_ACTIONS.approveRemember]: "确认精确执行该操作、加入本任务永久允许白名单并续跑收尾？",
   [PENDING_ACTIONS.approveOnly]: "确认在原任务目录仅执行该操作（不续跑收尾）？",
   [PENDING_ACTIONS.reject]: "确认拒绝该待确认操作并消除提醒？",
 };
@@ -87,6 +92,10 @@ export function ApprovalBrowser(props: ApprovalBrowserProps): ReactElement {
   const canReject =
     view.kind === "detail" && view.item.decision === SCHEDULE_APPROVAL_DECISIONS.pending;
   const canApprove = canReject && view.item.replayable;
+  const canRemember =
+    canApprove &&
+    view.kind === "detail" &&
+    derivePermanentGrantPatchFromApproval(view.item).eligible;
 
   useInput((input, key) => {
     if (state.busy) {
@@ -115,6 +124,8 @@ export function ApprovalBrowser(props: ApprovalBrowserProps): ReactElement {
         setPendingAction(undefined);
         if (action === PENDING_ACTIONS.approve) {
           controller.approve();
+        } else if (action === PENDING_ACTIONS.approveRemember) {
+          controller.approve({ rememberForSchedule: true });
         } else if (action === PENDING_ACTIONS.approveOnly) {
           controller.approve({ skipContinuation: true });
         } else {
@@ -130,6 +141,8 @@ export function ApprovalBrowser(props: ApprovalBrowserProps): ReactElement {
       controller.refresh();
     } else if (input.toLowerCase() === "y" && canApprove) {
       setPendingAction(PENDING_ACTIONS.approve);
+    } else if (input.toLowerCase() === "p" && canRemember) {
+      setPendingAction(PENDING_ACTIONS.approveRemember);
     } else if (input.toLowerCase() === "x" && canApprove) {
       setPendingAction(PENDING_ACTIONS.approveOnly);
     } else if (input.toLowerCase() === "n" && canReject) {
@@ -245,6 +258,13 @@ export function ApprovalBrowser(props: ApprovalBrowserProps): ReactElement {
                     { gap: 1, flexShrink: 0 },
                     h(Text, { bold: true, color: "black", backgroundColor: "cyan" }, " Y "),
                     h(Text, { bold: true, color: "cyan" }, "放行并续跑"),
+                    ...(canRemember
+                      ? [
+                          h(Text, { dimColor: true }, "·"),
+                          h(Text, { bold: true, color: "black", backgroundColor: "green" }, " P "),
+                          h(Text, { bold: true, color: "green" }, "放行并永久允许"),
+                        ]
+                      : []),
                     h(Text, { dimColor: true }, "·"),
                     h(Text, { bold: true, color: "black", backgroundColor: "white" }, " X "),
                     h(Text, null, "仅执行不续跑"),

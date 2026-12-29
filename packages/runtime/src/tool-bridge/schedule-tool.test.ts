@@ -29,6 +29,7 @@ const CREATE_DEFAULTS = {
   rounds: null,
   maxRun: null,
   notifyOnComplete: null,
+  toolGrants: null,
 };
 
 const READY: ScheduleExecutionReadiness = {
@@ -763,4 +764,38 @@ test("list accepts completed filter and reports final round progress", async () 
     sessionCwd: SESSION_CWD,
   });
   assert.match(String(result.output), /已结束 · 达到轮数上限 · 20\/20 轮/u);
+});
+
+test("toolGrants passes through schedule_create confirmation with preAuthorizedScope and stillBlockedScope", async () => {
+  const admission: ScheduleCreateAdmission = {
+    ...admissionFixture(),
+    toolGrants: {
+      mode: "grants",
+      allowTools: ["ruyi-agent.*"],
+      allowSafeShell: true,
+    },
+  };
+  const harness = makeHarness({
+    policy: fixedPolicy({ action: "confirm" }),
+    approve: true,
+    capture: () => admission,
+  });
+  const result = await harness.execute(SCHEDULE_CREATE_TOOL_ID, {
+    name: "桌面巡检",
+    prompt: "查号",
+    ...CREATE_DEFAULTS,
+    recurrence: { kind: "interval", every: "10m" },
+    toolGrants: {
+      allowTools: ["ruyi-agent.*"],
+      allowReadPaths: null,
+      allowSafeShell: true,
+    },
+  });
+  assert.equal(result.isError, false);
+  const details = harness.approvalRequests[0]?.input;
+  assert.match(String(details?.preAuthorizedScope), /ruyi-agent\.\*/u);
+  assert.match(String(details?.preAuthorizedScope), /安全 Shell/u);
+  assert.match(String(details?.stillBlockedScope), /破坏性操作/u);
+  assert.match(String(details?.stillBlockedScope), /未声明的工具沿用全局审批策略/u);
+  assert.deepEqual(harness.createCalls[0]?.toolGrants, admission.toolGrants);
 });

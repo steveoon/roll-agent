@@ -1,6 +1,9 @@
 import type { Readable, Writable } from "node:stream";
 import { confirm, isCancel, select } from "@clack/prompts";
-import { SCHEDULE_APPROVAL_DECISIONS } from "@roll-agent/runtime";
+import {
+  SCHEDULE_APPROVAL_DECISIONS,
+  derivePermanentGrantPatchFromApproval,
+} from "@roll-agent/runtime";
 import {
   ApprovalBrowserController,
   formatApprovalDetailText,
@@ -20,6 +23,7 @@ export interface BasicApprovalBrowserOptions {
 const BROWSER_ACTIONS = {
   choose: "choose",
   approve: "approve",
+  approveRemember: "approve-remember",
   approveOnly: "approve-only",
   reject: "reject",
   toggleHistory: "toggle-history",
@@ -90,12 +94,22 @@ export async function runBasicApprovalBrowser(
       output.write(`\n${formatApprovalDetailText(view.item, view.followUpApprovals)}\n\n`);
       const isPending = view.item.decision === SCHEDULE_APPROVAL_DECISIONS.pending;
       if (isPending && view.item.replayable) {
+        const permanentGrant = derivePermanentGrantPatchFromApproval(view.item);
         choices.push(
           {
             value: { action: BROWSER_ACTIONS.approve },
             label: "放行并续跑",
             hint: "在原任务目录精确执行操作，成功后基于原快照续跑收尾",
           },
+          ...(permanentGrant.eligible
+            ? [
+                {
+                  value: { action: BROWSER_ACTIONS.approveRemember },
+                  label: "放行并加入本任务永久允许",
+                  hint: `${permanentGrant.description}（后续运行免询问）`,
+                },
+              ]
+            : []),
           {
             value: { action: BROWSER_ACTIONS.approveOnly },
             label: "仅执行操作（不续跑）",
@@ -151,14 +165,18 @@ export async function runBasicApprovalBrowser(
       await controller.refresh();
     } else if (
       answer.action === BROWSER_ACTIONS.approve ||
+      answer.action === BROWSER_ACTIONS.approveRemember ||
       answer.action === BROWSER_ACTIONS.approveOnly
     ) {
       const skipContinuation = answer.action === BROWSER_ACTIONS.approveOnly;
+      const rememberForSchedule = answer.action === BROWSER_ACTIONS.approveRemember;
       const accepted = await withPromptAbort(options.signal, (promptSignal) =>
         confirm({
           message: skipContinuation
             ? "确认在原任务目录精确执行该操作（不续跑收尾）？"
-            : "确认在原任务目录精确执行该操作并续跑收尾？",
+            : rememberForSchedule
+              ? "确认在原任务目录精确执行该操作、加入本任务永久允许并续跑收尾？"
+              : "确认在原任务目录精确执行该操作并续跑收尾？",
           initialValue: true,
           ...(options.input === undefined ? {} : { input: options.input }),
           output,
@@ -177,6 +195,7 @@ export async function runBasicApprovalBrowser(
       );
       await controller.approve({
         skipContinuation,
+        ...(rememberForSchedule ? { rememberForSchedule: true } : {}),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       });
     } else if (answer.action === BROWSER_ACTIONS.reject) {

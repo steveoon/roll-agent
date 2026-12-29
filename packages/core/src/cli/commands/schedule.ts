@@ -28,6 +28,7 @@ export default defineCommand({
     exec: () => loadScheduleCommand("schedule-exec"),
     "run-now": () => loadScheduleCommand("schedule-run-now"),
     status: () => loadScheduleCommand("schedule-status"),
+    setup: () => loadScheduleCommand("schedule-setup"),
     daemon: () => loadScheduleCommand("schedule-daemon"),
     service: () => loadScheduleCommand("schedule-service"),
   },

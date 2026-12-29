@@ -264,6 +264,24 @@ export interface CompanionDoctorResult {
   readonly checks: readonly CompanionDoctorCheck[];
 }
 
+export interface ScheduleHostPermissions {
+  readonly source: "live-socket" | "standalone-probe" | "unavailable";
+  readonly platform: "darwin";
+  readonly osMajorVersion?: number;
+  readonly bundleId: string;
+  readonly displayName: string;
+  readonly executablePath?: string;
+  readonly pid?: number;
+  readonly signingMode?: "signed" | "adhoc" | "unsigned";
+  readonly accessibility: "full" | "partial" | "denied";
+  readonly accessibilityDetail?: string;
+  readonly screenRecording: "granted" | "denied";
+  readonly screenLocked: boolean;
+  readonly checkedAt: string;
+  readonly readyForDesktopAutomation: boolean;
+  readonly error?: string;
+}
+
 export interface ScheduleStatusSummary {
   readonly dataDir: string;
   readonly logPath: string;
@@ -281,6 +299,7 @@ export interface ScheduleStatusSummary {
     readonly running: boolean;
     readonly installedDataDir?: string;
     readonly binary?: { readonly status: string; readonly reason?: string };
+    readonly hostPermissions?: ScheduleHostPermissions;
     readonly error?: string;
   };
   readonly unresolvedPlaceholders?: readonly string[];
@@ -304,6 +323,7 @@ export interface ScheduleRow {
   readonly roundsDisplay: string;
   readonly notifyOnComplete?: ScheduleNotifyOnCompleteMode;
   readonly notifyOnCompleteDisplay?: string;
+  readonly toolGrantsDisplay?: string;
   readonly id: string;
   readonly name: string;
   readonly status: string;
@@ -352,6 +372,8 @@ export interface ScheduleApprovalRow {
   readonly reason?: string;
   readonly replayable: boolean;
   readonly nonReplayableReason?: string;
+  readonly canRememberForSchedule?: boolean;
+  readonly rememberGrantDescription?: string;
   readonly decision: string;
   readonly decidedAt?: string;
   readonly decisionNote?: string;

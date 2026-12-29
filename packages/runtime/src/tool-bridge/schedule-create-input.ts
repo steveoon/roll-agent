@@ -1,6 +1,11 @@
 import { z } from "zod";
 import type { ScheduleToolCreateRequest } from "../host-contracts/schedule-tools.ts";
 import { calendarScheduleSchema, timeZoneSchema } from "../scheduler/calendar.ts";
+import {
+  SCHEDULE_TOOL_GRANT_LIMITS,
+  SCHEDULE_TOOL_GRANT_MODES,
+  scheduleToolGrantPatternSchema,
+} from "../scheduler/tool-grants.ts";
 import { SCHEDULE_COMPLETION_NOTIFICATION_MODES } from "../scheduler/types.ts";
 
 const interval = z
@@ -21,6 +26,28 @@ const weekly = calendarScheduleSchema.options[1].omit({ frequency: true }).exten
   kind: z.literal("weekly"),
   timeZone: daily.shape.timeZone,
 });
+
+const scheduleCreateToolGrantsSchema = z
+  .object({
+    allowTools: z
+      .array(scheduleToolGrantPatternSchema)
+      .max(SCHEDULE_TOOL_GRANT_LIMITS.maxAllowTools)
+      .describe(
+        '本任务运行时免确认调用的工具或 Agent 通配列表，如 ["ruyi-agent.*"]、["browser-use-agent.zhipin_say_hello"]；不允许全局 "*"；破坏性操作与全局 deny 仍会拦截',
+      ),
+    allowReadPaths: z
+      .array(z.string().trim().min(1).max(SCHEDULE_TOOL_GRANT_LIMITS.maxPathChars))
+      .max(SCHEDULE_TOOL_GRANT_LIMITS.maxAllowReadPaths)
+      .nullable()
+      .describe("允许本任务只读访问的工作区外绝对路径前缀列表；null 表示不开放工作区外路径"),
+    allowSafeShell: z
+      .boolean()
+      .nullable()
+      .describe(
+        "是否允许本任务在工作区内免确认执行非危险 Shell 命令（如 osascript 通知、查询脚本）；危险命令与越界命令仍会拦截；null 默认 false",
+      ),
+  })
+  .strict();
 
 /** Provider strict mode requires every property; null represents only declared defaults. */
 export const scheduleCreateInputSchema = z
@@ -62,13 +89,30 @@ export const scheduleCreateInputSchema = z
       ])
       .nullable()
       .describe("自动轮次完成后是否通知：inherit=跟随全局，on=开启，off=关闭；null 默认 inherit"),
+    toolGrants: scheduleCreateToolGrantsSchema
+      .nullable()
+      .describe(
+        "声明本任务运行时免确认的非破坏性工具、只读外部路径或工作区内安全 Shell。创建任务时遵循当前审批策略。填 null 表示仅继承全局策略。",
+      ),
   })
   .strict();
 
 export function toScheduleCreateRequest(
   input: z.output<typeof scheduleCreateInputSchema>,
 ): ScheduleToolCreateRequest {
-  const { recurrence, startAt, cwd, rounds, maxRun, notifyOnComplete, name, prompt } = input;
+  const { recurrence, startAt, cwd, rounds, maxRun, notifyOnComplete, toolGrants, name, prompt } =
+    input;
+  const normalizedGrants =
+    toolGrants === null
+      ? undefined
+      : {
+          mode: SCHEDULE_TOOL_GRANT_MODES.grants,
+          allowTools: toolGrants.allowTools,
+          ...(toolGrants.allowReadPaths !== null && toolGrants.allowReadPaths.length > 0
+            ? { allowReadPaths: toolGrants.allowReadPaths }
+            : {}),
+          ...(toolGrants.allowSafeShell === true ? { allowSafeShell: true } : {}),
+        };
   const common = {
     name,
     prompt,
@@ -77,6 +121,7 @@ export function toScheduleCreateRequest(
     ...(rounds === null ? {} : { rounds }),
     ...(maxRun === null ? {} : { maxRun }),
     ...(notifyOnComplete === null ? {} : { notifyOnComplete }),
+    ...(normalizedGrants === undefined ? {} : { toolGrants: normalizedGrants }),
   };
   if (recurrence.kind === "interval") return { ...common, every: recurrence.every };
   const calendar = {

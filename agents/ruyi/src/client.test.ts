@@ -359,4 +359,63 @@ describe("AgentDesktopClient", () => {
     assert.equal(missingWin, undefined);
     assert.ok(!calls.some((args) => args[0] === "list-windows" && !args.includes("--app")));
   });
+
+  it("reuses cached windowId -> appName to perform scoped list-windows without global scan", async () => {
+    const calls: string[][] = [];
+    const client = new AgentDesktopClient({
+      binary: { binaryPath: "mock-bin", env: {}, source: "env" },
+      runner: async (_bin, args) => {
+        calls.push([...args]);
+        if (args[0] === "list-apps") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              ok: true,
+              data: {
+                apps: [
+                  {
+                    name: "微信",
+                    bundle_id: "com.tencent.xinWeChat",
+                    pid: 7474,
+                    presentation: "foreground",
+                  },
+                ],
+              },
+            }),
+          };
+        }
+        if (args[0] === "list-windows" && args.includes("--app")) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              ok: true,
+              data: [
+                {
+                  id: "w-7624",
+                  app_name: "微信",
+                  title: "微信 (窗口)",
+                  pid: 7474,
+                  bounds: { x: 100, y: 100, width: 532, height: 1001 },
+                  is_focused: false,
+                  visible: true,
+                  accessible: true,
+                },
+              ],
+            }),
+          };
+        }
+        throw new Error(`Global list-windows must not be called: ${args.join(" ")}`);
+      },
+    });
+
+    const initial = await client.listWindows({ app: "微信" });
+    assert.equal(initial[0]?.id, "w-7624");
+
+    const resolved = await client.resolveTargetWindow({ windowId: "w-7624" });
+    assert.equal(resolved?.id, "w-7624");
+    assert.equal(resolved?.appName, "微信");
+    assert.ok(!calls.some((args) => args[0] === "list-windows" && !args.includes("--app")));
+  });
 });

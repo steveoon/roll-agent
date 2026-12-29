@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh_CN</string>
+  <key>CFBundleDisplayName</key>
+  <string>Roll Server</string>
+  <key>CFBundleExecutable</key>
+  <string>RollServer</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.roll-agent.server</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Roll Server</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Roll Server 需要在后台定时任务中发送系统通知或自动化控制你授权的应用。</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Roll Server 需要在你配置的定时任务中访问桌面目录中的文件。</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Roll Server 需要在你配置的定时任务中访问文稿目录中的文件。</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Roll Server 需要在你配置的定时任务中访问下载目录中的文件。</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Roll Server 需要在定时任务中连接本机或局域网服务。</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Roll Server 需要在后台定时任务中识别屏幕内容，以便通过如意桌面 Agent 完成核验与操作。</string>
+</dict>
+</plist>

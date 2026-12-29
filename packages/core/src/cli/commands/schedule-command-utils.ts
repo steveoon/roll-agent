@@ -1,6 +1,8 @@
 import { stripVTControlCharacters } from "node:util";
 import {
   SCHEDULE_COMPLETION_NOTIFICATION_MODES,
+  derivePermanentGrantPatchFromApproval,
+  describeScheduleToolGrants,
   describeTrigger,
   formatDuration,
   type InvocationRecord,
@@ -151,6 +153,12 @@ export function serializeSchedule(record: ScheduleRecord) {
     roundsDisplay: describeScheduleRounds(record),
     notifyOnComplete,
     notifyOnCompleteDisplay: describeNotifyOnComplete(notifyOnComplete),
+    ...(record.toolGrants === undefined
+      ? {}
+      : {
+          toolGrants: record.toolGrants,
+          toolGrantsDisplay: describeScheduleToolGrants(record.toolGrants),
+        }),
     createdAt: new Date(record.createdAtMs).toISOString(),
   };
 }
@@ -167,6 +175,7 @@ export function serializeInvocation(record: InvocationRecord) {
     executorPid: record.executor?.pid,
     threadId: record.threadId,
     error: record.error,
+    ...(record.failureKind === undefined ? {} : { failureKind: record.failureKind }),
     pendingActions: record.pendingActions,
     outputExcerpt: record.outputExcerpt,
     treeUnsettled: record.treeUnsettled,
@@ -178,6 +187,9 @@ export function serializeInvocation(record: InvocationRecord) {
 }
 
 export function serializeApproval(record: ScheduleApprovalRecord) {
+  const permanentGrant = record.replayable
+    ? derivePermanentGrantPatchFromApproval(record)
+    : undefined;
   return {
     id: record.id,
     scheduleId: record.scheduleId,
@@ -196,6 +208,10 @@ export function serializeApproval(record: ScheduleApprovalRecord) {
     reason: record.reason,
     replayable: record.replayable,
     nonReplayableReason: record.nonReplayableReason,
+    canRememberForSchedule: permanentGrant?.eligible === true,
+    ...(permanentGrant?.eligible === true
+      ? { rememberGrantDescription: permanentGrant.description }
+      : {}),
     decision: record.decision,
     decidedAt: isoOrUndefined(record.decidedAtMs),
     decisionNote: record.decisionNote,

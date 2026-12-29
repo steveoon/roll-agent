@@ -17,6 +17,7 @@ export interface SchedulerServiceBinaryReport {
   readonly current: SchedulerServiceBinary;
   readonly commandExists: boolean | undefined;
   readonly entrypointExists: boolean | undefined;
+  readonly hostAppExists?: boolean;
   readonly versionMismatch: boolean | undefined;
   readonly reason: string | undefined;
 }
@@ -39,14 +40,24 @@ export function describeSchedulerServiceBinary(
   }
   const commandExists = exists(recorded.command);
   const entrypointExists = exists(recorded.cliEntrypoint);
+  const hostAppExists =
+    recorded.hostAppPath === undefined ? undefined : exists(recorded.hostAppPath);
   const versionMismatch = recorded.rollVersion !== current.rollVersion;
   const base = {
     recorded,
     current,
     commandExists,
     entrypointExists,
+    ...(hostAppExists === undefined ? {} : { hostAppExists }),
     versionMismatch,
   };
+  if (hostAppExists === false) {
+    return {
+      ...base,
+      status: SCHEDULER_SERVICE_BINARY_STATUSES.broken,
+      reason: `服务定义指向的 Roll Server 宿主已不存在：${recorded.hostAppPath ?? ""}；执行 ${SCHEDULER_SERVICE_RESTART_COMMAND} 重新安装托管`,
+    };
+  }
   if (!commandExists) {
     return {
       ...base,
@@ -80,6 +91,24 @@ export function describeSchedulerServiceBinary(
       ...base,
       status: SCHEDULER_SERVICE_BINARY_STATUSES.outdated,
       reason: `服务定义指向的 roll 入口与当前不同：${recorded.cliEntrypoint} → ${current.cliEntrypoint}；执行 ${SCHEDULER_SERVICE_RESTART_COMMAND} 切换`,
+    };
+  }
+  if (current.hostAppPath !== undefined && recorded.hostAppPath === undefined) {
+    return {
+      ...base,
+      status: SCHEDULER_SERVICE_BINARY_STATUSES.outdated,
+      reason: `当前调度服务仍直接运行在裸 node 下；执行 ${SCHEDULER_SERVICE_RESTART_COMMAND} 升级为 Roll Server.app 托管以统一 macOS 系统权限`,
+    };
+  }
+  if (
+    current.hostAppPath !== undefined &&
+    (recorded.hostAppPath !== current.hostAppPath ||
+      (current.hostAppDigest !== undefined && recorded.hostAppDigest !== current.hostAppDigest))
+  ) {
+    return {
+      ...base,
+      status: SCHEDULER_SERVICE_BINARY_STATUSES.outdated,
+      reason: `Roll Server.app 宿主版本已更新；执行 ${SCHEDULER_SERVICE_RESTART_COMMAND} 切换服务宿主`,
     };
   }
   return { ...base, status: SCHEDULER_SERVICE_BINARY_STATUSES.current, reason: undefined };

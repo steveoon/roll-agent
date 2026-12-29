@@ -57,6 +57,12 @@ export const EXECUTE_APPROVAL_OUTCOMES = {
 export type ExecuteApprovalOutcome =
   (typeof EXECUTE_APPROVAL_OUTCOMES)[keyof typeof EXECUTE_APPROVAL_OUTCOMES];
 
+export interface RememberedScheduleGrantOutcome {
+  readonly applied: boolean;
+  readonly description?: string;
+  readonly skippedReason?: string;
+}
+
 export type ExecuteScheduledApprovalResult =
   | {
       readonly outcome: typeof EXECUTE_APPROVAL_OUTCOMES.notFound;
@@ -75,6 +81,7 @@ export type ExecuteScheduledApprovalResult =
         | typeof EXECUTE_APPROVAL_OUTCOMES.needsConfirmation;
       readonly approval: ScheduleApprovalRecord;
       readonly followUpApprovals?: readonly ScheduleApprovalRecord[];
+      readonly rememberedGrant?: RememberedScheduleGrantOutcome;
       readonly error?: string;
     };
 
@@ -83,6 +90,8 @@ export interface ExecuteScheduledApprovalOptions {
   readonly runtime: RuntimeModule;
   readonly approvalId: string;
   readonly skipContinuation?: boolean;
+  /** 放行成功后将该非破坏性操作范围追加到所属任务的永久 toolGrants 白名单。 */
+  readonly rememberForSchedule?: boolean;
   readonly stopSignal?: AbortSignal;
   readonly now?: () => number;
   readonly executor?: ExecutorIdentity;
@@ -447,10 +456,33 @@ export async function executeScheduledApproval(
       ...(actionResult.error !== undefined ? { error: actionResult.error } : {}),
     };
   }
+
+  let rememberedGrant: RememberedScheduleGrantOutcome | undefined;
+  let effectiveSchedule = schedule;
+  if (options.rememberForSchedule === true) {
+    const derived = options.runtime.derivePermanentGrantPatchFromApproval(approval);
+    if (!derived.eligible) {
+      rememberedGrant = { applied: false, skippedReason: derived.reason };
+    } else {
+      const updatedSchedule = options.store.appendScheduleToolGrant(
+        approval.scheduleId,
+        derived.patch,
+        now(),
+      );
+      if (updatedSchedule !== undefined) {
+        effectiveSchedule = updatedSchedule;
+        rememberedGrant = { applied: true, description: derived.description };
+      } else {
+        rememberedGrant = { applied: false, skippedReason: "原定时任务已不存在，无法追加白名单" };
+      }
+    }
+  }
+
   if (!shouldContinue) {
     return {
       outcome: EXECUTE_APPROVAL_OUTCOMES.completed,
       approval: afterExecution,
+      ...(rememberedGrant !== undefined ? { rememberedGrant } : {}),
     };
   }
 
@@ -473,7 +505,11 @@ export async function executeScheduledApproval(
           error: "未找到原执行会话快照，已跳过模型续跑（已批准操作本身已成功执行）",
           nowMs: now(),
         }) ?? afterExecution;
-      return { outcome: EXECUTE_APPROVAL_OUTCOMES.completed, approval: updated };
+      return {
+        outcome: EXECUTE_APPROVAL_OUTCOMES.completed,
+        approval: updated,
+        ...(rememberedGrant !== undefined ? { rememberedGrant } : {}),
+      };
     }
     store = createOwnedThreadStore(options.runtime, threadsDir, "scheduler");
     if (!store.hasThread(approval.threadId)) {
@@ -484,7 +520,11 @@ export async function executeScheduledApproval(
           error: "未找到原执行会话快照，已跳过模型续跑（已批准操作本身已成功执行）",
           nowMs: now(),
         }) ?? afterExecution;
-      return { outcome: EXECUTE_APPROVAL_OUTCOMES.completed, approval: updated };
+      return {
+        outcome: EXECUTE_APPROVAL_OUTCOMES.completed,
+        approval: updated,
+        ...(rememberedGrant !== undefined ? { rememberedGrant } : {}),
+      };
     }
 
     const llm = await (options.resolveLlm ?? resolveInteractiveChatLlm)(baseConfig);
@@ -520,8 +560,14 @@ export async function executeScheduledApproval(
         continue;
       }
 
+      const continuationBasePolicy = createToolPolicy(options.runtime, config);
+      const continuationGrantPolicy = new options.runtime.ScheduleToolGrantPolicy({
+        inner: continuationBasePolicy,
+        grants: effectiveSchedule?.toolGrants,
+        workdir: approval.cwd,
+      });
       const attemptUnattendedPolicy = new options.runtime.UnattendedToolPolicy(
-        createToolPolicy(options.runtime, config),
+        continuationGrantPolicy,
       );
       // 先创建空指纹集合，待真正持有原线程独占锁后再读取最新快照并填充，彻底消除锁前读快照 TOCTOU 竞态。
       const continuationPolicy = new ContinuationReplayGuardPolicy(
@@ -714,6 +760,7 @@ export async function executeScheduledApproval(
         outcome: EXECUTE_APPROVAL_OUTCOMES.needsConfirmation,
         approval: updated,
         followUpApprovals,
+        ...(rememberedGrant !== undefined ? { rememberedGrant } : {}),
       };
     }
 
@@ -759,7 +806,11 @@ export async function executeScheduledApproval(
       } catch (error) {
         warn(`定时任务续跑完成通知发送失败（已忽略）：${errorMessage(error)}`);
       }
-      return { outcome: EXECUTE_APPROVAL_OUTCOMES.completed, approval: updated };
+      return {
+        outcome: EXECUTE_APPROVAL_OUTCOMES.completed,
+        approval: updated,
+        ...(rememberedGrant !== undefined ? { rememberedGrant } : {}),
+      };
     }
 
     const continuationError =
@@ -775,6 +826,7 @@ export async function executeScheduledApproval(
     return {
       outcome: EXECUTE_APPROVAL_OUTCOMES.continuationFailed,
       approval: updated,
+      ...(rememberedGrant !== undefined ? { rememberedGrant } : {}),
       error: continuationError,
     };
   } catch (error) {
@@ -789,6 +841,7 @@ export async function executeScheduledApproval(
     return {
       outcome: EXECUTE_APPROVAL_OUTCOMES.continuationFailed,
       approval: updated,
+      ...(rememberedGrant !== undefined ? { rememberedGrant } : {}),
       error: errorMessage(error),
     };
   } finally {

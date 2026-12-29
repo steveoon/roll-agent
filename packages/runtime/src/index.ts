@@ -291,6 +291,7 @@ export {
   CANCEL_INVOCATION_OUTCOMES,
   COMPLETE_INVOCATION_OUTCOMES,
   EXECUTOR_LIVENESS,
+  INVOCATION_FAILURE_KINDS,
   INVOCATION_FAILURE_OUTCOMES,
   INVOCATION_LIVE_STATUSES,
   INVOCATION_MODES,
@@ -336,6 +337,7 @@ export type {
   ExecutorLiveness,
   ExecutorLivenessProbe,
   FailInvocationOptions,
+  InvocationFailureKind,
   InvocationFailureOutcome,
   InvocationMode,
   InvocationRecord,
@@ -352,8 +354,31 @@ export type {
   ScheduleStoreErrorCode,
   TrackedLeaderState,
 } from "./scheduler/types.ts";
+export {
+  SCHEDULE_TOOL_GRANT_LIMITS,
+  SCHEDULE_TOOL_GRANT_MODES,
+  derivePermanentGrantPatchFromApproval,
+  describeScheduleToolGrants,
+  matchesAllowedReadPath,
+  matchesToolGrantPattern,
+  mergeScheduleToolGrantPatch,
+  normalizeScheduleToolGrants,
+  parseScheduleToolGrantsJson,
+  scheduleToolGrantPatternSchema,
+  scheduleToolGrantsSchema,
+  serializeScheduleToolGrants,
+} from "./scheduler/tool-grants.ts";
+export type {
+  ApprovalPermanentGrantCandidate,
+  PermanentGrantDerivation,
+  ScheduleToolGrantMode,
+  ScheduleToolGrantPatch,
+  ScheduleToolGrants,
+} from "./scheduler/tool-grants.ts";
 export { DefaultToolPolicy } from "./policy/default-policy.ts";
 export { ConfigurableToolPolicy } from "./policy/configurable-policy.ts";
+export { ScheduleToolGrantPolicy } from "./policy/schedule-grant-policy.ts";
+export type { ScheduleToolGrantPolicyOptions } from "./policy/schedule-grant-policy.ts";
 export {
   UNATTENDED_CONFIRMATION_DENIED_REASON,
   UnattendedToolPolicy,

@@ -525,6 +525,7 @@ export class AgentDesktopClient {
   private readonly customRunnerProvided: boolean;
   private readonly platform: NodeJS.Platform;
   private readonly sessionId: string | undefined;
+  private readonly windowAppCache = new Map<string, string>();
 
   constructor(options: AgentDesktopClientOptions & { readonly platform?: NodeJS.Platform } = {}) {
     this.binary = options.binary ?? resolveAgentDesktopBinary();
@@ -678,6 +679,7 @@ export class AgentDesktopClient {
         visible: item["visible"] === true,
         accessible: item["accessible"] === true,
       };
+      this.rememberWindowApp(win.id, win.appName);
       if (
         options.includeHidden ||
         (win.visible && win.bounds.width > 50 && win.bounds.height > 50)
@@ -686,6 +688,17 @@ export class AgentDesktopClient {
       }
     }
     return windows;
+  }
+
+  private rememberWindowApp(windowId: string, appName: string): void {
+    if (!windowId || !appName) return;
+    if (this.windowAppCache.size >= 128 && !this.windowAppCache.has(windowId)) {
+      const oldest = this.windowAppCache.keys().next().value;
+      if (oldest !== undefined) {
+        this.windowAppCache.delete(oldest);
+      }
+    }
+    this.windowAppCache.set(windowId, appName);
   }
 
   /**
@@ -738,9 +751,12 @@ export class AgentDesktopClient {
     signal?: AbortSignal,
   ): Promise<DesktopWindow | undefined> {
     const includeHidden = target.includeHidden ?? false;
-    if (target.app) {
-      const resolvedAppName = await this.resolveAppDisplayName(target.app, signal);
-      const queryName = resolvedAppName ?? target.app;
+    const effectiveApp =
+      target.app ??
+      (target.windowId !== undefined ? this.windowAppCache.get(target.windowId) : undefined);
+    if (effectiveApp) {
+      const resolvedAppName = await this.resolveAppDisplayName(effectiveApp, signal);
+      const queryName = resolvedAppName ?? effectiveApp;
       try {
         const scopedWindows = await this.listWindows({
           app: queryName,
@@ -754,7 +770,7 @@ export class AgentDesktopClient {
         } else {
           const scopedMatch =
             matchWindowByAppQuery(scopedWindows, queryName) ??
-            matchWindowByAppQuery(scopedWindows, target.app);
+            matchWindowByAppQuery(scopedWindows, effectiveApp);
           if (scopedMatch) return scopedMatch;
           // 进程已在运行但当前暂无可见窗口（例如刚启动尚未弹出窗口），直接返回 undefined，避免回退全局扫描
           if (resolvedAppName !== undefined) {

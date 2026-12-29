@@ -180,6 +180,15 @@ const SCHEDULE_MUTATIONS: Readonly<Record<string, ScheduleMutation>> = {
     requiresBody: false,
     run: (controller) => controller.testNotification(),
   },
+  "/api/schedule/permissions/request": {
+    requiresBody: true,
+    run: (controller, body) => {
+      if (controller.requestPermission === undefined) {
+        throw new Error("当前配置台不支持系统权限引导");
+      }
+      return controller.requestPermission(body);
+    },
+  },
 };
 
 interface RequestRuntime {

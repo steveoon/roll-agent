@@ -38,6 +38,7 @@ export interface SchedulerServiceSettings {
   readonly maxConcurrentRuns: number;
   readonly retention?: SchedulerRetentionConfig;
   readonly generation?: string;
+  readonly macOsHostExecutable?: string;
 }
 
 export interface SchedulerServiceInstallSettings {
@@ -97,6 +98,38 @@ export function schedulerServiceIdentity(
   invocation: BundledRollInvocation,
   settings: SchedulerServiceSettings,
 ): ServicePlanIdentity {
+  const daemonArguments = [
+    invocation.command,
+    ...invocation.execArgv,
+    invocation.cliEntrypoint,
+    "schedule",
+    "daemon",
+    "--foreground",
+    "--data-dir",
+    paths.dataDir,
+    "--max-concurrent-runs",
+    String(settings.maxConcurrentRuns),
+    ...(settings.retention === undefined
+      ? []
+      : [
+          "--retention-max-age-days",
+          String(settings.retention.maxAgeDays),
+          "--retention-max-threads-per-schedule",
+          String(settings.retention.maxThreadsPerSchedule),
+        ]),
+    ...(settings.generation === undefined ? [] : ["--service-generation", settings.generation]),
+  ];
+  const programArguments =
+    settings.macOsHostExecutable !== undefined
+      ? [
+          settings.macOsHostExecutable,
+          "--supervise",
+          "--control-socket",
+          paths.controlSocketPath,
+          "--",
+          ...daemonArguments,
+        ]
+      : daemonArguments;
   return {
     label: SCHEDULER_SERVICE_LABEL,
     plistPath: paths.launchAgentPath,
@@ -104,27 +137,7 @@ export function schedulerServiceIdentity(
     windowsTaskName: WINDOWS_SCHEDULER_TASK_NAME,
     displayName: "roll schedule daemon",
     windowsTaskXmlPath: paths.windowsTaskXmlPath,
-    programArguments: [
-      invocation.command,
-      ...invocation.execArgv,
-      invocation.cliEntrypoint,
-      "schedule",
-      "daemon",
-      "--foreground",
-      "--data-dir",
-      paths.dataDir,
-      "--max-concurrent-runs",
-      String(settings.maxConcurrentRuns),
-      ...(settings.retention === undefined
-        ? []
-        : [
-            "--retention-max-age-days",
-            String(settings.retention.maxAgeDays),
-            "--retention-max-threads-per-schedule",
-            String(settings.retention.maxThreadsPerSchedule),
-          ]),
-      ...(settings.generation === undefined ? [] : ["--service-generation", settings.generation]),
-    ],
+    programArguments,
   };
 }
 
@@ -133,17 +146,22 @@ export function createSchedulerServiceController(options: {
   readonly maxConcurrentRuns: number;
   readonly retention?: SchedulerRetentionConfig;
   readonly generation?: string;
+  readonly macOsHostExecutable?: string;
   readonly invocation?: BundledRollInvocation;
   readonly platform?: NodeJS.Platform;
   readonly homeDir?: string;
 }): CompanionServiceController {
   const paths = createSchedulerPaths(options.dataDir, options.homeDir);
   const invocation = options.invocation ?? createBundledRollInvocation();
+  const effectivePlatform = options.platform ?? process.platform;
   return createPlatformServiceController({
     identity: schedulerServiceIdentity(paths, invocation, {
       maxConcurrentRuns: options.maxConcurrentRuns,
       ...(options.retention === undefined ? {} : { retention: options.retention }),
       ...(options.generation === undefined ? {} : { generation: options.generation }),
+      ...(effectivePlatform === "darwin" && options.macOsHostExecutable !== undefined
+        ? { macOsHostExecutable: options.macOsHostExecutable }
+        : {}),
     }),
     ...(options.platform ? { platform: options.platform } : {}),
   });

@@ -53,6 +53,11 @@ export default defineCommand({
       description: "仅确定性执行已批准的操作，不触发后续模型续跑收尾",
       default: false,
     },
+    remember: {
+      type: "boolean",
+      description: "放行成功后将该非破坏性操作范围加入所属任务的永久白名单，后续运行不再询问",
+      default: false,
+    },
     json: {
       type: "boolean",
       description: "JSON 格式输出",
@@ -109,13 +114,17 @@ export default defineCommand({
           previewRecord.decision === "pending" &&
           previewRecord.replayable
         ) {
-          console.error(
-            formatApprovalBlock(serializeApproval(previewRecord), { includeInput: true }),
-          );
+          const preview = serializeApproval(previewRecord);
+          console.error(formatApprovalBlock(preview, { includeInput: true }));
+          const rememberNote = !args.remember
+            ? ""
+            : preview.canRememberForSchedule
+              ? "并加入本任务永久允许"
+              : "（仅本次放行，此操作不支持永久允许）";
           const accepted = await confirm({
             message: args["skip-continuation"]
-              ? "确认在原任务目录精确执行以上操作（不续跑后续步骤）？"
-              : "确认在原任务目录精确执行以上操作并继续完成本轮任务？",
+              ? `确认在原任务目录精确执行以上操作（不续跑后续步骤）${rememberNote}？`
+              : `确认在原任务目录精确执行以上操作${rememberNote}并继续完成本轮任务？`,
             initialValue: true,
           });
           if (isCancel(accepted) || accepted !== true) {
@@ -129,6 +138,7 @@ export default defineCommand({
           runtime,
           approvalId: targetId,
           skipContinuation: args["skip-continuation"],
+          rememberForSchedule: args.remember,
           stopSignal: stop.controller.signal,
           warn: (message) => log.warn(message),
         });
@@ -149,6 +159,9 @@ export default defineCommand({
           ...(result.followUpApprovals !== undefined
             ? { followUpApprovals: result.followUpApprovals.map(serializeApproval) }
             : {}),
+          ...(result.rememberedGrant !== undefined
+            ? { rememberedGrant: result.rememberedGrant }
+            : {}),
           ...(result.error !== undefined ? { error: result.error } : {}),
         };
 
@@ -156,6 +169,13 @@ export default defineCommand({
           printJson(serialized);
         } else {
           console.log(formatApprovalBlock(serialized.approval));
+          if (result.rememberedGrant?.applied === true) {
+            log.success(
+              `已加入本任务永久允许：${result.rememberedGrant.description ?? result.approval.toolName}`,
+            );
+          } else if (result.rememberedGrant?.skippedReason !== undefined) {
+            log.warn(`未加入本任务永久允许：${result.rememberedGrant.skippedReason}`);
+          }
           if (result.outcome === EXECUTE_APPROVAL_OUTCOMES.completed) {
             log.success("已批准操作执行完成。");
           } else if (result.outcome === EXECUTE_APPROVAL_OUTCOMES.needsConfirmation) {

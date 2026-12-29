@@ -132,7 +132,11 @@ roll schedule service install
 roll schedule service status
 ```
 
-- macOS 使用 LaunchAgent。
+- macOS 使用 LaunchAgent，并通过独立原生后台宿主 **`Roll Server.app`**（`com.roll-agent.server`，位于 `~/Library/Application Support/Roll/Roll Server.app`）托管调度进程与子 Agent。升级 Node、Roll 或 MCP Agent 均不再重置系统权限，也无需再对裸 `node` 进程授权。
+  - 首次安装后若检测到系统权限未配齐，交互终端会自动提示引导；也可以随时运行 `roll schedule setup` 或打开 `roll ui`「定时任务管理」顶部「后台系统权限（Roll Server）」卡片完成一次性配置。
+  - 在 macOS 27「系统与 App 保护覆盖」中，点左下角「+」→ 直接选择快捷菜单中的 **Roll Server** → 授权「控制整台 Mac 和所有 App」；开启「录屏与系统录音」后向导会自动重启一次 `Roll Server` 并复检生效。
+  - 从任意目录运行 `roll schedule setup` 升级或重启已安装的服务时，向导沿用该服务的账本目录、并发上限和历史保留策略。若有任务占用服务，请等待其结束后再试。只有连上后台服务的 `live-socket` 探测能确认后台权限已就绪。
+  - 若本轮结束时仍有 macOS 权限错误，Roll 会将本轮记为失败，暂停后续自动调度并发送脱敏提醒。如意批量操作中的步骤失败和收尾观察失败也会检查。重新列出窗口不能证明截图权限已经恢复。
 - Windows 使用当前用户的 Scheduled Task，并在登录时启动。
 - Linux 暂未内置系统级开机自启安装命令；请以前台 `roll schedule daemon --foreground` 配合 systemd user unit 等方式托管运行。
 
@@ -168,7 +172,7 @@ roll chat --from-run <invocation-id>
 交互与安全边界说明：
 
 - 开始时间、重复规则和总轮数是三个独立维度。「今天／明天某时」仅表示首次开始时间，不代表每天重复；如果只给出开始时间和多轮次数却未说明间隔，模型会先向你询问确认，不会擅自补成每天一次。
-- 创建与追加轮数都会弹出终端确认框，完整展示任务名称、频率、工作目录、任务内容、时长上限、轮数变化、预计运行时间与当前调度服务状态；单次批准只授权当前这一次操作。
+- 在默认 `guarded` 策略下，创建与追加轮数时会显示终端确认框，展示任务名称、频率、工作目录、任务内容、时长上限、轮数变化、预计运行时间与调度服务状态。
 - 确认框还会展示预计第二轮时间（仅剩一轮时不展示）；间隔任务按每轮实际领取时间顺延重算，预计时间不承诺准点。
 - 若模型在同一轮推理中连续重复提交相同的无效创建参数，系统会中止重复重试并给出原因；修正参数或下一轮用户输入不受影响。
 - 相同定义（内容 + 工作目录 + 配置来源 + 完整触发规则 + 时长上限 + 轮数上限）的 `active` 任务已存在时不会重复创建，工具会直接返回既有任务并保留累计轮数；已结束任务不参与复用。
@@ -202,7 +206,7 @@ roll chat --from-run <invocation-id> --attempt 2
 
 `schedule inspect --json` 的 `status` 返回稳定枚举（如 `completed`、`failed`），`mode` 返回 `scheduled` 或 `manual`。当账本状态不可用时，`status` 为 `null` 并附带 `statusUnavailableReason`：`ledger_missing` 表示账本记录已清理或不存在，`attempt_not_current` 表示所选早期尝试未单独保留终态。
 
-已建立会话关联的运行，在保留期内即使原任务后来被删除，只要会话数据仍在，依然能在 `/schedule` 中查到（账本状态缺失时标注“历史状态不可用”）；超过保留策略（默认 30 天或单任务超过 100 条）且无活跃运行或未决审批的定时执行会话及其关联索引会随后台周期清理或 `roll schedule prune` 自动回收，普通对话与人工派生的讨论会话不会被清理。聊天与 `/schedule` 仅以只读方式查询 scheduler 账本（兼容 `v5–v12`）来关联当前会话库中的历史记录，不会修改消息或主动迁移数据库。早期未记录关联的旧线程可能仍留在普通对话列表中（仅凭 `[定时]` 标题前缀不会自动归类）。Runtime 客户端可按 ID 只读读取执行记录，不能直接向原执行线程发送人工消息或触发手动压缩。
+已建立会话关联的运行，在保留期内即使原任务后来被删除，只要会话数据仍在，依然能在 `/schedule` 中查到（账本状态缺失时标注“历史状态不可用”）；超过保留策略（默认 30 天或单任务超过 100 条）且无活跃运行或未决审批的定时执行会话及其关联索引会随后台周期清理或 `roll schedule prune` 自动回收，普通对话与人工派生的讨论会话不会被清理。聊天与 `/schedule` 仅以只读方式查询 scheduler 账本（兼容 `v5–v13`）来关联当前会话库中的历史记录，不会修改消息或主动迁移数据库。早期未记录关联的旧线程可能仍留在普通对话列表中（仅凭 `[定时]` 标题前缀不会自动归类）。Runtime 客户端可按 ID 只读读取执行记录，不能直接向原执行线程发送人工消息或触发手动压缩。
 
 ## 常用命令
 
@@ -226,6 +230,7 @@ roll chat --from-run <invocation-id> --attempt 2
 | 删除任务及其运行记录                     | `roll schedule remove <schedule-id>`                     |
 | 查看 daemon 状态                         | `roll schedule status`                                   |
 | 安装并启动用户服务                       | `roll schedule service install`                          |
+| 配置与检测 macOS Roll Server 后台权限    | `roll schedule setup [--check] [--json]`                 |
 | 查看用户服务状态                         | `roll schedule service status`                           |
 | 停止并卸载用户服务                       | `roll schedule service uninstall`                        |
 | 重启用户服务（升级 roll / 切换 Node 后） | `roll schedule service restart`                          |
@@ -253,13 +258,17 @@ roll chat --from-run <invocation-id> --attempt 2
 定时任务使用与普通 `roll chat` 相同的 Agent 和工具，但不会阻塞后台进程等待人工输入：
 
 - 原策略为 `allow` 或 `deny` 的工具调用保持不变。
-- 原策略需要 `confirm` 的调用会直接改为 `deny`，并将结构化的待确认操作（含工具名、完整参数、工作目录与拦截原因）落盘到 `schedules.db` 的 `schedule_approvals` 表中，同时将本轮结果记为 `needs_confirmation`（不重试、不暂停任务）。
+- **任务级能力预授权白名单（`toolGrants`）**：无需放开日常 `roll chat` 的默认 `guarded` 策略，即可按任务声明最小能力白名单，在范围内零弹窗自动执行：
+  - **CLI 创建**：使用 `--grant-tool "ruyi-agent.*,browser-use-agent.zhipin_say_hello"`、`--grant-read-path /path/to/dir`、`--grant-safe-shell`（仅允许工作区内非危险 Shell）；
+  - 在 `roll chat` 中，`roll__schedule_create` 的 `toolGrants` 随任务一起保存。创建操作需要确认时，终端会展示预授权范围。若策略已允许自动创建（如 `auto`），不会再单独弹窗。
+  - 未声明的工具沿用原审批策略。任务授权不能覆盖 `deny`，也不能免除原本需要确认的破坏性操作、危险或越界 Shell、工作区外的写入。即便授予 `roll.write_file` 或 `roll.edit_file`，`--grant-read-path` 指定的工作区外目录也只获得读取权限。
+- 原策略需要 `confirm` 且未命中任务白名单的调用会直接改为 `deny`，并将结构化的待确认操作（含工具名、完整参数、工作目录与拦截原因）落盘到 `schedules.db` 的 `schedule_approvals` 表中，同时将本轮结果记为 `needs_confirmation`（不重试、不暂停任务）。
 - 落账后会尽力发送**脱敏通知**（默认开启本机系统桌面通知，可选配置 `scheduler.notifications.webhook-url` 推送至飞书或通用 Webhook）。通知只包含任务名、工具名、拦截原因、审批 ID 与处理入口，**不外发完整命令或敏感入参**；同一任务连续多轮命中相同拦截指纹时受冷却窗口节流防刷屏。
 - **可选自动调度完成通知**：可在配置中开启 `scheduler.notifications.on-complete: true`（默认关闭），或按单个任务通过 `roll schedule add --notify-on-complete <inherit|on|off>`、对话工具 `roll__schedule_create` 及 `roll ui`「定时任务管理 → 任务」面板单独覆盖为开启/关闭/跟随全局。启用后，每个自动调度轮次在直接成功完成，或同轮全部审批均获批执行并续跑收尾后发送一次脱敏完成通知（复用同一套桌面与 Webhook 通道，展示该次运行自身的轮号而不混用任务累计轮数，不外发模型输出正文；对手动 `run-now`、仅执行不续跑、以及同轮存在被拒绝/过期/失败/未决审批项的情况均不误报整轮完成）。
-- 人工审核与放行：
-  - **CLI**：运行 `roll schedule approvals` 查看待确认项完整参数与原任务目录；运行 `roll schedule approve [approval-id]` 在交互确认前预览完整原样参数并一键放行（加 `--skip-continuation` 仅执行被批准操作不续跑），或运行 `roll schedule reject <approval-id>` 拒绝。
-  - **Roll UI**：打开 `roll ui` 左侧「定时任务管理」顶部的「待确认操作」收件箱，查看参数并一键点击「放行并续跑」或「拒绝」。
-  - **`roll chat`**：启动交互式会话时自动以只读方式检查待确认与待核实记录，存在待处理项时展示启动提醒与状态栏计数徽标；随时输入 `/approvals`（或 `/approvals all` 查看全部历史）打开交互面板，查看原样参数并按 `Y` 放行并续跑、`X` 仅执行不续跑或 `N` 拒绝（含二次防误触确认；基础 REPL 使用选择式菜单）。
+- 人工审核与放行（支持一键「放行并加入本任务永久允许」）：
+  - **CLI**：运行 `roll schedule approvals` 查看待确认项完整参数与原任务目录；运行 `roll schedule approve [approval-id]` 在交互确认前预览完整原样参数并一键放行（加 `--remember` 可在执行成功后将该非破坏性工具或只读路径加入所属任务的永久白名单，加 `--skip-continuation` 仅执行被批准操作不续跑），或运行 `roll schedule reject <approval-id>` 拒绝。
+  - **Roll UI**：打开 `roll ui` 左侧「定时任务管理」顶部的「待确认操作」收件箱，查看参数并一键点击「放行并续跑」、「放行并永久允许」（仅对非破坏性可记忆操作展示）或「拒绝」。
+  - **`roll chat`**：启动交互式会话时自动以只读方式检查待确认与待核实记录，存在待处理项时展示启动提醒与状态栏计数徽标；随时输入 `/approvals`（或 `/approvals all` 查看全部历史）打开交互面板，查看原样参数并按 `Y` 放行并续跑、`P` 放行并永久允许、`X` 仅执行不续跑或 `N` 拒绝（含二次防误触确认；基础 REPL 使用选择式菜单）。
 - **确定性执行、防重放与 fail-closed 保障**：
   - 放行时会实时复核当前权限策略（显式 `deny` 仍阻止执行），在原任务 `cwd` 直接通过工具层执行已批准操作并等待终态退出（长跑 `exec_command` 会持续轮询至命令真正退出后再判定成功或失败），独立记录退出码与输出。
   - 动作成功后在当次运行的原定时会话上原地续跑剩余步骤（不再克隆出新的普通交互会话，不会污染 `roll chat --list` 或 `/resume` 对话列表；同轮多审批并发放行时会等待前序续跑释放会话锁，等待上限跟随 `runtime.turn-timeout-ms`，超时则保留已批准动作成功结果并提示用 `roll chat --from-run <invocation-id>` 查看或接管），并通过运行时防重放策略对原线程与刚执行记录中可识别的同工具同目标非只读操作（含同工作目录下相同 Shell 命令与相同参数写工具）自动拦截，防止重复产生副作用；只读检查照常放行，全新或改写参数的写操作仍受无人值守策略约束；从续跑后的执行记录发起人工讨论时仍保留定时任务来源血统（默认关闭自动批准）。
@@ -499,12 +508,12 @@ daemon 会自动清理过期与超出上限的终态运行记录及对应定时�
 - `roll schedule service restart`：卸载后按当前 roll 与配置重装（`--json` 输出 `action` / `liveInvocations` / `reason`，供脚本判断）。有占用中的 invocation 时拒绝（退出码 1）；`--force` 会中断 daemon 托管的 invocation，但 `run-now --inline` 不受影响。未安装服务时同样退出 1；上次重装停在 `installing` 时可用同一命令继续恢复。若同一 `data-dir` 仍有前台 daemon，请先在对应终端按 Ctrl+C 停止后再重试。
 - 用 nvm 等工具切换或删除 Node 版本后，固化的 node 路径会失效，LaunchAgent / Scheduled Task 无法拉起 daemon。此时 `roll schedule service status` 会报「服务定义指向的 node 已不存在」，`roll doctor` 的「Scheduler service」检查会记为失败并提示执行 `roll schedule service restart`；`roll schedule status` 在「已装服务但 daemon 未运行」时也会引导查看 `service status`。若 metadata 由早期版本生成且缺少 `binary` 字段，重装一次服务即可启用路径检测。
 
-### 账本自动迁移与跨版本兼容（`v12`）
+### 账本自动迁移与跨版本兼容（`v13`）
 
-当前 scheduler 账本 schema 版本为 **`v12`**：
+当前调度账本版本为 **`v13`**。新增的 `tool_grants_json` 和 `failure_kind` 分别记录任务预授权与运行失败类型。旧任务迁移后沿用原审批策略。
 
-- **写入口自动迁移与旧进程隔离**：升级后首次通过新版 `roll schedule` 写入口操作或启动新版 daemon 时，受支持的旧版账本会在事务内自动迁移至 `v12`，完整保留原有任务规则、累计轮数、追加凭据、运行历史与会话关联，并初始化 `schedule_approvals` 审批表、任务级完成通知策略列 `notify_on_complete`（默认 `inherit`）与完成通知原子去重列（升级前无轮数上限的任务仍保持不限轮数，不会根据可能已清理的历史反推计数）。若检测到旧版或身份不可确认的 daemon 仍在运行，CLI 与聊天写入口会拒绝写入并提示先重启服务，数据库触发器也会阻止旧连接继续写入。不降级高于当前版本的未知账本。
-- **只读诊断跨版本兼容（`v5–v12`）**：`list`、`show`、`status`、`runs`、`inspect`、`approvals`、聊天 `/schedule` 历史视图以及 `roll ui` 任务面板均使用只读查询连接，兼容读取 `v5–v12` 账本，不会创建空账本、修改文件权限或触发迁移。即使旧版 daemon 尚未重启，`roll ui` 和 CLI 查询命令仍可正常展示任务与状态（`roll ui` 在读取失败时会保留上次结果并禁用写操作，点击刷新即可重试）。
+- **写入口自动迁移与旧进程隔离**：升级后首次通过新版 `roll schedule` 写入口操作或启动新版 daemon 时，受支持的旧版账本会在事务内自动迁移至 `v13`，完整保留原有任务规则、累计轮数、追加凭据、运行历史与会话关联，并初始化 `schedule_approvals` 审批表、任务级完成通知策略列 `notify_on_complete`（默认 `inherit`）与完成通知原子去重列（升级前无轮数上限的任务仍保持不限轮数，不会根据可能已清理的历史反推计数）。若检测到旧版或身份不可确认的 daemon 仍在运行，CLI 与聊天写入口会拒绝写入并提示先重启服务，数据库触发器也会阻止旧连接继续写入。不降级高于当前版本的未知账本。
+- **只读诊断跨版本兼容（`v5–v13`）**：`list`、`show`、`status`、`runs`、`inspect`、`approvals`、聊天 `/schedule` 历史视图以及 `roll ui` 任务面板均使用只读查询连接，兼容读取 `v5–v13` 账本，不会创建空账本、修改文件权限或触发迁移。即使旧版 daemon 尚未重启，`roll ui` 和 CLI 查询命令仍可正常展示任务与状态（`roll ui` 在读取失败时会保留上次结果并禁用写操作，点击刷新即可重试）。
 
 ## 当前限制
 
