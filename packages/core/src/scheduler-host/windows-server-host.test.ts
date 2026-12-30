@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { resolveWindowsPowerShellExecutable } from "../companion-host/windows-system.ts";
 import {
   resolveWindowsServerHost,
   withWindowsServerHost,
@@ -98,16 +99,45 @@ test(
     t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }));
     const missingLog = join(dir, "deleted-data-dir", "scheduler.log");
     const marker = join(dir, "started.txt");
-    const result = spawnSync(
+    const fallback = spawnSync(
       server,
       [
-        `  --log-file "${missingLog}" -- "${process.execPath}" -e "require('node:fs').writeFileSync(process.argv[1], 'ok'); process.exitCode = 19;" "${marker}"`,
+        "--log-file",
+        missingLog,
+        "--",
+        process.execPath,
+        "-e",
+        'require("node:fs").writeFileSync(process.argv[1], "ok"); process.exitCode = 19;',
+        marker,
       ],
-      { stdio: "ignore", timeout: 15_000, windowsVerbatimArguments: true },
+      { stdio: "ignore", timeout: 15_000 },
     );
-    assert.ifError(result.error);
-    assert.equal(result.status, 19);
+    assert.ifError(fallback.error);
+    assert.equal(fallback.status, 19);
     assert.equal(readFileSync(marker, "utf8"), "ok");
+
+    // Start-Process quotes FilePath ("Roll Server.exe") while preserving leading spaces in ArgumentList.
+    const leadingWhitespace = spawnSync(
+      resolveWindowsPowerShellExecutable(),
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$p = Start-Process -Wait -PassThru -FilePath $env:ROLL_SERVER -ArgumentList $env:ROLL_ARGS; exit $p.ExitCode",
+      ],
+      {
+        stdio: "ignore",
+        timeout: 15_000,
+        env: {
+          ...process.env,
+          ROLL_SERVER: server,
+          ROLL_ARGS: `   --log-file "${missingLog}" -- "${process.execPath}" -e "process.exitCode = 23"`,
+        },
+      },
+    );
+    assert.ifError(leadingWhitespace.error);
+    assert.equal(leadingWhitespace.status, 23);
   },
 );
 
