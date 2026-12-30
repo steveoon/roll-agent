@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { isProcessStartToken, type ProcessStartToken } from "./process-identity.ts";
 import { AgentUsageBusyError } from "./agent-usage-lease.ts";
 import { AgentRegistryBusyError } from "./agent-registry-lock.ts";
-import { MANAGED_AGENT_RUNTIME_RETENTIONS } from "./process-manager.ts";
+import { browserConfigDigest, MANAGED_AGENT_RUNTIME_RETENTIONS } from "./process-manager.ts";
 import type { AgentLifecycleLock, ManagedAgentRuntimeIdentity } from "./process-manager.ts";
 import type { AgentRegistryLock } from "./agent-registry-lock.ts";
 import type { RegisteredAgent } from "../types/agent.ts";
@@ -80,6 +80,7 @@ describe("agent start preparation", () => {
           readRuntime: () => ({
             identity,
             retention: MANAGED_AGENT_RUNTIME_RETENTIONS.leaseBound,
+            browserConfigDigest: browserConfigDigest(process.env),
           }),
           inspectUsage: async () => {
             inspectCalls += 1;

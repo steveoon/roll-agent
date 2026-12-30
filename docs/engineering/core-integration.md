@@ -95,7 +95,13 @@ citty 子命令通过动态 `import()` 懒加载，CLI 启动不会加载所有�
 - 宿主应用（如 Roll Desktop）启动 `roll runtime serve --stdio` 时，可通过 `ROLL_HOST_AUTH_BRIDGE_URL`（仅限 loopback `127.0.0.1` / `localhost` / `::1`）与随机进程秘钥 `ROLL_HOST_AUTH_BRIDGE_TOKEN` 提供本机私有认证桥接（`GET /v1/auth/status`、`POST /v1/auth/reply-authority/exchange`）。
 - Core 在启动最早阶段将桥接凭据捕获至私有内存并立即擦除所有 `ROLL_HOST_AUTH_BRIDGE_*` 环境变量，同时在 spawn 子 Agent 与 shell 子进程前再次 strip，避免凭据泄露。
 - 宿主认证桥接启用（含配置非法锁定错误态）时，Core 严禁回退读取 CLI 的 `~/.roll-agent/auth/roll/session.json`；显式静态 `REPLY_AUTHORITY_BEARER_TOKEN` / `REPLY_AUTHORITY_TOKEN_FILE` 配置仍保持最高优先级。
-- `core-managed` 的动态票据 Agent（如 `browser-use-agent`）在 `runtime.json` sidecar 中记录脱敏非敏感 `authScope`（如 `cli:<hash>`、`desktop:<hash>`、`static`），并在已登录宿主模式下按 `authScope` 隔离 `REPLY_FEEDBACK_OUTBOX_DB_PATH`：同 `authScope` 直接复用；异 `authScope` 且空闲时，交互式会话自动优雅重启切换身份；异 `authScope` 且存在活跃租约时一律 Fail-Closed 拒绝复用，防止跨账号串票与内存草稿泄露。
+- `core-managed` 的动态票据 Agent（如 `browser-use-agent`）在 `runtime.json` sidecar 中记录脱敏的 `authScope`（如 `cli:<hash>`、`desktop:<hash>`、`static`），并在已登录宿主模式下按 `authScope` 隔离 `REPLY_FEEDBACK_OUTBOX_DB_PATH`。身份不同时，交互式会话可重启空闲进程来切换身份。有活跃租约时拒绝复用，防止跨账号串票与内存草稿泄露。
+
+### 浏览器 Agent 跨项目复用
+
+- 同一账号的不同项目可以共用 `browser-use-agent`，前提是浏览器实例配置一致。Core 根据启动环境中的 `BROWSER_INSTANCES_JSON` 计算 SHA-256 摘要，保留默认实例、实例顺序和各实例配置。实例表为空时使用旧版单浏览器的身份配置。`runtime.json` 只记录摘要 `browserConfigDigest`，不写入 CDP 地址或浏览器目录。
+- 配置不一致或旧进程缺少摘要时，对话、定时任务和 `roll agent start browser-use-agent` 可重启空闲进程。同一身份下原有的常驻设置会保留。如仍有会话或任务占用，先结束占用再重试。
+- `roll run`、`roll ask` 和 `roll browser stop` 不自动切换进程。遇到配置冲突时，在目标项目目录运行 `roll agent start browser-use-agent` 后重试。只读诊断和 `roll agent tools` 仍可查看现有进程。
 
 ### Windows 原生进程身份模块与调度宿主
 

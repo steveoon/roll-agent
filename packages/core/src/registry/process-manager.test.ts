@@ -13,6 +13,7 @@ import {
   AgentLifecycleBusyError,
   AgentRuntimeIdentityError,
   acquireAgentLifecycleLock,
+  browserConfigDigest,
   cleanupOrphanAgentRuntimeMetadata,
   getAgentPid,
   getRollCoreVersion,
@@ -191,6 +192,19 @@ describe("managed Agent readiness cancellation", () => {
 });
 
 describe("managed agent runtime sidecar", () => {
+  it("uses the legacy profile only when the browser instance map is absent or empty", () => {
+    const a = { BROWSER_USER_DATA_DIR: "/profiles/a" };
+    const b = { BROWSER_USER_DATA_DIR: "/profiles/b" };
+    const empty = { BROWSER_INSTANCES_JSON: '{"instances":{}}' };
+    assert.equal(browserConfigDigest(a), browserConfigDigest({ ...a, ...empty }));
+    assert.notEqual(browserConfigDigest(a), browserConfigDigest({ ...b, ...empty }));
+    const instances = '{"instances":{"boss":{"cdpPort":9222,"userDataDir":"/profiles/boss"}}}';
+    assert.equal(
+      browserConfigDigest({ ...a, BROWSER_INSTANCES_JSON: instances }),
+      browserConfigDigest({ ...b, BROWSER_INSTANCES_JSON: ` ${instances} ` }),
+    );
+  });
+
   it("reports a clean runtime sidecar for the active pid and endpoint", () => {
     const dataDir = mkdtempSync(join(tmpdir(), "roll-process-manager-"));
     const agent = createCoreManagedAgent("http://127.0.0.1:4321/mcp");

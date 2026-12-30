@@ -27,6 +27,7 @@ import {
   AgentLifecycleBusyError,
   MANAGED_AGENT_RUNTIME_RETENTIONS,
   acquireAgentLifecycleLock,
+  matchesBrowserConfig,
   readVerifiedManagedAgentRuntime,
   sameManagedAgentRuntimeIdentity,
   startAgent,
@@ -225,6 +226,18 @@ export class AgentUsageLeaseStateError extends Error {
   }
 }
 
+export class AgentBrowserConfigConflictError extends Error {
+  readonly code = "agent_browser_config_conflict" as const;
+
+  constructor(agentName: string, busy: boolean) {
+    const action = busy
+      ? "当前进程仍被占用，请结束占用它的会话或任务后重试。"
+      : `请在当前项目执行 \`roll agent start ${agentName}\` 后重试。`;
+    super(`无法确认 Agent "${agentName}" 的浏览器实例配置与当前项目一致，已拒绝复用。${action}`);
+    this.name = "AgentBrowserConfigConflictError";
+  }
+}
+
 export class AgentAuthScopeConflictError extends Error {
   readonly code = "agent_auth_scope_conflict" as const;
   readonly agentName: string;
@@ -301,15 +314,25 @@ export async function acquireAgentUsageLease(
   try {
     options.signal?.throwIfAborted();
     let runtime = readVerifiedManagedAgentRuntime(dataDir, agent.skill.name);
+    const authMismatch =
+      options.expectedAuthScope !== undefined && runtime?.authScope !== options.expectedAuthScope;
+    // Switching browser profiles for the same identity preserves an explicit `agent start`.
+    const retention =
+      runtime && !authMismatch ? runtime.retention : MANAGED_AGENT_RUNTIME_RETENTIONS.leaseBound;
+    // Tool discovery and diagnostics inspect the running process without operating a browser.
+    const checkBrowser =
+      options.holderKind !== "agent-tools" && options.holderKind !== "diagnostics";
     if (
       runtime !== undefined &&
-      options.expectedAuthScope !== undefined &&
-      runtime.authScope !== options.expectedAuthScope
+      (authMismatch || (checkBrowser && !matchesBrowserConfig(agent.skill.name, runtime, env)))
     ) {
       const reconciled = reconcileLeaseFiles(dataDir, agent.skill.name, runtime.identity);
       const hasUsageOrBlockers =
         reconciled.activeRecords.length > 0 || reconciled.blockers.length > 0;
       if (hasUsageOrBlockers || !options.startIfStopped) {
+        if (!authMismatch) {
+          throw new AgentBrowserConfigConflictError(agent.skill.name, hasUsageOrBlockers);
+        }
         throw new AgentAuthScopeConflictError({
           agentName: agent.skill.name,
           currentAuthScope: runtime.authScope,
@@ -339,7 +362,7 @@ export async function acquireAgentUsageLease(
       options.signal?.throwIfAborted();
       startAgent(agent, dataDir, env, {
         lifecycleLock,
-        retention: MANAGED_AGENT_RUNTIME_RETENTIONS.leaseBound,
+        retention,
         ...(options.expectedAuthScope !== undefined
           ? { authScope: options.expectedAuthScope }
           : {}),

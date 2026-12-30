@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getAgentEnv } from "../../config/helpers.ts";
 import { loadConfig } from "../../config/loader.ts";
 import { ManagedAgentConnectionScope } from "../../mcp/managed-agent-connection.ts";
+import { AgentBrowserConfigConflictError } from "../../registry/agent-usage-lease.ts";
 import { getAgentPid } from "../../registry/process-manager.ts";
 import { AgentStore } from "../../registry/store.ts";
 import type { RegisteredAgent } from "../../types/agent.ts";
@@ -119,6 +120,7 @@ export default defineCommand({
           ...(agentEnv ? { env: agentEnv } : {}),
         });
       } catch (error) {
+        if (error instanceof AgentBrowserConfigConflictError) throw error;
         if (agent.runtime.ownership === "external-managed") {
           const output = createBrowserStopAgentNotRunningOutput();
           printBrowserStopJsonOrText(output, request, jsonOutput);
