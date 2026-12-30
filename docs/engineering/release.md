@@ -28,7 +28,7 @@ pnpm release-github-releases
 
 - 开源源码维护在 `packages/core/native/darwin/roll-server/`，预构建双架构产物（arm64 + x86_64）位于 `packages/core/native/prebuilt/darwin/Roll Server.app/`，构建 `@roll-agent/core` 时自动拷贝至 `packages/core/dist/native/darwin/Roll Server.app/`，用户安装时不编译 Swift。
 - 在签名环境更新原生源码或图标后，通过 `ROLL_APPLE_SIGN_IDENTITY="<identity>" node packages/core/scripts/build-darwin-roll-server.mjs --rebuild-prebuilt` 重建并签名通用产物（发布前按需完成 Developer ID 签名与公证，不得将签名标识或本机路径写入公开仓库与文档）。
-- `scripts/verify-published-packages.mjs` 审计 `@roll-agent/core` tarball 时会校验 `Roll Server.app` 的 `Info.plist`、`RollServer` 可执行文件与 `AppIcon.icns` 完整打包。
+- Core 在 `publishConfig.executableFiles` 中声明 `dist/native/darwin/Roll Server.app/Contents/MacOS/RollServer`，使 pnpm 打包时保留执行权限。PR 构建和发布前都运行 `pnpm verify:published-packages`，检查 tarball 内的 `Info.plist`、`RollServer` 和 `AppIcon.icns`，并验证 `RollServer` 的文件模式为 `0755`。
 
 ## Windows 调度宿主与进程身份模块
 

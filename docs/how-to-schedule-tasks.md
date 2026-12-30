@@ -133,6 +133,7 @@ roll schedule service status
 ```
 
 - macOS 使用 LaunchAgent，并通过独立原生后台宿主 **`Roll Server.app`**（`com.roll-agent.server`，位于 `~/Library/Application Support/Roll/Roll Server.app`）托管调度进程与子 Agent。升级 Node、Roll 或 MCP Agent 均不再重置系统权限，也无需再对裸 `node` 进程授权。
+  - 若从 4.2.0–4.2.2 升级后服务仍未启动，且 `roll schedule service status` 提示 Roll Server 缺少执行权限，运行 `roll schedule service restart --installed-settings`。重启时会修复用户目录中宿主的执行权限并保留服务设置。首次安装请用 `roll schedule service install`。状态检查只读，不会修改文件权限。
   - 首次安装后若检测到系统权限未配齐，交互终端会自动提示引导；也可以随时运行 `roll schedule setup` 或打开 `roll ui`「定时任务管理」顶部「后台系统权限（Roll Server）」卡片完成一次性配置。
   - 在 macOS 27「系统与 App 保护覆盖」中，点左下角「+」→ 直接选择快捷菜单中的 **Roll Server** → 授权「控制整台 Mac 和所有 App」；开启「录屏与系统录音」后向导会自动重启一次 `Roll Server` 并复检生效。
   - 在 macOS 26 及以下，系统设置点左下角「+」默认打开 `/Applications`，不会显示隐藏目录 `~/Library/Application Support/Roll/` 中的 `Roll Server.app`。若列表中未自动出现，可在 `roll ui` 或 `roll schedule setup` 中点 **「在访达中定位 Roll Server」** 直接拖入系统设置列表，或在「+」文件选择框按 `⌘⇧G` 粘贴 `Roll Server.app` 路径。

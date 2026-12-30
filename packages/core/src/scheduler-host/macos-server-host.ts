@@ -1,10 +1,22 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
 import { createConnection } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { installedRollServerAppPath, rollServerExecutablePath } from "./paths.ts";
+import { SCHEDULER_SERVICE_RESTART_COMMAND } from "./service-binary.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -194,6 +206,25 @@ export function resolveInstalledRollServerApp(
   };
 }
 
+// Older tarballs shipped RollServer as 0644. Only repair the per-user copy,
+// including when the content digest matches and the bundle will not be replaced.
+function ensureRollServerExecutable(appDir: string): void {
+  const executable = rollServerExecutablePath(appDir);
+  const stat = lstatSync(executable);
+  if (!stat.isFile()) {
+    throw new Error(`RollServer 必须是普通文件（${executable}）`);
+  }
+  try {
+    if ((stat.mode & 0o100) === 0) {
+      chmodSync(executable, 0o755);
+    }
+    accessSync(executable, constants.X_OK);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`无法为 Roll Server 设置执行权限（${detail}）`, { cause: error });
+  }
+}
+
 /**
  * Sync the bundled `Roll Server.app` into a stable per-user path (`~/Library/Application Support/Roll/Roll Server.app`).
  * Skips rewriting when the installed digest already matches to avoid unnecessary TCC churn.
@@ -212,6 +243,7 @@ export function syncInstalledRollServerApp(
   const targetAppDir = installedRollServerAppPath(options.homeDir);
   const existingDigest = computeRollServerBundleDigest(targetAppDir);
   if (existingDigest === bundled.digest) {
+    ensureRollServerExecutable(targetAppDir);
     return {
       appDir: targetAppDir,
       executablePath: rollServerExecutablePath(targetAppDir),
@@ -225,6 +257,7 @@ export function syncInstalledRollServerApp(
   const backupAppDir = join(parentDir, `.Roll Server.${randomUUID()}.bak.app`);
   try {
     cpSync(bundled.appDir, stagingAppDir, { recursive: true, force: true });
+    ensureRollServerExecutable(stagingAppDir);
     const hadExisting = existsSync(targetAppDir);
     if (hadExisting) {
       renameSync(targetAppDir, backupAppDir);
@@ -420,6 +453,14 @@ export async function probeMacOsHostPermissions(
     );
     return parsed ?? unavailablePermissions("Roll Server 权限探针返回格式无效");
   } catch (error) {
+    if (isRecord(error) && error["code"] === "EACCES") {
+      // Uninstall can leave the app on disk without a service record to restart.
+      const command =
+        options.installedAppExecutablePath === undefined
+          ? "roll schedule service install"
+          : SCHEDULER_SERVICE_RESTART_COMMAND;
+      return unavailablePermissions(`Roll Server 缺少执行权限，请运行 ${command} 修复。`);
+    }
     return unavailablePermissions(
       `Roll Server 权限探测失败：${error instanceof Error ? error.message : String(error)}`,
     );

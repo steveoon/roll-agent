@@ -93,6 +93,10 @@ export function formatMacOsManualAddHint(options: {
 
 function logPermissionSummary(perms: MacOsHostPermissions): void {
   log.info(`宿主身份: ${perms.displayName}（${perms.bundleId}，探测来源：${perms.source}）`);
+  if (perms.source === MACOS_HOST_PERMISSION_SOURCES.unavailable) {
+    log.warn(perms.error ?? "无法探测 Roll Server 系统权限");
+    return;
+  }
   if (!perms.readyForDesktopAutomation && perms.appPath !== undefined) {
     log.info(`应用位置: ${perms.appPath}`);
   }
@@ -180,6 +184,9 @@ export async function runMacOsSchedulerPermissionGuide(options: {
   }
 
   logPermissionSummary(current);
+  if (current.source === MACOS_HOST_PERMISSION_SOURCES.unavailable) {
+    return current;
+  }
   if (current.readyForDesktopAutomation) {
     if (current.source === MACOS_HOST_PERMISSION_SOURCES.liveSocket) {
       log.success("后台 Roll Server 系统权限已全部就绪。");

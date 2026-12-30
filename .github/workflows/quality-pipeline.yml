@@ -142,6 +142,9 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Verify packed artifacts
+        run: pnpm verify:published-packages
+
   chat-pty:
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -184,6 +184,8 @@ export default defineCommand({
           log.warn(
             "host: 旧版裸 node 进程（尚未升级为 Roll Server.app 托管；运行 roll schedule service restart 升级）",
           );
+        } else if (hp.source === "unavailable") {
+          log.warn(hp.error ?? "无法探测 Roll Server 系统权限");
         } else {
           log.info(`host: ${hp.displayName}（${hp.bundleId}，探测来源：${hp.source}）`);
           if (hp.accessibility === MACOS_ACCESSIBILITY_STATES.full) {
