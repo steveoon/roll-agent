@@ -97,10 +97,11 @@ citty 子命令通过动态 `import()` 懒加载，CLI 启动不会加载所有�
 - 宿主认证桥接启用（含配置非法锁定错误态）时，Core 严禁回退读取 CLI 的 `~/.roll-agent/auth/roll/session.json`；显式静态 `REPLY_AUTHORITY_BEARER_TOKEN` / `REPLY_AUTHORITY_TOKEN_FILE` 配置仍保持最高优先级。
 - `core-managed` 的动态票据 Agent（如 `browser-use-agent`）在 `runtime.json` sidecar 中记录脱敏非敏感 `authScope`（如 `cli:<hash>`、`desktop:<hash>`、`static`），并在已登录宿主模式下按 `authScope` 隔离 `REPLY_FEEDBACK_OUTBOX_DB_PATH`：同 `authScope` 直接复用；异 `authScope` 且空闲时，交互式会话自动优雅重启切换身份；异 `authScope` 且存在活跃租约时一律 Fail-Closed 拒绝复用，防止跨账号串票与内存草稿泄露。
 
-### Windows 原生进程身份模块
+### Windows 原生进程身份模块与调度宿主
 
-- `packages/core` 构建会通过 `scripts/build-win32-process-identity.mjs` 将纯 C Win32 N-API v3 模块复制到 `dist/native/win32-{x64,arm64}/process-identity.node`（进程内直接调用 `GetProcessTimes`，输出与 PowerShell `.NET` 逐位一致的 `pst-v2`/`pst-v1` token）。
+- `packages/core` 构建会通过 `scripts/build-win32-native.mjs` 将纯 C Win32 N-API v3 模块复制到 `dist/native/win32-{x64,arm64}/process-identity.node`（进程内直接调用 `GetProcessTimes`，输出与 PowerShell `.NET` 逐位一致的 `pst-v2`/`pst-v1` token）。
 - 仅从 `@roll-agent/core` 包内信任路径加载；缺失、加载失败或设置 `ROLL_DISABLE_WIN32_NATIVE_IDENTITY=1` 时静默回退到可信 `SystemRoot` PowerShell `.NET` 链路。
+- 同目录的 `Roll Server.exe` 是 Windows 宿主的安装来源。`execution-environment/windows-server-host.ts` 负责解析、同步独立副本和构造启动参数。计划任务仅注册用户目录中的副本。安装来源缺失时保留原服务。
 
 ## 本地开发态启动回退（Dev Spawn Fallback）
 

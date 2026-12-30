@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import {
+  bundledWindowsServerPath,
+  resolveWindowsServerHost,
+} from "../execution-environment/windows-server-host.ts";
 import { createBundledRollInvocation } from "../companion-host/invocation.ts";
 import {
   createMacOsLaunchAgentPlanForIdentity,
@@ -246,26 +250,66 @@ test("scheduler identity 携带 Windows XML 路径与显示名", () => {
   assert.equal(identity.windowsTaskXmlPath, join(dataDir, "scheduler-task.xml"));
 });
 
-test("Windows plan 不再把命令行塞进 /TR，长路径也能注册", () => {
+test("Windows 计划任务通过 Roll Server.exe 启动原有 daemon，长路径仍经 XML 注册", () => {
   const longEntrypoint = `C:\\Users\\tester\\AppData\\Local\\pnpm\\global\\5\\.pnpm\\@roll-agent+core@0.12.0\\node_modules\\@roll-agent\\core\\bin\\roll.js`;
   const invocation = createBundledRollInvocation({
     command: "C:\\Program Files\\nodejs\\node.exe",
     cliEntrypoint: longEntrypoint,
     execArgv: ["--disable-warning=ExperimentalWarning", "--experimental-sqlite"],
   });
-  const identity = schedulerServiceIdentity(
-    createSchedulerPaths("C:\\Users\\tester\\.roll-agent\\scheduler", "C:\\Users\\tester"),
-    invocation,
-    { maxConcurrentRuns: 2 },
+  const paths = createSchedulerPaths(
+    "C:\\Users\\tester\\.roll-agent\\scheduler",
+    "C:\\Users\\tester",
   );
+  const host = resolveWindowsServerHost(undefined, resolve("独立 目录"));
+  const identity = schedulerServiceIdentity(paths, invocation, {
+    windowsHostExecutable: host.executablePath,
+    maxConcurrentRuns: 2,
+    generation: "win-gen",
+  });
   const plan = createWindowsScheduledTaskPlanForIdentity(identity, "C:\\Windows");
+  assert.deepEqual(identity.programArguments, [
+    host.executablePath,
+    "--retry-ms=60000",
+    "--log-file",
+    paths.logPath,
+    "--",
+    invocation.command,
+    ...invocation.execArgv,
+    invocation.cliEntrypoint,
+    "schedule",
+    "daemon",
+    "--foreground",
+    "--data-dir",
+    resolve("C:\\Users\\tester\\.roll-agent\\scheduler"),
+    "--max-concurrent-runs",
+    "2",
+    "--service-generation",
+    "win-gen",
+  ]);
   assert.ok(plan.taskCommand.length > 261);
   assert.equal(plan.create.args.includes("/TR"), false);
   assert.equal(plan.create.args.includes(plan.taskCommand), false);
   const xml = plan.renderTaskXml({ userId: "S-1-5-21-1-2-3-1001" });
-  assert.ok(xml.includes(`<Command>${invocation.command}</Command>`));
-  assert.match(xml, /"--max-concurrent-runs" "2"<\/Arguments>/u);
+  assert.ok(xml.includes(`<Command>${host.executablePath}</Command>`));
+  assert.ok(
+    xml.includes(
+      `<Arguments>"--retry-ms=60000" "--log-file" "${paths.logPath}" "--" "${invocation.command}"`,
+    ),
+  );
+  assert.match(xml, /"--service-generation" "win-gen"<\/Arguments>/u);
+  assert.match(xml, /<LogonType>InteractiveToken<\/LogonType>/u);
   assert.match(xml, /<Description>roll schedule daemon<\/Description>/u);
+});
+
+test("Windows 发布包从当前 Core 对应架构目录加载宿主", () => {
+  const root = resolve("fixture-core");
+  for (const arch of ["x64", "arm64"] as const) {
+    assert.equal(
+      bundledWindowsServerPath(root, arch),
+      join(root, "dist", "native", `win32-${arch}`, "Roll Server.exe"),
+    );
+  }
 });
 
 test("POSIX 半安装的 LaunchAgent 在 readiness 失败时直接卸载，避免下次登录拉起一个不领任务的 daemon", async () => {

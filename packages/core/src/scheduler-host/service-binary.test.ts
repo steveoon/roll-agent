@@ -65,6 +65,28 @@ test("记录与当前完全一致时报 current 且无 reason", () => {
   assert.equal(report.versionMismatch, false);
 });
 
+test("Windows 旧计划任务提示保留安装设置切换到无窗口宿主", () => {
+  const withHost = { ...current, hostAppPath: "C:\\Roll\\Roll Server.exe" };
+  const legacy = describeSchedulerServiceBinary(
+    { ...current, hostAppPath: "C:\\node_modules\\core\\dist\\native\\win32-x64\\Roll Server.exe" },
+    withHost,
+    () => true,
+  );
+  assert.equal(legacy.status, "outdated");
+  assert.match(legacy.reason ?? "", /包目录.*restart --installed-settings/u);
+  const upgrade = describeSchedulerServiceBinary(current, withHost, () => true);
+  assert.equal(upgrade.status, SCHEDULER_SERVICE_BINARY_STATUSES.outdated);
+  assert.match(upgrade.reason ?? "", /restart --installed-settings.*Roll Server\.exe/u);
+  assert.equal(describeSchedulerServiceBinary(withHost, withHost, () => true).status, "current");
+  const missing = describeSchedulerServiceBinary(
+    withHost,
+    withHost,
+    (path) => path !== withHost.hostAppPath,
+  );
+  assert.equal(missing.status, SCHEDULER_SERVICE_BINARY_STATUSES.broken);
+  assert.equal(missing.hostAppExists, false);
+});
+
 test("从裸 node 升级到 Roll Server.app 托管时报 outdated，宿主缺失时报 broken", () => {
   const withHost = {
     ...current,

@@ -166,6 +166,7 @@ jobs:
           packages/core/src/scheduler-host/service-state.test.ts
           packages/core/src/scheduler-host/service-stop.test.ts
           packages/core/src/scheduler-host/service-plan.test.ts
+          packages/core/src/scheduler-host/windows-server-host.test.ts
           packages/core/src/scheduler-host/execute-invocation.test.ts
           packages/core/src/scheduler-host/stop-signals.test.ts
           packages/core/src/companion-host/service.test.ts

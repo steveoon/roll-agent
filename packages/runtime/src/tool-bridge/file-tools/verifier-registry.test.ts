@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -472,6 +474,26 @@ test("outcomeFromExecution：输出超过 4000 字符时被截断", () => {
 test("outcomeFromExecution：非零退出但 stdout 与 stderr 均为空时，output 兜底为退出码说明", () => {
   const outcome = outcomeFromExecution(fakeVerifier("ruff"), 1, "", "");
   assert.deepEqual(outcome, { id: "ruff", status: "fail", output: "退出码 1" });
+});
+
+test("探测和执行外部验证器时都隐藏 Windows 控制台窗口", async (t) => {
+  const probe = t.mock.method(childProcess, "spawnSync");
+  const exec = t.mock.method(childProcess, "execFile");
+  syncBuiltinESMExports();
+  t.after(() => {
+    probe.mock.restore();
+    exec.mock.restore();
+    syncBuiltinESMExports();
+  });
+  assert.equal(isBinaryOnPath(process.execPath), true);
+  const verifier = {
+    ...fakeVerifier("node"),
+    command: () => ({ bin: process.execPath, args: ["--version"] }),
+  };
+  const outcome = await runVerifier(verifier, process.cwd(), "fixture.txt");
+  assert.equal(outcome.status, "pass");
+  assert.equal(probe.mock.calls[0]?.arguments[2]?.windowsHide, true);
+  assert.equal(exec.mock.calls[0]?.arguments[2]?.windowsHide, true);
 });
 
 test("runVerifier：外部命令 exit 0 时返回 pass", async () => {

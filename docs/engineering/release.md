@@ -30,6 +30,11 @@ pnpm release-github-releases
 - 在签名环境更新原生源码或图标后，通过 `ROLL_APPLE_SIGN_IDENTITY="<identity>" node packages/core/scripts/build-darwin-roll-server.mjs --rebuild-prebuilt` 重建并签名通用产物（发布前按需完成 Developer ID 签名与公证，不得将签名标识或本机路径写入公开仓库与文档）。
 - `scripts/verify-published-packages.mjs` 审计 `@roll-agent/core` tarball 时会校验 `Roll Server.app` 的 `Info.plist`、`RollServer` 可执行文件与 `AppIcon.icns` 完整打包。
 
+## Windows 调度宿主与进程身份模块
+
+- 修改 `packages/core/native/win32/` 中的 C 源码后，使用 Zig 运行 `node packages/core/scripts/build-win32-native.mjs --rebuild-prebuilt`，同步更新 `native/prebuilt/win32-{x64,arm64}/` 中对应的预构建文件。
+- Core 构建校验 PE 架构、`Roll Server.exe` 的 GUI 子系统、独立版本资源与 `asInvoker` 清单，以及 `process-identity.node` 的 N-API 导出，再复制到 `dist/native/`。发布检查核对两个架构的打包清单，用户安装时无需编译。
+
 ## 发布供应链防护检查清单
 
 每个新的 package version 被 publish 前，都必须按以下链路检查：

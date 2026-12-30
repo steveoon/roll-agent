@@ -44,6 +44,38 @@ for (const teardown of [
   uninstallWindowsSchedulerService,
   rollbackInstallingWindowsSchedulerService,
 ]) {
+  test(`${teardown.name}: /End can return before the daemon releases its lock`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "roll-windows-stop-"));
+    const lock = acquireAgentLifecycleLock(dir, SCHEDULER_DAEMON_LOCK_NAME);
+    const events: string[] = [];
+    try {
+      await teardown({
+        dataDir: dir,
+        controller: {
+          install: async () => undefined,
+          start: async () => undefined,
+          status: async () => ({ installed: true, running: true }),
+          disable: async () => undefined,
+          stop: async () => {
+            setImmediate(() => {
+              lock.release();
+              events.push("exit");
+            });
+          },
+          uninstall: async () => {
+            events.push("uninstall");
+          },
+        },
+        openStore: async () => assert.fail("no ledger"),
+      });
+      assert.deepEqual(events, ["exit", "uninstall"]);
+      acquireAgentLifecycleLock(dir, SCHEDULER_DAEMON_LOCK_NAME).release();
+    } finally {
+      lock.release();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test(`${teardown.name}: fenced cleanup can open the ledger despite stale unreadable daemon metadata`, async () => {
     const dir = mkdtempSync(join(tmpdir(), "roll-fenced-metadata-"));
     const events: string[] = [];

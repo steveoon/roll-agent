@@ -1,3 +1,4 @@
+import { SCHEDULER_SERVICE_RESTART_COMMAND } from "../../scheduler-host/service-binary.ts";
 import {
   SCHEDULER_SERVICE_RESTART_ACTIONS,
   type SchedulerServiceRestartAction,
@@ -71,6 +72,13 @@ function tail(text: string): string {
   return text.trim().slice(-600);
 }
 
+function restartFailed(detail: string): SchedulerUpdateReconcileResult {
+  return {
+    outcome: SCHEDULER_UPDATE_RECONCILE_OUTCOMES.failed,
+    error: `${detail}。请手动执行 ${SCHEDULER_SERVICE_RESTART_COMMAND}`,
+  };
+}
+
 export async function reconcileSchedulerServiceAfterUpdate(
   runRestart: () => Promise<SchedulerServiceRestartRun>,
 ): Promise<SchedulerUpdateReconcileResult> {
@@ -78,29 +86,27 @@ export async function reconcileSchedulerServiceAfterUpdate(
   try {
     run = await runRestart();
   } catch (error) {
-    return { outcome: SCHEDULER_UPDATE_RECONCILE_OUTCOMES.failed, error: errorMessage(error) };
+    return restartFailed(errorMessage(error));
   }
   const parsed = parseSchedulerServiceRestartOutput(run.stdout);
+  const exitCode = run.exitCode === null ? "null" : String(run.exitCode);
   if (parsed === undefined) {
-    return {
-      outcome: SCHEDULER_UPDATE_RECONCILE_OUTCOMES.failed,
-      error: `roll schedule service restart --json 未返回可解析结果（exit ${run.exitCode === null ? "null" : String(run.exitCode)}）：${tail(run.stderr || run.stdout) || "无输出"}`,
-    };
+    return restartFailed(
+      `重启命令未返回可解析结果（退出码 ${exitCode}）：${tail(run.stderr || run.stdout) || "无输出"}`,
+    );
   }
   const outcomes: Record<SchedulerServiceRestartAction, () => SchedulerUpdateReconcileResult> = {
     [SCHEDULER_SERVICE_RESTART_ACTIONS.restart]: () =>
       run.exitCode === 0
         ? { outcome: SCHEDULER_UPDATE_RECONCILE_OUTCOMES.restarted }
-        : {
-            outcome: SCHEDULER_UPDATE_RECONCILE_OUTCOMES.failed,
-            error: `roll schedule service restart 退出码 ${run.exitCode === null ? "null" : String(run.exitCode)}：${tail(run.stderr) || "无输出"}`,
-          },
-    [SCHEDULER_SERVICE_RESTART_ACTIONS.refuseLiveRuns]: () => ({
-      outcome: SCHEDULER_UPDATE_RECONCILE_OUTCOMES.deferred,
-      reason:
-        parsed.reason ??
-        `${String(parsed.liveInvocations)} 个 invocation 仍在占用；空闲后运行 roll schedule service restart`,
-    }),
+        : restartFailed(`重启命令退出码 ${exitCode}：${tail(run.stderr) || "无输出"}`),
+    [SCHEDULER_SERVICE_RESTART_ACTIONS.refuseLiveRuns]: () => {
+      const reason = parsed.reason ?? `${String(parsed.liveInvocations)} 个 invocation 仍在占用`;
+      return {
+        outcome: SCHEDULER_UPDATE_RECONCILE_OUTCOMES.deferred,
+        reason: `${reason}。空闲后执行 ${SCHEDULER_SERVICE_RESTART_COMMAND}`,
+      };
+    },
     [SCHEDULER_SERVICE_RESTART_ACTIONS.notInstalled]: () => ({
       outcome: SCHEDULER_UPDATE_RECONCILE_OUTCOMES.notInstalled,
     }),

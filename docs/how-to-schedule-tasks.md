@@ -137,7 +137,10 @@ roll schedule service status
   - 在 macOS 27「系统与 App 保护覆盖」中，点左下角「+」→ 直接选择快捷菜单中的 **Roll Server** → 授权「控制整台 Mac 和所有 App」；开启「录屏与系统录音」后向导会自动重启一次 `Roll Server` 并复检生效。
   - 从任意目录运行 `roll schedule setup` 升级或重启已安装的服务时，向导沿用该服务的账本目录、并发上限和历史保留策略。若有任务占用服务，请等待其结束后再试。只有连上后台服务的 `live-socket` 探测能确认后台权限已就绪。
   - 若本轮结束时仍有 macOS 权限错误，Roll 会将本轮记为失败，暂停后续自动调度并发送脱敏提醒。如意批量操作中的步骤失败和收尾观察失败也会检查。重新列出窗口不能证明截图权限已经恢复。
-- Windows 使用当前用户的 Scheduled Task，并在登录时启动。
+- Windows 在当前用户登录后，由计划任务 `Roll Agent Scheduler` 通过 `Roll Server.exe` 在后台启动 Node，不显示常驻控制台。调度进程异常退出时，宿主每分钟重试一次，最多 3 次。手动运行 `roll schedule daemon --foreground` 仍在当前终端显示输出。
+  - 请保持当前用户登录（`InteractiveToken`）。需要操作桌面时请解锁屏幕。受 UAC/UIPI 限制，普通权限的 Roll 无法操作管理员窗口，请以普通权限打开目标应用。
+  - 运行 `roll schedule setup --check` 或 `roll schedule service status` 检查宿主路径和服务状态。若宿主文件缺失，请检查 Windows Defender 的保护历史记录或其他安全软件的隔离记录，再运行 `roll schedule service restart --installed-settings` 重新安装。若连包内文件也缺失，请先重新安装 Roll。
+  - 如果服务启动失败，请查看任务数据目录下的 `scheduler.log`。Node 在调度器初始化前输出的错误也会追加到这个文件。
 - Linux 暂未内置系统级开机自启安装命令；请以前台 `roll schedule daemon --foreground` 配合 systemd user unit 等方式托管运行。
 
 安装前请先退出同一 `data-dir` 上的前台 daemon。Roll 会等待本次安装对应的 daemon 真正启动握手后才记为成功，仅完成 LaunchAgent / Scheduled Task 注册不算完成。如果启动握手失败，安装状态会保留为 `installing`，新触发不会被领取；处理报错原因后重新运行 `roll schedule service install` 或 `roll schedule service restart` 即可恢复。
@@ -230,10 +233,10 @@ roll chat --from-run <invocation-id> --attempt 2
 | 删除任务及其运行记录                     | `roll schedule remove <schedule-id>`                     |
 | 查看 daemon 状态                         | `roll schedule status`                                   |
 | 安装并启动用户服务                       | `roll schedule service install`                          |
-| 配置与检测 macOS Roll Server 后台权限    | `roll schedule setup [--check] [--json]`                 |
+| 检查 Windows 宿主或配置 macOS 后台权限   | `roll schedule setup [--check] [--json]`               |
 | 查看用户服务状态                         | `roll schedule service status`                           |
 | 停止并卸载用户服务                       | `roll schedule service uninstall`                        |
-| 重启用户服务（升级 roll / 切换 Node 后） | `roll schedule service restart`                          |
+| 重启用户服务（升级 roll / 切换 Node 后） | `roll schedule service restart --installed-settings`   |
 
 大多数查询命令支持 `--json`。`roll schedule runs` 默认返回最近 20 条记录，可用 `--limit <n>` 调整数量。
 
@@ -484,7 +487,7 @@ scheduler:
 - 每次安装还会生成一个启动 generation。只有服务进程回写同一个 generation 并取得 daemon lifecycle lock 后，metadata 才会从 `installing` 变为 `installed`。
 - 配置未变化、固化的二进制也仍是当前 roll 时，再次 install 只刷新服务定义，不重启正在运行的 daemon。
 - 配置发生变化，或固化的 roll 版本 / node / 入口路径与当前不同时，install 会先按旧设置完成卸载，再安装新定义（daemon 随之切换到新二进制）。如果此时有 `claimed` / `running` invocation，或 `retry` 记录仍持有未清进程树，install 会拒绝替换；请等待运行完成或先完成清场。替换已安装的服务时，也可以显式执行 `service restart --force`。
-- 升级 `roll` 或切换 Node 之后请运行 `roll schedule service restart`，见下一节。
+- 升级 `roll` 或切换 Node 之后如需手动重启并保留服务设置，请运行 `roll schedule service restart --installed-settings`，见下一节。
 
 ## 数据保留
 
@@ -504,9 +507,11 @@ daemon 会自动清理过期与超出上限的终态运行记录及对应定时�
 
 服务定义固化的是安装当时的 node 绝对路径与 roll CLI 入口路径，正在运行的 daemon 也是安装当时的代码：
 
-- `roll update` 在更新 Agent 期间会暂停 scheduler 领取新任务。自更新成功后，如果没有 `claimed` / `running` invocation 或持有未清进程树的重试，会保留 service metadata 中已安装的 `data-dir`、并发和保留策略设置，自动按新二进制重装并重启服务；有任务正在运行时只给出提示，等空闲后手动执行 `roll schedule service restart`。`roll update --check` 发现服务固化的版本或路径与当前不同时也会提示。即使上次替换停在 `installing` 且 OS 服务暂时不存在，`roll update` 也会继续完成恢复。若服务由早期版本安装且尚未固化 `retention`，daemon 会跳过自动保留清理并在日志中提示在配置目录运行 `roll schedule service restart`（或 `service install`）刷新服务定义。
+- 直接用 npm 或 pnpm 升级后，运行 `roll schedule service restart --installed-settings` 即可使用新版并保留原任务目录、并发上限和历史保留策略。Windows 旧服务会在这次重启时切换到用户目录 `~/.roll-agent/scheduler/server/` 下的独立宿主，避免占用包内的 EXE。文件名包含内容摘要，切换成功后会清理旧副本。省略 `--installed-settings` 会应用当前目录的配置。
+- 从 4.2.0 首次执行 `roll update` 时，仍由旧版生成重启命令。请在与原服务配置一致的目录执行这次升级。Windows 独立安装器覆盖升级时会加载新版更新模块。
+- `roll update` 在更新 Agent 期间会暂停 scheduler 领取新任务。自更新成功后，如果没有 `claimed` / `running` invocation 或持有未清进程树的重试，会保留 service metadata 中已安装的 `data-dir`、并发和保留策略设置，自动按新二进制重装并重启服务；有任务正在运行时只给出提示，等空闲后手动执行 `roll schedule service restart --installed-settings`。`roll update --check` 发现服务固化的版本或路径与当前不同时也会提示。即使上次替换停在 `installing` 且 OS 服务暂时不存在，`roll update` 也会继续完成恢复。若服务由早期版本安装且尚未固化 `retention`，daemon 会跳过自动保留清理并在日志中提示在配置目录运行 `roll schedule service restart`（或 `service install`）刷新服务定义。
 - `roll schedule service restart`：卸载后按当前 roll 与配置重装（`--json` 输出 `action` / `liveInvocations` / `reason`，供脚本判断）。有占用中的 invocation 时拒绝（退出码 1）；`--force` 会中断 daemon 托管的 invocation，但 `run-now --inline` 不受影响。未安装服务时同样退出 1；上次重装停在 `installing` 时可用同一命令继续恢复。若同一 `data-dir` 仍有前台 daemon，请先在对应终端按 Ctrl+C 停止后再重试。
-- 用 nvm 等工具切换或删除 Node 版本后，固化的 node 路径会失效，LaunchAgent / Scheduled Task 无法拉起 daemon。此时 `roll schedule service status` 会报「服务定义指向的 node 已不存在」，`roll doctor` 的「Scheduler service」检查会记为失败并提示执行 `roll schedule service restart`；`roll schedule status` 在「已装服务但 daemon 未运行」时也会引导查看 `service status`。若 metadata 由早期版本生成且缺少 `binary` 字段，重装一次服务即可启用路径检测。
+- 用 nvm 等工具切换或删除 Node 版本后，固化的 node 路径会失效，LaunchAgent / Scheduled Task 无法拉起 daemon。此时 `roll schedule service status` 会报「服务定义指向的 node 已不存在」，`roll doctor` 的「Scheduler service」检查会记为失败并提示执行 `roll schedule service restart --installed-settings`；`roll schedule status` 在「已装服务但 daemon 未运行」时也会引导查看 `service status`。若 metadata 由早期版本生成且缺少 `binary` 字段，重装一次服务即可启用路径检测。
 
 ### 账本自动迁移与跨版本兼容（`v13`）
 

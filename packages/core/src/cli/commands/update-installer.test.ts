@@ -7,6 +7,15 @@ import { test } from "node:test";
 
 const run = promisify(execFile);
 const moduleUrl = (relative: string): string => new URL(relative, import.meta.url).href;
+const isolatedControllers = `
+import { MacOsLaunchAgentController, WindowsScheduledTaskController } from ${JSON.stringify(moduleUrl("../../companion-host/service.ts"))};
+const controllers = [MacOsLaunchAgentController, WindowsScheduledTaskController];
+for (const controller of controllers) {
+  controller.prototype.status = async () => ({ installed: false, running: false });
+  controller.prototype.uninstall = async () => {};
+  controller.prototype.install = async () => { throw new Error('Unexpected service install'); };
+}
+`;
 
 // Run with an isolated OS home before importing any module: scheduler and configuration helpers
 // use homedir(), and mutating HOME in the test runner would race unrelated tests.
@@ -29,6 +38,7 @@ import { resolveExecutionEnvironment, getExecutionEnvironment } from ${JSON.stri
 import { acquireAgentRegistryLock } from ${JSON.stringify(moduleUrl("../../registry/agent-registry-lock.ts"))};
 import { acquireSchedulerAdmissionLock } from ${JSON.stringify(moduleUrl("../../scheduler-host/scheduler-admission.ts"))};
 import { AgentStore } from ${JSON.stringify(moduleUrl("../../registry/store.ts"))};
+${isolatedControllers}
 const dataDir = resolve('.roll-agent/agents');
 mkdirSync(dataDir, { recursive: true });
 const current = resolveExecutionEnvironment();
@@ -43,7 +53,7 @@ const prepared = {
   activate: async () => {
     assert.equal(getExecutionEnvironment(), current);
     assert.throws(() => acquireSchedulerAdmissionLock());
-    assert.throws(() => acquireAgentRegistryLock(dataDir));
+    assert.throws(() => acquireAgentRegistryLock(dataDir, { timeoutMs: 0 }));
     activated++;
     return target;
   },
@@ -133,18 +143,82 @@ assertReleased();
 `);
 });
 
-test("scheduler failure after activation returns warnings while retaining the new environment", async () => {
-  await scenario(`
-writeFileSync(resolve(targetRoot, 'dist/cli/index.js'), 'process.exit(17);');
+for (const [expected, script] of [
+  ["自动重启失败", "process.exit(17);"],
+  [
+    "仍在运行旧版本",
+    'console.log(JSON.stringify({ action: "refuse-live-runs", liveInvocations: 2 })); process.exitCode = 1;',
+  ],
+] as const) {
+  test(`安装器激活后服务${expected}，保留新版且仅提示一次沿用安装设置的重启命令`, async () => {
+    await scenario(`
+writeFileSync(resolve(targetRoot, 'dist/cli/index.js'), ${JSON.stringify(script)});
 const result = await activateInstallerDistribution(current, prepared);
 assert.equal(result.environment, target);
 assert.equal(activated, 1);
 if (process.platform === 'darwin' || process.platform === 'win32') {
-  assert.ok(result.warnings.some(message => message.includes('scheduler') || message.includes('schedule daemon')));
+  assert.equal(result.warnings.length, 1);
+  const [warning] = result.warnings;
+  assert.ok(warning.includes(${JSON.stringify(expected)}));
+  assert.deepEqual(warning.match(/roll schedule service restart(?: --[a-z-]+)*/g),
+    ['roll schedule service restart --installed-settings']);
 }
 assertReleased();
 `);
-});
+  });
+}
+
+// Run the real CLI in the fresh process. Simulate the matching daemon readiness record
+// instead of registering a task or launching a background daemon.
+const restartCli = `
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createDaemonRecord, createDaemonWorkerId, writeDaemonRecord } from ${JSON.stringify(moduleUrl("../../scheduler-host/daemon-record.ts"))};
+${isolatedControllers}
+for (const controller of controllers) {
+  controller.prototype.install = async () => {
+    const { dataDir, generation } = JSON.parse(readFileSync('.roll-agent/scheduler-service.json', 'utf8'));
+    writeDaemonRecord(join(dataDir, 'daemon.json'), createDaemonRecord(createDaemonWorkerId(), generation));
+  };
+}
+writeFileSync('restart-argv.json', JSON.stringify(process.argv.slice(2)));
+await import(${JSON.stringify(moduleUrl("../index.ts"))});
+`;
+
+for (const retention of [undefined, { maxAgeDays: 300, maxThreadsPerSchedule: 600 }]) {
+  test(
+    `服务${retention ? "自定义" : "未记录"}保留策略时，自动重启沿用安装设置，手动重启采用当前配置`,
+    { skip: process.platform !== "darwin" && process.platform !== "win32" },
+    async () => {
+      await scenario(`
+import { execFileSync } from 'node:child_process';
+const runtime = await import(${JSON.stringify(moduleUrl("../../../../runtime/src/index.ts"))});
+const installed = { dataDir: resolve('installed-ledger'), maxConcurrentRuns: 6,
+  retention: ${JSON.stringify(retention)} };
+new runtime.ScheduleStore(installed.dataDir).close();
+const state = resolve('.roll-agent/scheduler-service.json');
+writeFileSync(state, JSON.stringify({ schemaVersion: 1, phase: 'installed', ...installed }));
+const cli = resolve(targetRoot, 'dist/cli/index.js');
+const configuredDir = resolve('other-ledger');
+writeFileSync('roll.config.yaml', JSON.stringify({ scheduler: { 'data-dir': configuredDir, 'max-concurrent-runs': 2 } }));
+writeFileSync(cli, ${JSON.stringify(restartCli)});
+const result = await activateInstallerDistribution(current, prepared);
+assert.deepEqual(result.warnings, []);
+assert.deepEqual(JSON.parse(readFileSync('restart-argv.json', 'utf8')),
+  ['schedule', 'service', 'restart', '--installed-settings', '--json']);
+const after = JSON.parse(readFileSync(state, 'utf8'));
+assert.equal(after.phase, 'installed');
+assert.ok(after.generation);
+assert.deepEqual({ dataDir: after.dataDir, maxConcurrentRuns: after.maxConcurrentRuns, retention: after.retention }, installed);
+execFileSync(process.execPath, ['--experimental-strip-types', '--experimental-sqlite', cli, 'schedule', 'service', 'restart', '--json']);
+const manual = JSON.parse(readFileSync(state, 'utf8'));
+assert.equal(manual.dataDir, configuredDir);
+assert.equal(manual.maxConcurrentRuns, 2);
+assertReleased();
+`);
+    },
+  );
+}
 
 test("installer refuses invalid scheduler service metadata while keeping the pointer unchanged", async () => {
   await scenario(`

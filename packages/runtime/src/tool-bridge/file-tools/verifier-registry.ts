@@ -41,7 +41,10 @@ const pathBinaryCache = new Map<string, boolean>();
 
 function defaultBinaryProbe(bin: string): boolean {
   try {
-    const result = spawnSync(bin, ["--version"], { timeout: PATH_PROBE_TIMEOUT_MS });
+    const result = spawnSync(bin, ["--version"], {
+      windowsHide: true,
+      timeout: PATH_PROBE_TIMEOUT_MS,
+    });
     return result.error === undefined;
   } catch {
     return false;
@@ -448,6 +451,7 @@ function runExternalCommand(
       command.args,
       {
         cwd: workdir,
+        windowsHide: true,
         timeout: verifier.timeoutMs,
         maxBuffer: MAX_BUFFER_BYTES,
         encoding: "utf8",

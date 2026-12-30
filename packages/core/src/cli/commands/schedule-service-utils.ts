@@ -2,6 +2,11 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createBundledRollInvocation } from "../../companion-host/invocation.ts";
 import type { CompanionServiceController } from "../../companion-host/service.ts";
+import {
+  bundledWindowsServerPath,
+  resolveWindowsServerHost,
+  withWindowsServerHost,
+} from "../../execution-environment/windows-server-host.ts";
 import type { RollConfig } from "../../config/schema.ts";
 import {
   isInlineWorkerId,
@@ -32,6 +37,7 @@ import {
 } from "../../scheduler-host/scheduler-admission.ts";
 import {
   SCHEDULER_SERVICE_BINARY_STATUSES,
+  SCHEDULER_SERVICE_RESTART_COMMAND,
   describeSchedulerServiceBinary,
   type SchedulerServiceBinaryReport,
 } from "../../scheduler-host/service-binary.ts";
@@ -146,24 +152,44 @@ export async function assertNodeSqliteAvailable(): Promise<void> {
   }
 }
 
-export function currentSchedulerServiceBinary(): SchedulerServiceBinary {
+export function currentSchedulerServiceBinary(
+  windowsHost = process.platform === "win32" && existsSync(bundledWindowsServerPath())
+    ? resolveWindowsServerHost()
+    : undefined,
+): SchedulerServiceBinary {
   const invocation = createBundledRollInvocation();
   const bundledHost = resolveBundledRollServerApp();
-  const hostAppPath =
-    bundledHost === undefined ? undefined : rollServerExecutablePath(installedRollServerAppPath());
+  const host =
+    windowsHost ??
+    (bundledHost && {
+      executablePath: rollServerExecutablePath(installedRollServerAppPath()),
+      digest: bundledHost.digest,
+    });
   return {
     command: invocation.command,
     cliEntrypoint: invocation.cliEntrypoint,
     rollVersion: getCurrentVersion(),
-    ...(hostAppPath !== undefined ? { hostAppPath } : {}),
-    ...(bundledHost !== undefined ? { hostAppDigest: bundledHost.digest } : {}),
+    ...(host && { hostAppPath: host.executablePath, hostAppDigest: host.digest }),
   };
 }
 
 export function describeInstalledSchedulerServiceBinary(
   state: SchedulerServiceState,
 ): SchedulerServiceBinaryReport {
-  return describeSchedulerServiceBinary(state.binary, currentSchedulerServiceBinary(), existsSync);
+  const current = currentSchedulerServiceBinary();
+  const report = describeSchedulerServiceBinary(state.binary, current, existsSync);
+  if (process.platform === "win32" && !current.hostAppPath) {
+    const installed =
+      report.hostAppExists === false
+        ? `已安装宿主 ${state.binary?.hostAppPath ?? ""} 也不存在。`
+        : "";
+    return {
+      ...report,
+      status: SCHEDULER_SERVICE_BINARY_STATUSES.broken,
+      reason: `Roll 包内缺少 ${bundledWindowsServerPath()}。${installed}请检查 Windows Defender 或其他安全软件的隔离记录，重新安装 Roll 后执行 ${SCHEDULER_SERVICE_RESTART_COMMAND}。`,
+    };
+  }
+  return report;
 }
 
 export interface SchedulerServiceProbe {
@@ -315,6 +341,9 @@ export async function installSchedulerServiceGeneration(
   const controller = (dependencies.createController ?? createSchedulerServiceController)({
     ...settings,
     generation,
+    ...(process.platform === "win32" && installing.binary?.hostAppPath !== undefined
+      ? { windowsHostExecutable: installing.binary.hostAppPath }
+      : {}),
     ...(syncedHost !== undefined ? { macOsHostExecutable: syncedHost.executablePath } : {}),
   });
   const waitForGeneration = dependencies.waitForGeneration ?? waitForDaemonGeneration;
@@ -379,7 +408,8 @@ async function applySchedulerServiceSettingsUnlocked(
       ? (inspection.state.replacementFrom ?? inspection.state)
       : undefined;
   const controller = createSchedulerServiceController(previousState ?? next);
-  const binary = currentSchedulerServiceBinary();
+  const windowsHost = process.platform === "win32" ? resolveWindowsServerHost() : undefined;
+  const binary = currentSchedulerServiceBinary(windowsHost);
   const binaryStale =
     options.forceReplacement ||
     (inspection.status === "valid" &&
@@ -494,8 +524,10 @@ async function applySchedulerServiceSettingsUnlocked(
     SCHEDULER_SERVICE_INSTALL_ACTIONS.retire,
     SCHEDULER_SERVICE_INSTALL_ACTIONS.replace,
   ];
+  const install = () =>
+    windowsHost ? withWindowsServerHost(windowsHost, handlers[action]) : handlers[action]();
   if (!admissionActions.includes(action)) {
-    return handlers[action]();
+    return action === SCHEDULER_SERVICE_INSTALL_ACTIONS.refresh ? install() : handlers[action]();
   }
   const quiesced = process.platform === "win32" && status.installed && status.enabled === false;
   const admissionDataDir = previousState?.dataDir ?? nextPaths.dataDir;
@@ -506,7 +538,7 @@ async function applySchedulerServiceSettingsUnlocked(
         allowInline: action === SCHEDULER_SERVICE_INSTALL_ACTIONS.install,
       }),
     replace: async () => {
-      await handlers[action]();
+      await install();
     },
   });
   return replacement.outcome === SCHEDULER_REPLACEMENT_OUTCOMES.refusedLiveRuns

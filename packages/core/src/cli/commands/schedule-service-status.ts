@@ -21,6 +21,7 @@ import {
 } from "../../scheduler-host/service-binary.ts";
 import { log } from "../utils/output.ts";
 import { describeInstalledSchedulerServiceBinary } from "./schedule-service-utils.ts";
+import { describeWindowsSchedulerHost, logWindowsSchedulerHost } from "./schedule-windows-host.ts";
 
 import {
   loadRuntime,
@@ -104,6 +105,9 @@ export default defineCommand({
           ledgerError = error instanceof Error ? error.message : String(error);
         }
       }
+      const binary =
+        state.status === "valid" ? describeInstalledSchedulerServiceBinary(state.state) : undefined;
+      const metadataError = state.status === "invalid" ? state.error : undefined;
       const details = {
         ...status,
         metadataStatus: state.status,
@@ -116,10 +120,11 @@ export default defineCommand({
           state.state.dataDir !== configuredPaths.dataDir,
         liveDaemonInvocations,
         cleanupRequired: status.enabled === false && (liveDaemonInvocations ?? 0) > 0,
-        metadataError: state.status === "invalid" ? state.error : undefined,
-        binary:
-          state.status === "valid"
-            ? describeInstalledSchedulerServiceBinary(state.state)
+        metadataError,
+        binary,
+        windowsHost:
+          process.platform === "win32"
+            ? describeWindowsSchedulerHost(status.installed, binary, metadataError)
             : undefined,
         hostPermissions,
         ledgerError,
@@ -165,6 +170,9 @@ export default defineCommand({
           details.binary.reason ??
             `binary: roll v${details.binary.current.rollVersion}（${details.binary.current.command} ${details.binary.current.cliEntrypoint}）`,
         );
+      }
+      if (details.windowsHost !== undefined) {
+        logWindowsSchedulerHost(details.windowsHost);
       }
       if (details.hostPermissions !== undefined) {
         const hp = details.hostPermissions;

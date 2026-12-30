@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -129,6 +129,8 @@ const PACKAGE_CHECKS = [
       "package/dist/cli/index.d.ts",
       "package/dist/native/win32-x64/process-identity.node",
       "package/dist/native/win32-arm64/process-identity.node",
+      "package/dist/native/win32-x64/Roll Server.exe",
+      "package/dist/native/win32-arm64/Roll Server.exe",
       "package/dist/native/darwin/Roll Server.app/Contents/Info.plist",
       "package/dist/native/darwin/Roll Server.app/Contents/MacOS/RollServer",
       "package/dist/native/darwin/Roll Server.app/Contents/Resources/AppIcon.icns",
@@ -145,6 +147,20 @@ const PACKAGE_CHECKS = [
       assert.equal(manifest.exports?.["."].default, "./dist/cli/index.js");
       assert.equal(manifest.exports?.["."].types, "./dist/cli/index.d.ts");
       assert.equal(manifest.bin?.roll, "./bin/roll.js");
+    },
+    async verifyArchive(tarballPath) {
+      for (const arch of ["x64", "arm64"]) {
+        const file = `win32-${arch}/Roll Server.exe`;
+        const { stdout } = await execFileAsync(
+          "tar",
+          ["-xOf", tarballPath, `package/dist/native/${file}`],
+          {
+            encoding: "buffer",
+          },
+        );
+        const prebuilt = await readFile(join(repoRoot, "packages/core/native/prebuilt", file));
+        assert.ok(stdout.equals(prebuilt), `Packaged ${file} differs from the verified prebuilt`);
+      }
     },
   },
   {
