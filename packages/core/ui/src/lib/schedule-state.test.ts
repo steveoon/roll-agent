@@ -5,6 +5,7 @@ import {
   SCHEDULE_ACTION_PATHS,
   SCHEDULE_ADD_EXAMPLE,
   SCHEDULE_KILL_CONFIRM,
+  deriveRollServerAppPath,
   deriveScheduleWarnings,
   describeApprovalStatus,
   describeRunStatus,
@@ -73,6 +74,7 @@ describe("schedule-state", () => {
       "reject",
       "request-permission",
       "resume",
+      "reveal-host",
       "service-install",
       "service-restart",
       "service-uninstall",
@@ -301,5 +303,38 @@ describe("schedule-state", () => {
     });
     assert.equal(notifyToast.tone, "success");
     assert.match(notifyToast.message, /开启/u);
+
+    const revealOk = describeScheduleActionResult("reveal-host", {
+      ok: true,
+      revealed: true,
+      appPath: "/Users/demo/Library/Application Support/Roll/Roll Server.app",
+    });
+    assert.equal(revealOk.tone, "success");
+    assert.match(revealOk.message, /访达/u);
+    assert.match(revealOk.message, /⌘⇧G/u);
+
+    const revealMissing = describeScheduleActionResult("reveal-host", {
+      ok: false,
+      revealed: false,
+    });
+    assert.equal(revealMissing.tone, "warning");
+    assert.match(revealMissing.message, /未找到/u);
+
+    assert.equal(
+      deriveRollServerAppPath({
+        appPath: "/Users/demo/Library/Application Support/Roll/Roll Server.app",
+        executablePath:
+          "/Users/demo/Library/Application Support/Roll/Roll Server.app/Contents/MacOS/RollServer",
+      }),
+      "/Users/demo/Library/Application Support/Roll/Roll Server.app",
+    );
+    assert.equal(
+      deriveRollServerAppPath({
+        executablePath:
+          "/Users/demo/Library/Application Support/Roll/Roll Server.app/Contents/MacOS/RollServer",
+      }),
+      "/Users/demo/Library/Application Support/Roll/Roll Server.app",
+    );
+    assert.equal(deriveRollServerAppPath({ executablePath: "/usr/local/bin/node" }), undefined);
   });
 });

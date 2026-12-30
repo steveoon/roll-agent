@@ -47,6 +47,7 @@ export interface MacOsHostPermissions {
   readonly osMajorVersion?: number;
   readonly bundleId: string;
   readonly displayName: string;
+  readonly appPath?: string;
   readonly executablePath?: string;
   readonly pid?: number;
   readonly signingMode?: "signed" | "adhoc" | "unsigned";
@@ -57,6 +58,28 @@ export interface MacOsHostPermissions {
   readonly checkedAt: string;
   readonly readyForDesktopAutomation: boolean;
   readonly error?: string;
+}
+
+export function resolveRollServerAppDir(executablePath: string | undefined): string | undefined {
+  if (executablePath === undefined) {
+    return undefined;
+  }
+  const trimmed = executablePath.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  if (trimmed.endsWith(".app")) {
+    return trimmed;
+  }
+  const marker = "/Contents/MacOS/";
+  const idx = trimmed.lastIndexOf(marker);
+  if (idx > 0) {
+    const candidate = trimmed.slice(0, idx);
+    if (candidate.endsWith(".app")) {
+      return candidate;
+    }
+  }
+  return undefined;
 }
 
 export interface ResolvedRollServerBundle {
@@ -232,6 +255,7 @@ export function syncInstalledRollServerApp(
 function parsePermissionSnapshot(
   raw: unknown,
   source: MacOsHostPermissionSource,
+  options: { readonly includeAppPath?: boolean } = {},
 ): MacOsHostPermissions | undefined {
   if (!isRecord(raw)) {
     return undefined;
@@ -241,6 +265,11 @@ function parsePermissionSnapshot(
   const bundleId = asString(raw["bundleId"]) ?? ROLL_SERVER_BUNDLE_ID;
   const displayName = asString(raw["displayName"]) ?? ROLL_SERVER_DISPLAY_NAME;
   const executablePath = asString(raw["executablePath"]);
+  const appPath =
+    options.includeAppPath === false
+      ? undefined
+      : (resolveRollServerAppDir(asString(raw["appPath"])) ??
+        resolveRollServerAppDir(executablePath));
   const osMajorVersion = asNumber(raw["osMajorVersion"]);
   const pid = asNumber(raw["pid"]);
   const signingMode = normalizeSigningMode(raw["signingMode"]);
@@ -254,6 +283,7 @@ function parsePermissionSnapshot(
     ...(osMajorVersion !== undefined ? { osMajorVersion } : {}),
     bundleId,
     displayName,
+    ...(appPath !== undefined ? { appPath } : {}),
     ...(executablePath !== undefined ? { executablePath } : {}),
     ...(pid !== undefined ? { pid } : {}),
     ...(signingMode !== undefined ? { signingMode } : {}),
@@ -368,10 +398,10 @@ export async function probeMacOsHostPermissions(
     return unavailablePermissions("后台 Roll Server 未运行或控制通道不可达");
   }
 
-  const executable =
-    options.installedAppExecutablePath ??
-    resolveInstalledRollServerApp()?.executablePath ??
-    resolveBundledRollServerApp()?.executablePath;
+  const installedExecutable =
+    options.installedAppExecutablePath ?? resolveInstalledRollServerApp()?.executablePath;
+  const usingBundledFallback = installedExecutable === undefined;
+  const executable = installedExecutable ?? resolveBundledRollServerApp()?.executablePath;
   if (!executable || !existsSync(executable)) {
     return unavailablePermissions("未找到 Roll Server.app，请运行 roll schedule service install");
   }
@@ -384,6 +414,9 @@ export async function probeMacOsHostPermissions(
     const parsed = parsePermissionSnapshot(
       JSON.parse(stdout.trim()) as unknown,
       MACOS_HOST_PERMISSION_SOURCES.standaloneProbe,
+      // Do not surface a temporary package-internal bundle path before Roll Server.app
+      // has been synced into ~/Library/Application Support/Roll/Roll Server.app.
+      { includeAppPath: !usingBundledFallback },
     );
     return parsed ?? unavailablePermissions("Roll Server 权限探针返回格式无效");
   } catch (error) {
@@ -465,6 +498,7 @@ export async function requestMacOsHostPermission(options: {
   const executable =
     options.installedAppExecutablePath ??
     resolveInstalledRollServerApp()?.executablePath ??
+    syncInstalledRollServerApp()?.executablePath ??
     resolveBundledRollServerApp()?.executablePath;
   if (!executable || !existsSync(executable)) {
     if (openSettings) {

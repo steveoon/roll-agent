@@ -135,6 +135,7 @@ roll schedule service status
 - macOS 使用 LaunchAgent，并通过独立原生后台宿主 **`Roll Server.app`**（`com.roll-agent.server`，位于 `~/Library/Application Support/Roll/Roll Server.app`）托管调度进程与子 Agent。升级 Node、Roll 或 MCP Agent 均不再重置系统权限，也无需再对裸 `node` 进程授权。
   - 首次安装后若检测到系统权限未配齐，交互终端会自动提示引导；也可以随时运行 `roll schedule setup` 或打开 `roll ui`「定时任务管理」顶部「后台系统权限（Roll Server）」卡片完成一次性配置。
   - 在 macOS 27「系统与 App 保护覆盖」中，点左下角「+」→ 直接选择快捷菜单中的 **Roll Server** → 授权「控制整台 Mac 和所有 App」；开启「录屏与系统录音」后向导会自动重启一次 `Roll Server` 并复检生效。
+  - 在 macOS 26 及以下，系统设置点左下角「+」默认打开 `/Applications`，不会显示隐藏目录 `~/Library/Application Support/Roll/` 中的 `Roll Server.app`。若列表中未自动出现，可在 `roll ui` 或 `roll schedule setup` 中点 **「在访达中定位 Roll Server」** 直接拖入系统设置列表，或在「+」文件选择框按 `⌘⇧G` 粘贴 `Roll Server.app` 路径。
   - 从任意目录运行 `roll schedule setup` 升级或重启已安装的服务时，向导沿用该服务的账本目录、并发上限和历史保留策略。若有任务占用服务，请等待其结束后再试。只有连上后台服务的 `live-socket` 探测能确认后台权限已就绪。
   - 若本轮结束时仍有 macOS 权限错误，Roll 会将本轮记为失败，暂停后续自动调度并发送脱敏提醒。如意批量操作中的步骤失败和收尾观察失败也会检查。重新列出窗口不能证明截图权限已经恢复。
 - Windows 在当前用户登录后，由计划任务 `Roll Agent Scheduler` 通过 `Roll Server.exe` 在后台启动 Node，不显示常驻控制台。调度进程异常退出时，宿主每分钟重试一次，最多 3 次。手动运行 `roll schedule daemon --foreground` 仍在当前终端显示输出。

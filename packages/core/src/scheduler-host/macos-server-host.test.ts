@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
   computeRollServerBundleDigest,
+  probeMacOsHostPermissions,
   resolveBundledRollServerApp,
+  resolveRollServerAppDir,
+  revealRollServerInFinder,
   syncInstalledRollServerApp,
 } from "./macos-server-host.ts";
 import { installedRollServerAppPath, rollServerExecutablePath } from "./paths.ts";
@@ -64,3 +67,63 @@ test("非 macOS 平台 resolveBundledRollServerApp 返回 undefined", () => {
   assert.equal(resolveBundledRollServerApp({ platform: "linux" }), undefined);
   assert.equal(resolveBundledRollServerApp({ platform: "win32" }), undefined);
 });
+
+test("resolveRollServerAppDir 正确推导 .app 路径且 revealRollServerInFinder 安全降级", async () => {
+  assert.equal(
+    resolveRollServerAppDir(
+      "/Users/demo/Library/Application Support/Roll/Roll Server.app/Contents/MacOS/RollServer",
+    ),
+    "/Users/demo/Library/Application Support/Roll/Roll Server.app",
+  );
+  assert.equal(
+    resolveRollServerAppDir("/Users/demo/Library/Application Support/Roll/Roll Server.app"),
+    "/Users/demo/Library/Application Support/Roll/Roll Server.app",
+  );
+  assert.equal(resolveRollServerAppDir("/usr/local/bin/node"), undefined);
+  assert.equal(resolveRollServerAppDir(undefined), undefined);
+
+  assert.equal(await revealRollServerInFinder("/nonexistent/Roll Server.app", "darwin"), false);
+  assert.equal(await revealRollServerInFinder("/Applications/Roll Server.app", "linux"), false);
+});
+
+test(
+  "probeMacOsHostPermissions 校验 appPath 为 .app bundle 并支持从 executablePath 推导",
+  { skip: process.platform === "win32" },
+  async () => {
+    const base = mkdtempSync(join(tmpdir(), "roll-server-probe-"));
+    try {
+      const appDir = join(base, "Roll Server.app");
+      const execPath = rollServerExecutablePath(appDir);
+      mkdirSync(join(appDir, "Contents", "MacOS"), { recursive: true });
+      const payload = JSON.stringify({
+        platform: "darwin",
+        osMajorVersion: 26,
+        bundleId: "com.roll-agent.server",
+        displayName: "Roll Server",
+        appPath: "/tmp/not-an-app-bundle",
+        executablePath: execPath,
+        pid: 1234,
+        signingMode: "signed",
+        accessibility: "full",
+        screenRecording: "denied",
+        screenLocked: false,
+        checkedAt: "2026-12-30T00:00:00.000Z",
+      });
+      writeFileSync(execPath, `#!/bin/sh\nprintf '%s\\n' '${payload}'\n`, "utf8");
+      chmodSync(execPath, 0o755);
+
+      const probed = await probeMacOsHostPermissions({
+        installedAppExecutablePath: execPath,
+        platform: "darwin",
+      });
+      assert.ok(probed);
+      assert.equal(probed.source, "standalone-probe");
+      assert.equal(probed.osMajorVersion, 26);
+      assert.equal(probed.appPath, appDir);
+      assert.equal(probed.screenRecording, "denied");
+      assert.equal(probed.readyForDesktopAutomation, false);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  },
+);

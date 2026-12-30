@@ -8,11 +8,14 @@ import {
   MACOS_SCREEN_RECORDING_STATES,
   probeMacOsHostPermissions,
   requestMacOsHostPermission,
+  resolveInstalledRollServerApp,
+  resolveRollServerAppDir,
   revealRollServerInFinder,
+  syncInstalledRollServerApp,
   type MacOsHostPermissions,
   type MacOsRequestablePermission,
 } from "../../scheduler-host/macos-server-host.ts";
-import { createSchedulerPaths } from "../../scheduler-host/paths.ts";
+import { createSchedulerPaths, installedRollServerAppPath } from "../../scheduler-host/paths.ts";
 import { SCHEDULER_SERVICE_BINARY_STATUSES } from "../../scheduler-host/service-binary.ts";
 import { SCHEDULER_SERVICE_RESTART_ACTIONS } from "../../scheduler-host/service-plan.ts";
 import {
@@ -54,8 +57,45 @@ function formatScreenRecordingLabel(perms: MacOsHostPermissions): string {
   return perms.screenRecording === MACOS_SCREEN_RECORDING_STATES.granted ? "已授权" : "未授权";
 }
 
+export function formatMacOsManualAddHint(options: {
+  readonly permission: MacOsRequestablePermission;
+  readonly appPath: string;
+  readonly osMajorVersion?: number;
+}): string {
+  const isMacOs27Plus = (options.osMajorVersion ?? 0) >= 27;
+  if (options.permission === MACOS_REQUESTABLE_PERMISSIONS.accessibility) {
+    if (isMacOs27Plus) {
+      return [
+        "macOS 27「系统与 App 保护覆盖」主列表仅展示已授权的 App（不会提前显示开关），请按以下 3 步操作：",
+        "  1. 点击设置页左下角的「+」按钮；",
+        "  2. 在弹出的快捷菜单中直接点「Roll Server」（系统已自动加入，无需手动找路径）；",
+        "  3. 范围选择「控制整台 Mac 和所有 App」并用触控 ID / 密码确认。",
+      ].join("\n");
+    }
+    return [
+      "请在系统设置「辅助功能」列表中找到「Roll Server」并开启开关。",
+      "若列表未自动出现（点左下角「+」默认打开 /Applications，看不到隐藏的资源库目录）：",
+      "  · 方式 1（最简单）：选下方「在访达中定位它」，直接把高亮的 Roll Server 拖进系统设置列表；",
+      `  · 方式 2：点左下角「+」后按 ⌘⇧G，粘贴路径：${options.appPath}`,
+    ].join("\n");
+  }
+
+  return [
+    "请在「录屏与系统录音」列表中开启「Roll Server」。",
+    isMacOs27Plus
+      ? "若列表未自动出现（点左下角「+」不会自动定位到资源库目录）："
+      : "若列表未自动出现（macOS 26 及以下点左下角「+」默认打开 /Applications，看不到隐藏的资源库目录）：",
+    "  · 方式 1（最简单）：选下方「在访达中定位它」，直接把高亮的 Roll Server 拖进系统设置列表；",
+    `  · 方式 2：点左下角「+」后按 ⌘⇧G，粘贴路径：${options.appPath}`,
+    "说明：macOS 录屏权限开启后需重启一次后台 Roll Server 才会生效。",
+  ].join("\n");
+}
+
 function logPermissionSummary(perms: MacOsHostPermissions): void {
   log.info(`宿主身份: ${perms.displayName}（${perms.bundleId}，探测来源：${perms.source}）`);
+  if (!perms.readyForDesktopAutomation && perms.appPath !== undefined) {
+    log.info(`应用位置: ${perms.appPath}`);
+  }
   if (perms.source === MACOS_HOST_PERMISSION_SOURCES.standaloneProbe) {
     log.warn(
       "未连接到后台 Roll Server。独立探针结果可能受当前终端权限影响，请用 roll schedule service status 检查后台服务。",
@@ -154,6 +194,29 @@ export async function runMacOsSchedulerPermissionGuide(options: {
     return current;
   }
 
+  const resolvedAppPath = (): string =>
+    current?.appPath ??
+    resolveRollServerAppDir(installedExecutable) ??
+    resolveInstalledRollServerApp()?.appDir ??
+    installedRollServerAppPath();
+
+  const ensureAndRevealApp = async (): Promise<void> => {
+    const appPath =
+      current?.appPath ??
+      resolveRollServerAppDir(installedExecutable) ??
+      resolveInstalledRollServerApp()?.appDir ??
+      syncInstalledRollServerApp()?.appDir ??
+      installedRollServerAppPath();
+    const revealed = await revealRollServerInFinder(appPath);
+    if (revealed) {
+      log.info(
+        `已在访达中高亮 Roll Server.app，直接拖入系统设置列表，或在「+」弹窗按 ⌘⇧G 粘贴路径：${appPath}`,
+      );
+    } else {
+      log.warn(`未找到 ${appPath}，请先运行 roll schedule service install 安装后台宿主。`);
+    }
+  };
+
   if (current.accessibility !== MACOS_ACCESSIBILITY_STATES.full) {
     const isMacOs27Plus = (current.osMajorVersion ?? 0) >= 27;
     const promptMessage =
@@ -175,18 +238,15 @@ export async function runMacOsSchedulerPermissionGuide(options: {
           ? { installedAppExecutablePath: installedExecutable }
           : {}),
       });
-      if (isMacOs27Plus) {
-        log.info(
-          [
-            "macOS 27「系统与 App 保护覆盖」主列表仅展示已授权的 App（不会提前显示开关），请按以下 3 步操作：",
-            "  1. 点击设置页左下角的「+」按钮；",
-            "  2. 在弹出的快捷菜单中直接点「Roll Server」（系统已自动加入，无需手动找路径）；",
-            "  3. 范围选择「控制整台 Mac 和所有 App」并用触控 ID / 密码确认。",
-          ].join("\n"),
-        );
-      } else {
-        log.info("请在系统设置「辅助功能」列表中找到「Roll Server」并开启开关。");
-      }
+      log.info(
+        formatMacOsManualAddHint({
+          permission: MACOS_REQUESTABLE_PERMISSIONS.accessibility,
+          appPath: resolvedAppPath(),
+          ...(current.osMajorVersion !== undefined
+            ? { osMajorVersion: current.osMajorVersion }
+            : {}),
+        }),
+      );
 
       while (current.accessibility !== MACOS_ACCESSIBILITY_STATES.full) {
         const nextAction = await p.select({
@@ -195,7 +255,7 @@ export async function runMacOsSchedulerPermissionGuide(options: {
             { value: "verify", label: "我已完成授权，立即验证（推荐）" },
             {
               value: "reveal",
-              label: "菜单里没看到 Roll Server → 在访达中定位它（可直接拖进设置页）",
+              label: "列表/菜单里没看到 Roll Server → 在访达中定位它（可直接拖进设置页）",
             },
             { value: "reopen", label: "重新打开系统设置页面" },
             { value: "skip", label: "稍后处理，继续下一步" },
@@ -205,8 +265,7 @@ export async function runMacOsSchedulerPermissionGuide(options: {
           break;
         }
         if (nextAction === "reveal") {
-          await revealRollServerInFinder();
-          log.info("已在访达中高亮 Roll Server.app，直接拖入系统设置列表或点「+」选择即可。");
+          await ensureAndRevealApp();
           continue;
         }
         if (nextAction === "reopen") {
@@ -283,17 +342,23 @@ export async function runMacOsSchedulerPermissionGuide(options: {
           : {}),
       });
       log.info(
-        [
-          "请在「录屏与系统录音」列表中开启「Roll Server」（若列表未出现，点左下角「+」添加 Roll Server）。",
-          "说明：macOS 录屏权限开启后需重启一次后台 Roll Server 才会生效。",
-        ].join("\n"),
+        formatMacOsManualAddHint({
+          permission: MACOS_REQUESTABLE_PERMISSIONS.screenRecording,
+          appPath: resolvedAppPath(),
+          ...(current.osMajorVersion !== undefined
+            ? { osMajorVersion: current.osMajorVersion }
+            : {}),
+        }),
       );
       while (current.screenRecording !== MACOS_SCREEN_RECORDING_STATES.granted) {
         const action = await p.select({
           message: "勾选完成后，请选择下一步：",
           options: [
             { value: "restart-and-check", label: "我已授权，自动重启 Roll Server 并验证（推荐）" },
-            { value: "reveal", label: "列表里没看到 Roll Server → 在访达中定位它" },
+            {
+              value: "reveal",
+              label: "列表里没看到 Roll Server → 在访达中定位它（可直接拖进设置页）",
+            },
             { value: "reopen", label: "重新打开系统设置页面" },
             { value: "skip", label: "稍后手动处理" },
           ],
@@ -302,8 +367,7 @@ export async function runMacOsSchedulerPermissionGuide(options: {
           break;
         }
         if (action === "reveal") {
-          await revealRollServerInFinder();
-          log.info("已在访达中高亮 Roll Server.app，直接拖入系统设置列表或点「+」选择即可。");
+          await ensureAndRevealApp();
           continue;
         }
         if (action === "reopen") {

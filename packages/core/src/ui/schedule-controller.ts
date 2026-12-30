@@ -96,6 +96,7 @@ export interface ScheduleHostPort {
     readonly permission: MacOsRequestablePermission;
     readonly openSettings: boolean;
   }): Promise<MacOsHostPermissions | undefined>;
+  revealHostApp?(): Promise<{ readonly revealed: boolean; readonly appPath: string }>;
 }
 
 export interface RollUiScheduleControllerOptions {
@@ -589,6 +590,20 @@ export function createRollUiScheduleController(
           ok: true as const,
           permission: parsed.permission,
           ...(hostPermissions !== undefined ? { hostPermissions } : {}),
+        };
+      });
+    },
+    revealHostApp: async () => {
+      const reveal = options.host.revealHostApp;
+      if (reveal === undefined) {
+        throw new Error("当前平台或配置台不支持在访达中定位 Roll Server");
+      }
+      return mutate(async () => {
+        const result = await reveal();
+        return {
+          ok: result.revealed,
+          revealed: result.revealed,
+          appPath: result.appPath,
         };
       });
     },

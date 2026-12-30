@@ -189,6 +189,15 @@ const SCHEDULE_MUTATIONS: Readonly<Record<string, ScheduleMutation>> = {
       return controller.requestPermission(body);
     },
   },
+  "/api/schedule/permissions/reveal": {
+    requiresBody: false,
+    run: (controller) => {
+      if (controller.revealHostApp === undefined) {
+        throw new Error("当前配置台不支持在访达中定位 Roll Server");
+      }
+      return controller.revealHostApp();
+    },
+  },
 };
 
 interface RequestRuntime {
