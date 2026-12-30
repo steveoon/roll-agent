@@ -3598,6 +3598,105 @@ kbd,
   border-top: 1px solid var(--border);
 }
 
+.schedule-permissions-card.is-attention {
+  border-color: rgb(255 94 0 / 26%);
+  border-left: 3px solid var(--orange);
+}
+
+.schedule-permissions-topline {
+  flex-wrap: wrap;
+}
+
+.schedule-permissions-heading {
+  display: flex;
+  flex: 1 1 220px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-md);
+  min-width: 0;
+}
+
+.schedule-permissions-title {
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--font-md);
+  font-weight: var(--weight-bold);
+  letter-spacing: 0.02em;
+}
+
+.schedule-permissions-summary {
+  color: var(--fg-muted);
+  font-family: var(--mono);
+  font-size: var(--font-xs);
+  overflow-wrap: anywhere;
+}
+
+.schedule-permissions-topline-end {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-left: auto;
+}
+
+.schedule-permissions-toggle {
+  white-space: nowrap;
+}
+
+.schedule-permissions-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.schedule-permissions-value {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.schedule-permissions-value .status-dot {
+  flex: 0 0 auto;
+}
+
+.schedule-permissions-value.warn {
+  color: var(--orange);
+}
+
+.schedule-permissions-value.error {
+  color: var(--error-fg);
+}
+
+.schedule-permissions-detail {
+  color: var(--fg-muted);
+  font-size: var(--font-xs);
+  line-height: 1.5;
+}
+
+.schedule-permissions-guide {
+  margin: var(--space-md) 0 0;
+  padding: var(--space-sm) var(--space-md);
+  color: var(--fg-muted);
+  background: rgb(255 94 0 / 8%);
+  border: 1px solid rgb(255 94 0 / 28%);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-xs);
+  line-height: 1.6;
+}
+
+.schedule-permissions-guide strong {
+  color: var(--fg);
+  font-family: var(--mono);
+}
+
+@media (pointer: coarse) {
+  .schedule-permissions-toggle {
+    min-height: 44px;
+  }
+}
+
 .schedule-item-list {
   display: flex;
   flex-direction: column;
