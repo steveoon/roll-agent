@@ -1,5 +1,19 @@
 # @roll-agent/core
 
+## 4.2.1
+
+### Patch Changes
+
+- [#381](https://github.com/steveoon/roll-agent/pull/381) [`034ae04`](https://github.com/steveoon/roll-agent/commit/034ae040e8f9829873c2cdc9e92b91527c04ba49) Thanks [@steveoon](https://github.com/steveoon)! - 修复多个项目共用同一账号时，独立 Chrome 可能误用其他项目默认实例或同名浏览器目录的问题。配置不一致时，对话和定时任务会按当前项目配置重启空闲的浏览器 Agent。若其他会话仍在使用该进程，本次操作会提示冲突并保留原会话。
+
+- [#381](https://github.com/steveoon/roll-agent/pull/381) [`b75c3d8`](https://github.com/steveoon/roll-agent/commit/b75c3d842effac39351bd5e44432e2103d2c99a1) Thanks [@steveoon](https://github.com/steveoon)! - 修复 `roll ui` 定时任务管理页「后台系统权限」卡片因类名缺失导致的排版错乱，并统一状态卡视觉语言（已就绪默认收起为单行摘要并支持按需展开详情，未就绪时自动高亮展开引导与操作按钮）。
+
+- [#381](https://github.com/steveoon/roll-agent/pull/381) [`19fc172`](https://github.com/steveoon/roll-agent/commit/19fc17254c8a522b159c0ca0e6423190cafef07e) Thanks [@steveoon](https://github.com/steveoon)! - 修复 Windows 定时服务登录后常驻黑窗、重启时旧进程尚未退出导致重装失败的问题。宿主改为从独立的用户目录启动，避免锁住包内 EXE，并将启动错误追加到调度日志。`schedule setup` 和服务状态会提示宿主缺失及修复方式。Windows 上搜索和文件校验时也会隐藏子进程窗口。
+  
+  Windows 和 macOS 上的 `roll update` 自动重启定时服务时会保留原任务目录、并发上限和历史保留策略。
+- Updated dependencies [[`19fc172`](https://github.com/steveoon/roll-agent/commit/19fc17254c8a522b159c0ca0e6423190cafef07e)]:
+  - @roll-agent/runtime@3.1.1
+
 ## 4.2.0
 
 ### Minor Changes
