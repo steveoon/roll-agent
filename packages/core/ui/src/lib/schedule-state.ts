@@ -1,4 +1,4 @@
-import type { ScheduleStatusSummary } from "../types.ts";
+import type { ScheduleHostPermissions, ScheduleStatusSummary } from "../types.ts";
 
 export const SCHEDULE_ACTION_PATHS = {
   "service-install": "/api/schedule/service/install",
@@ -13,6 +13,7 @@ export const SCHEDULE_ACTION_PATHS = {
   reject: "/api/schedule/approvals/reject",
   "test-notification": "/api/schedule/notifications/test",
   "request-permission": "/api/schedule/permissions/request",
+  "reveal-host": "/api/schedule/permissions/reveal",
 } as const;
 
 export type ScheduleAction = keyof typeof SCHEDULE_ACTION_PATHS;
@@ -52,6 +53,10 @@ const SCHEDULE_ACTION_PRESENTATIONS: Readonly<Record<ScheduleAction, ScheduleAct
     "request-permission": {
       label: "授权系统权限",
       progress: "正在以 Roll Server 身份注册系统权限并打开 macOS 系统设置…",
+    },
+    "reveal-host": {
+      label: "在访达中定位 Roll Server",
+      progress: "正在访达中定位 Roll Server.app…",
     },
   };
 
@@ -159,8 +164,21 @@ export function describeScheduleActionResult(
       tone: "success",
       message:
         permission === "screen-recording"
-          ? `已打开「${labelName}」设置：请勾选 Roll Server，完成后点「重启服务」即可生效。`
+          ? `已打开「${labelName}」设置：请勾选 Roll Server（若列表未出现，点「在访达中定位 Roll Server」直接拖入），完成后点「重启服务」即可生效。`
           : `已打开「${labelName}」设置：请为 Roll Server 开启完整权限（控制整台 Mac 和所有 App），页面将自动刷新状态。`,
+    };
+  }
+  if (action === "reveal-host") {
+    if (result?.revealed === true) {
+      return {
+        tone: "success",
+        message:
+          "已在访达中高亮 Roll Server.app：直接将其拖入系统设置列表，或在「+」选择框按 ⌘⇧G 粘贴路径即可。",
+      };
+    }
+    return {
+      tone: "warning",
+      message: "未找到已安装的 Roll Server.app，请先点击上方「安装服务」或「重启服务」。",
     };
   }
   if (action === "extend" && result?.extended === false) {
@@ -300,6 +318,30 @@ export function deriveScheduleWarnings(status: ScheduleStatusSummary): readonly 
     warnings.push("定时服务已安装，但它的后台进程未在运行。点击下方「重启服务」，或查看日志排查。");
   }
   return warnings;
+}
+
+export function deriveRollServerAppPath(
+  permissions: Pick<ScheduleHostPermissions, "appPath" | "executablePath">,
+): string | undefined {
+  if (permissions.appPath !== undefined && permissions.appPath.trim().length > 0) {
+    return permissions.appPath.trim();
+  }
+  const executable = permissions.executablePath?.trim();
+  if (executable === undefined || executable.length === 0) {
+    return undefined;
+  }
+  if (executable.endsWith(".app")) {
+    return executable;
+  }
+  const marker = "/Contents/MacOS/";
+  const idx = executable.lastIndexOf(marker);
+  if (idx > 0) {
+    const candidate = executable.slice(0, idx);
+    if (candidate.endsWith(".app")) {
+      return candidate;
+    }
+  }
+  return undefined;
 }
 
 export function isScheduleUnavailableError(error: unknown): boolean {

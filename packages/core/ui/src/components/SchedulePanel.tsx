@@ -4,6 +4,7 @@ import type { RollUiApi } from "../api.ts";
 import {
   SCHEDULE_ADD_EXAMPLE,
   SCHEDULE_KILL_CONFIRM,
+  deriveRollServerAppPath,
   deriveScheduleWarnings,
   describeApprovalStatus,
   describeRunStatus,
@@ -263,6 +264,9 @@ export function SchedulePanel({
             if (ok) {
               setPermissionPolling(true);
             }
+          }}
+          onRevealHost={async () => {
+            await runAction("reveal-host");
           }}
           onRestartService={async () => {
             await runAction("service-restart");
@@ -557,7 +561,36 @@ interface HostPermissionsCardProps {
   readonly acting: boolean;
   readonly polling: boolean;
   readonly onRequest: (permission: "accessibility" | "screen-recording") => Promise<void>;
+  readonly onRevealHost: () => Promise<void>;
   readonly onRestartService: () => Promise<void>;
+}
+
+function legacyCopyText(text: string): boolean {
+  const previousFocus =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const field = document.createElement("textarea");
+  field.value = text;
+  field.setAttribute("readonly", "");
+  field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+  document.body.append(field);
+  field.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    previousFocus?.focus({ preventScroll: true });
+  }
+}
+
+async function writeTextToClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return legacyCopyText(text);
+  }
 }
 
 function HostPermissionsCard({
@@ -566,13 +599,52 @@ function HostPermissionsCard({
   acting,
   polling,
   onRequest,
+  onRevealHost,
   onRestartService,
 }: HostPermissionsCardProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [copyFeedback, setCopyFeedback] = useState<{
+    readonly tone: "copied" | "failed";
+    readonly text: string;
+  }>();
+  const copyTimerRef = useRef<number>(undefined);
+  const lastCopyAnnouncementRef = useRef("");
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== undefined) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    },
+    [],
+  );
+
   const ready = permissions.readyForDesktopAutomation;
   const showDetails = !ready || detailsOpen;
   const overallTone = ready ? "ok" : "warn";
   const phaseLabel = ready ? "全部就绪" : polling ? "等待授权生效中…" : "需要配置";
+  const appPath = deriveRollServerAppPath(permissions);
+  const isMacOs27Plus = (permissions.osMajorVersion ?? 0) >= 27;
+  const needsAx = permissions.accessibility !== "full";
+  const needsScreen = permissions.screenRecording !== "granted";
+
+  async function handleCopyPath(): Promise<void> {
+    if (appPath === undefined) return;
+    if (copyTimerRef.current !== undefined) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    const ok = await writeTextToClipboard(appPath);
+    let message = ok ? "已复制路径" : "复制失败";
+    if (message === lastCopyAnnouncementRef.current) {
+      message += "\u00A0";
+    }
+    lastCopyAnnouncementRef.current = message;
+    setCopyFeedback({ tone: ok ? "copied" : "failed", text: message });
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopyFeedback(undefined);
+      copyTimerRef.current = undefined;
+    }, 2_200);
+  }
 
   const axTone =
     permissions.accessibility === "full"
@@ -642,6 +714,33 @@ function HostPermissionsCard({
           <code>
             {permissions.displayName} ({permissions.bundleId})
           </code>
+          {appPath !== undefined && (
+            <>
+              <span>应用位置</span>
+              <div className="schedule-permissions-path-row">
+                <code className="schedule-permissions-path">{appPath}</code>
+                <span className="schedule-permissions-copy-wrap">
+                  <button
+                    type="button"
+                    className="secondary-button schedule-permissions-copy-btn"
+                    data-copied={copyFeedback?.tone === "copied" ? "" : undefined}
+                    data-failed={copyFeedback?.tone === "failed" ? "" : undefined}
+                    onClick={() => {
+                      handleCopyPath().catch(() => undefined);
+                    }}
+                  >
+                    复制路径
+                  </button>
+                  <span
+                    className={`schedule-permissions-copy-status${copyFeedback !== undefined ? ` is-${copyFeedback.tone}` : ""}`}
+                    role="status"
+                  >
+                    {copyFeedback?.text ?? ""}
+                  </span>
+                </span>
+              </div>
+            </>
+          )}
           <span>辅助功能</span>
           <code className="schedule-permissions-cell">
             <span className={`schedule-permissions-value ${axTone}`}>
@@ -665,15 +764,53 @@ function HostPermissionsCard({
       )}
       {!ready && (
         <>
-          {permissions.accessibility !== "full" && (permissions.osMajorVersion ?? 0) >= 27 && (
-            <p className="schedule-permissions-guide">
-              macOS 27「系统与 App 保护覆盖」主列表仅展示已授权
-              App：点击下方按钮打开设置后，点左下角 「+」→ 在弹出菜单直接选{" "}
-              <strong>Roll Server</strong> → 选择「控制整台 Mac 和所有 App」确认即可。
-            </p>
-          )}
+          <div className="schedule-permissions-guide">
+            {isMacOs27Plus && needsAx && (
+              <p>
+                macOS 27「系统与 App 保护覆盖」主列表仅展示已授权
+                App：点击下方「授权辅助功能」打开设置后，点左下角「+」→ 在弹出菜单直接选{" "}
+                <strong>Roll Server</strong> → 选择「控制整台 Mac 和所有 App」确认即可。
+              </p>
+            )}
+            {!isMacOs27Plus && (needsAx || needsScreen) && (
+              <p>
+                macOS 26 及以下在系统设置点左下角「+」默认打开 <strong>/Applications</strong>
+                ，看不到隐藏资源库目录中的 <strong>Roll Server</strong>
+                。若列表未自动出现：点下方 <strong>「在访达中定位 Roll Server」</strong>
+                ，直接把访达中高亮的 <strong>Roll Server</strong>{" "}
+                拖进系统设置列表；或在「+」选择框按 <kbd>⌘</kbd>
+                <kbd>⇧</kbd>
+                <kbd>G</kbd>{" "}
+                {appPath !== undefined ? (
+                  "粘贴上方路径。"
+                ) : (
+                  <>
+                    粘贴 <strong>~/Library/Application Support/Roll/Roll Server.app</strong>。
+                  </>
+                )}
+                {needsScreen ? "录屏权限勾选后点「重启服务复检」生效。" : ""}
+              </p>
+            )}
+            {isMacOs27Plus && needsScreen && (
+              <p>
+                录屏权限：打开设置后在列表中勾选 <strong>Roll Server</strong>
+                ，再点「我已授权，重启服务复检」生效。若列表未出现，点下方{" "}
+                <strong>「在访达中定位 Roll Server」</strong> 拖入列表，或在「+」选择框按{" "}
+                <kbd>⌘</kbd>
+                <kbd>⇧</kbd>
+                <kbd>G</kbd>{" "}
+                {appPath !== undefined ? (
+                  "粘贴上方路径。"
+                ) : (
+                  <>
+                    粘贴 <strong>~/Library/Application Support/Roll/Roll Server.app</strong>。
+                  </>
+                )}
+              </p>
+            )}
+          </div>
           <div className="companion-actions schedule-service-actions">
-            {permissions.accessibility !== "full" && (
+            {needsAx && (
               <button
                 type="button"
                 className="primary-button"
@@ -685,12 +822,10 @@ function HostPermissionsCard({
                 授权辅助功能（打开设置）
               </button>
             )}
-            {permissions.screenRecording !== "granted" && (
+            {needsScreen && (
               <button
                 type="button"
-                className={
-                  permissions.accessibility === "full" ? "primary-button" : "secondary-button"
-                }
+                className={!needsAx ? "primary-button" : "secondary-button"}
                 disabled={acting}
                 onClick={() => {
                   onRequest("screen-recording").catch(() => undefined);
@@ -699,6 +834,16 @@ function HostPermissionsCard({
                 授权录屏（打开设置）
               </button>
             )}
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={acting}
+              onClick={() => {
+                onRevealHost().catch(() => undefined);
+              }}
+            >
+              在访达中定位 Roll Server
+            </button>
             {serviceInstalled && (
               <button
                 type="button"

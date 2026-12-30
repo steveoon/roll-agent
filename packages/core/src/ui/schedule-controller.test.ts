@@ -560,3 +560,35 @@ test("schedule-controller 暴露 pendingApprovals、listApprovals、approveAppro
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("schedule-controller forwards revealHostApp and rejects when unsupported", async () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "roll-schedule-controller-reveal-"));
+  const unsupportedHarness = createHarness(dir);
+  const revealedHarness = createHarness(dir, {
+    ...createFakeHost(),
+    revealHostApp: async () => ({
+      revealed: true,
+      appPath: "/Users/demo/Library/Application Support/Roll/Roll Server.app",
+    }),
+  });
+  try {
+    await assert.rejects(
+      async () => await unsupportedHarness.controller.revealHostApp?.(),
+      /访达/u,
+    );
+    const result = (await revealedHarness.controller.revealHostApp?.()) as {
+      ok: boolean;
+      revealed: boolean;
+      appPath: string;
+    };
+    assert.deepEqual(result, {
+      ok: true,
+      revealed: true,
+      appPath: "/Users/demo/Library/Application Support/Roll/Roll Server.app",
+    });
+  } finally {
+    unsupportedHarness.close();
+    revealedHarness.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

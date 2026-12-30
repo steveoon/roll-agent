@@ -270,6 +270,7 @@ export interface ScheduleHostPermissions {
   readonly osMajorVersion?: number;
   readonly bundleId: string;
   readonly displayName: string;
+  readonly appPath?: string;
   readonly executablePath?: string;
   readonly pid?: number;
   readonly signingMode?: "signed" | "adhoc" | "unsigned";

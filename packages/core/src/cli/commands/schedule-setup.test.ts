@@ -133,3 +133,44 @@ test("setup --check 保留独立探针结果，不宣称后台服务权限已就
   assert.match(stderr, /standalone-probe/u);
   assert.doesNotMatch(stderr, /全部就绪/u);
 });
+
+test("formatMacOsManualAddHint 按 macOS 版本与权限类型输出路径、拖入及 ⌘⇧G 引导", async () => {
+  const { formatMacOsManualAddHint } = await import("./schedule-setup.ts");
+  const appPath = "/Users/demo/Library/Application Support/Roll/Roll Server.app";
+
+  const mac26Screen = formatMacOsManualAddHint({
+    permission: "screen-recording",
+    appPath,
+    osMajorVersion: 26,
+  });
+  assert.match(mac26Screen, /\/Applications/u);
+  assert.match(mac26Screen, /在访达中定位它/u);
+  assert.match(mac26Screen, /⌘⇧G/u);
+  assert.ok(mac26Screen.includes(appPath));
+
+  const mac26Ax = formatMacOsManualAddHint({
+    permission: "accessibility",
+    appPath,
+    osMajorVersion: 26,
+  });
+  assert.match(mac26Ax, /辅助功能/u);
+  assert.match(mac26Ax, /⌘⇧G/u);
+  assert.ok(mac26Ax.includes(appPath));
+
+  const mac27Ax = formatMacOsManualAddHint({
+    permission: "accessibility",
+    appPath,
+    osMajorVersion: 27,
+  });
+  assert.match(mac27Ax, /系统与 App 保护覆盖/u);
+  assert.match(mac27Ax, /控制整台 Mac 和所有 App/u);
+
+  const mac27Screen = formatMacOsManualAddHint({
+    permission: "screen-recording",
+    appPath,
+    osMajorVersion: 27,
+  });
+  assert.match(mac27Screen, /录屏与系统录音/u);
+  assert.match(mac27Screen, /⌘⇧G/u);
+  assert.ok(mac27Screen.includes(appPath));
+});

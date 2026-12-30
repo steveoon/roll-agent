@@ -996,6 +996,14 @@ describe("startRollUiServer schedule routes", () => {
       undefined,
     );
     assert.equal(tested.status, 200);
+    const revealed = await mutate(
+      server,
+      "/api/schedule/permissions/reveal",
+      session.cookie,
+      session.csrfToken,
+      undefined,
+    );
+    assert.equal(revealed.status, 200);
 
     assert.deepEqual(schedule.calls, [
       "getStatus",
@@ -1009,6 +1017,7 @@ describe("startRollUiServer schedule routes", () => {
       "cancelInvocation",
       "setNotifyOnComplete",
       "testNotification",
+      "revealHostApp",
     ]);
     assert.deepEqual(schedule.requests, [
       { scheduleId: "sched-1", limit: 5 },
@@ -1163,6 +1172,12 @@ function createFakeScheduleController(
         webhookFormat: "feishu",
         desktop: { attempted: true, ok: true },
         webhook: { attempted: true, ok: true },
+      }),
+    revealHostApp: () =>
+      record("revealHostApp", {
+        ok: true,
+        revealed: true,
+        appPath: "/Users/demo/Library/Application Support/Roll/Roll Server.app",
       }),
   };
   return { controller: { ...base, ...overrides }, calls, requests };

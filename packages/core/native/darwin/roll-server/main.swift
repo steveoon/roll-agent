@@ -1,8 +1,10 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import CoreServices
 import Darwin
 import Foundation
+import ScreenCaptureKit
 import Security
 
 struct PermissionSnapshot: Codable {
@@ -10,6 +12,7 @@ struct PermissionSnapshot: Codable {
   let osMajorVersion: Int
   let bundleId: String
   let displayName: String
+  let appPath: String?
   let executablePath: String
   let pid: Int32
   let signingMode: String
@@ -160,6 +163,7 @@ private func probePermissions() -> PermissionSnapshot {
     ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
     ?? "Roll Server"
   let executablePath = bundle.executablePath ?? CommandLine.arguments[0]
+  let appPath = bundle.bundlePath.hasSuffix(".app") ? bundle.bundlePath : nil
   let locked = isScreenLocked()
   let ax = probeAccessibility(screenLocked: locked)
   let screenRecording = CGPreflightScreenCaptureAccess() ? "granted" : "denied"
@@ -169,6 +173,7 @@ private func probePermissions() -> PermissionSnapshot {
     osMajorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
     bundleId: bundleId,
     displayName: displayName,
+    appPath: appPath,
     executablePath: executablePath,
     pid: getpid(),
     signingMode: detectSigningMode(),
@@ -180,17 +185,68 @@ private func probePermissions() -> PermissionSnapshot {
   )
 }
 
+private func registerBundleWithLaunchServices() {
+  let bundleUrl = Bundle.main.bundleURL as CFURL
+  _ = LSRegisterURL(bundleUrl, true)
+}
+
+private func ensureAccessoryAppConnectedOnMain() {
+  if Thread.isMainThread {
+    let app = NSApplication.shared
+    _ = app.setActivationPolicy(.accessory)
+    return
+  }
+  DispatchQueue.main.sync {
+    let app = NSApplication.shared
+    _ = app.setActivationPolicy(.accessory)
+  }
+}
+
 private func openSystemSettingsPane(urlString: String) {
   guard let url = URL(string: urlString) else { return }
-  NSWorkspace.shared.open(url)
+  let openBlock = {
+    NSWorkspace.shared.open(url)
+  }
+  if Thread.isMainThread {
+    openBlock()
+  } else {
+    DispatchQueue.main.sync(execute: openBlock)
+  }
+}
+
+/// Triggers ScreenCaptureKit shareable-content enumeration briefly so macOS 14-26 tccd
+/// reliably registers this bundle in the "Screen & System Audio Recording" list even when
+/// CGRequestScreenCaptureAccess() alone is silent for background LaunchAgent apps.
+private func triggerScreenCaptureTccRegistration(waitSeconds: TimeInterval = 0.6) {
+  let semaphore = DispatchSemaphore(value: 0)
+  SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { _, _ in
+    semaphore.signal()
+  }
+  if Thread.isMainThread {
+    let deadline = Date().addingTimeInterval(waitSeconds)
+    while semaphore.wait(timeout: .now()) != .success && Date() < deadline {
+      _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+    }
+  } else {
+    _ = semaphore.wait(timeout: .now() + waitSeconds)
+  }
 }
 
 private func requestPermission(_ permission: String, openSettings: Bool) -> Bool {
   switch permission {
   case "accessibility":
-    let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-    let options = [key: true] as CFDictionary
-    _ = AXIsProcessTrustedWithOptions(options)
+    registerBundleWithLaunchServices()
+    ensureAccessoryAppConnectedOnMain()
+    let promptBlock = {
+      let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+      let options = [key: true] as CFDictionary
+      _ = AXIsProcessTrustedWithOptions(options)
+    }
+    if Thread.isMainThread {
+      promptBlock()
+    } else {
+      DispatchQueue.main.sync(execute: promptBlock)
+    }
     if openSettings {
       openSystemSettingsPane(
         urlString: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
@@ -198,7 +254,17 @@ private func requestPermission(_ permission: String, openSettings: Bool) -> Bool
     }
     return true
   case "screen-recording":
-    _ = CGRequestScreenCaptureAccess()
+    registerBundleWithLaunchServices()
+    ensureAccessoryAppConnectedOnMain()
+    let requestCg = {
+      _ = CGRequestScreenCaptureAccess()
+    }
+    if Thread.isMainThread {
+      requestCg()
+    } else {
+      DispatchQueue.main.sync(execute: requestCg)
+    }
+    triggerScreenCaptureTccRegistration(waitSeconds: 0.6)
     if openSettings {
       openSystemSettingsPane(
         urlString: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
@@ -328,19 +394,16 @@ private func handleControlClient(clientFd: Int32) {
   case "request":
     let target = req.permission ?? ""
     let openSettings = req.openSettings ?? false
-    let result: (ok: Bool, snapshot: PermissionSnapshot?) = DispatchQueue.main.sync {
-      guard requestPermission(target, openSettings: openSettings) else {
-        return (false, nil)
+    if requestPermission(target, openSettings: openSettings) {
+      let snapshot: PermissionSnapshot = DispatchQueue.main.sync {
+        probePermissions()
       }
-      return (true, probePermissions())
-    }
-    if result.ok {
       response = ControlResponse(
         ok: true,
         pid: getpid(),
         bundleId: Bundle.main.bundleIdentifier ?? "com.roll-agent.server",
         requested: target,
-        permissions: result.snapshot,
+        permissions: snapshot,
         error: nil
       )
     } else {
@@ -464,6 +527,8 @@ private func runSupervise(controlSocket: String?, childArgs: [String]) -> Int32 
     fputs("RollServer: missing child command after --\n", stderr)
     return 2
   }
+
+  registerBundleWithLaunchServices()
 
   let server: ControlSocketServer? = controlSocket.map { ControlSocketServer(path: $0) }
   if let server = server {

@@ -3675,7 +3675,70 @@ kbd,
   line-height: 1.5;
 }
 
+.schedule-permissions-path-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.schedule-permissions-path {
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: var(--font-xs);
+  overflow-wrap: anywhere;
+}
+
+.schedule-permissions-copy-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex: 0 0 auto;
+}
+
+.schedule-permissions-copy-btn {
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 2px 8px;
+  font-size: var(--font-xs);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.schedule-permissions-copy-btn[data-copied] {
+  color: var(--green);
+  border-color: rgb(0 255 102 / 32%);
+}
+
+.schedule-permissions-copy-btn[data-failed] {
+  color: var(--error-fg);
+  border-color: rgb(255 94 0 / 40%);
+}
+
+.schedule-permissions-copy-status {
+  color: var(--fg-muted);
+  font-family: var(--mono);
+  font-size: var(--font-xs);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.schedule-permissions-copy-status.is-copied {
+  color: var(--green);
+  opacity: 1;
+}
+
+.schedule-permissions-copy-status.is-failed {
+  color: var(--error-fg);
+  opacity: 1;
+}
+
 .schedule-permissions-guide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
   margin: var(--space-md) 0 0;
   padding: var(--space-sm) var(--space-md);
   color: var(--fg-muted);
@@ -3686,13 +3749,37 @@ kbd,
   line-height: 1.6;
 }
 
+.schedule-permissions-guide p {
+  margin: 0;
+}
+
 .schedule-permissions-guide strong {
   color: var(--fg);
   font-family: var(--mono);
 }
 
+.schedule-permissions-guide kbd {
+  display: inline-block;
+  margin: 0 1px;
+  padding: 0 4px;
+  color: var(--fg);
+  background: rgb(255 255 255 / 7%);
+  border: 1px solid var(--border-glow);
+  border-radius: var(--radius-xs);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .schedule-permissions-copy-status {
+    transition: none;
+  }
+}
+
 @media (pointer: coarse) {
-  .schedule-permissions-toggle {
+  .schedule-permissions-toggle,
+  .schedule-permissions-copy-btn {
     min-height: 44px;
   }
 }

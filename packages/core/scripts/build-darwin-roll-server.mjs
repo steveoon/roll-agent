@@ -206,6 +206,10 @@ async function compileRollServerBundle(targetAppDir, options = {}) {
       "-framework",
       "CoreGraphics",
       "-framework",
+      "CoreServices",
+      "-framework",
+      "ScreenCaptureKit",
+      "-framework",
       "Security",
       sourceFile,
     ];

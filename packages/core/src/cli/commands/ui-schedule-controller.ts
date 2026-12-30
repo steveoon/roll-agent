@@ -6,9 +6,15 @@ import { auditScheduledServicePlaceholders } from "../../config/placeholder-audi
 import { computeAuthorityDigest } from "../../scheduler-host/authority.ts";
 import { inspectDaemon } from "../../scheduler-host/daemon-record.ts";
 import { executeScheduledApproval } from "../../scheduler-host/execute-approval.ts";
-import { requestMacOsHostPermission } from "../../scheduler-host/macos-server-host.ts";
+import {
+  requestMacOsHostPermission,
+  resolveInstalledRollServerApp,
+  resolveRollServerAppDir,
+  revealRollServerInFinder,
+  syncInstalledRollServerApp,
+} from "../../scheduler-host/macos-server-host.ts";
 import { sendTestApprovalNotification } from "../../scheduler-host/notifications.ts";
-import { createSchedulerPaths } from "../../scheduler-host/paths.ts";
+import { createSchedulerPaths, installedRollServerAppPath } from "../../scheduler-host/paths.ts";
 import {
   SCHEDULER_SERVICE_RESTART_ACTIONS,
   planSchedulerServiceRestart,
@@ -142,6 +148,18 @@ export async function createDefaultScheduleController(
           controlSocketPath: paths.controlSocketPath,
           ...(installedAppExecutablePath !== undefined ? { installedAppExecutablePath } : {}),
         });
+      },
+      revealHostApp: async () => {
+        const state = inspectSchedulerServiceState(schedulerServiceStatePath());
+        const recordedExecutable =
+          state.status === "valid" ? state.state.binary?.hostAppPath : undefined;
+        const appPath =
+          resolveRollServerAppDir(recordedExecutable) ??
+          resolveInstalledRollServerApp()?.appDir ??
+          syncInstalledRollServerApp()?.appDir ??
+          installedRollServerAppPath();
+        const revealed = await revealRollServerInFinder(appPath);
+        return { revealed, appPath };
       },
     },
     authorityDigestFor: (_cwd, schedule) =>
