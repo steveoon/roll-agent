@@ -1,5 +1,16 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -62,6 +73,96 @@ test("syncInstalledRollServerApp 幂等同步并在摘要一致时跳过覆盖",
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test(
+  "同步修复旧包的 0644 宿主，摘要相同时原地修复，不改包内文件或已可执行副本",
+  { skip: process.platform === "win32" },
+  () => {
+    const base = mkdtempSync(join(tmpdir(), "roll-server-mode-"));
+    try {
+      const srcApp = createFakeRollServerBundle(base);
+      const source = rollServerExecutablePath(srcApp);
+      const options = {
+        homeDir: join(base, "home"),
+        env: { ROLL_SERVER_APP_PATH: srcApp },
+        platform: "darwin",
+      } as const;
+      chmodSync(source, 0o644);
+      const first = syncInstalledRollServerApp(options);
+      assert.ok(first);
+      const target = first.executablePath;
+      assert.equal(statSync(target).mode & 0o777, 0o755);
+      accessSync(target, constants.X_OK);
+      const inode = statSync(target).ino;
+
+      chmodSync(target, 0o644);
+      const repaired = syncInstalledRollServerApp(options);
+      assert.equal(repaired?.updated, false);
+      assert.equal(statSync(target).ino, inode);
+      assert.equal(statSync(target).mode & 0o777, 0o755);
+      accessSync(target, constants.X_OK);
+      assert.equal(statSync(source).mode & 0o777, 0o644);
+
+      chmodSync(target, 0o700);
+      syncInstalledRollServerApp(options);
+      assert.equal(statSync(target).mode & 0o777, 0o700);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "新宿主无法安全设置执行权限时保留原副本，不跟随符号链接修改外部文件",
+  { skip: process.platform === "win32" },
+  () => {
+    const base = mkdtempSync(join(tmpdir(), "roll-server-stage-"));
+    try {
+      const srcApp = createFakeRollServerBundle(base);
+      const options = {
+        homeDir: join(base, "home"),
+        env: { ROLL_SERVER_APP_PATH: srcApp },
+        platform: "darwin",
+      } as const;
+      const first = syncInstalledRollServerApp(options);
+      assert.ok(first);
+      const external = join(base, "external");
+      writeFileSync(external, "other-binary", { mode: 0o644 });
+      const source = rollServerExecutablePath(srcApp);
+      rmSync(source);
+      symlinkSync(external, source);
+      assert.throws(() => syncInstalledRollServerApp(options), /RollServer.*普通文件/u);
+      assert.equal(computeRollServerBundleDigest(first.appDir), first.digest);
+      assert.throws(() => accessSync(external, constants.X_OK), { code: "EACCES" });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "权限探针只读报告不可执行的旧副本并提示保留设置重启",
+  { skip: process.platform === "win32" },
+  async () => {
+    const base = mkdtempSync(join(tmpdir(), "roll-server-probe-mode-"));
+    try {
+      const executable = rollServerExecutablePath(createFakeRollServerBundle(base));
+      chmodSync(executable, 0o644);
+      const result = await probeMacOsHostPermissions({
+        platform: "darwin",
+        installedAppExecutablePath: executable,
+      });
+      assert.equal(result?.source, "unavailable");
+      assert.match(
+        result.error ?? "",
+        /执行权限.*roll schedule service restart --installed-settings/u,
+      );
+      assert.equal(statSync(executable).mode & 0o777, 0o644);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  },
+);
 
 test("非 macOS 平台 resolveBundledRollServerApp 返回 undefined", () => {
   assert.equal(resolveBundledRollServerApp({ platform: "linux" }), undefined);

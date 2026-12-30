@@ -62,6 +62,9 @@
   },
   "publishConfig": {
     "access": "public",
+    "executableFiles": [
+      "dist/native/darwin/Roll Server.app/Contents/MacOS/RollServer"
+    ],
     "exports": {
       ".": {
         "types": "./dist/cli/index.d.ts",
