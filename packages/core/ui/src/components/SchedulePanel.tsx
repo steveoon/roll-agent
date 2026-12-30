@@ -568,12 +568,19 @@ function HostPermissionsCard({
   onRequest,
   onRestartService,
 }: HostPermissionsCardProps) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const ready = permissions.readyForDesktopAutomation;
+  const showDetails = !ready || detailsOpen;
+  const overallTone = ready ? "ok" : "warn";
+  const phaseLabel = ready ? "全部就绪" : polling ? "等待授权生效中…" : "需要配置";
+
   const axTone =
     permissions.accessibility === "full"
       ? "ok"
       : permissions.accessibility === "partial"
         ? "warn"
         : "error";
+  const axDotTone = permissions.accessibility === "full" ? "ok" : "warn";
   const axLabel =
     permissions.accessibility === "full"
       ? "完整已授权"
@@ -581,55 +588,88 @@ function HostPermissionsCard({
         ? "仅部分 App（需改为完整）"
         : "未授权";
   const screenTone = permissions.screenRecording === "granted" ? "ok" : "error";
+  const screenDotTone = permissions.screenRecording === "granted" ? "ok" : "warn";
   const screenLabel = permissions.screenRecording === "granted" ? "已授权" : "未授权";
+  const sourceLabel =
+    permissions.source === "live-socket"
+      ? "运行中的后台 Roll Server 实时探针"
+      : permissions.source === "standalone-probe"
+        ? "Roll Server 独立探针（后台服务未运行）"
+        : (permissions.error ?? "不可用");
 
   return (
-    <article className="companion-card" aria-labelledby="schedule-permissions-title">
-      <div className="panel-heading-row">
-        <div>
-          <p className="eyebrow">MACOS HOST PERMISSIONS</p>
-          <h3 id="schedule-permissions-title">后台系统权限（{permissions.displayName}）</h3>
+    <article
+      className={`companion-status-card schedule-permissions-card${ready ? "" : " is-attention"}`}
+      aria-labelledby="schedule-permissions-title"
+    >
+      <div className="companion-status-topline schedule-permissions-topline">
+        <span className={`status-dot ${overallTone}`} aria-hidden="true" />
+        <div className="schedule-permissions-heading">
+          <h3 id="schedule-permissions-title" className="schedule-permissions-title">
+            后台系统权限
+          </h3>
+          {ready && !showDetails && (
+            <span className="schedule-permissions-summary">
+              {permissions.displayName} · 辅助功能与录屏已授权
+            </span>
+          )}
         </div>
-        <span className={`schedule-pill ${permissions.readyForDesktopAutomation ? "ok" : "warn"}`}>
-          {permissions.readyForDesktopAutomation
-            ? "全部就绪"
-            : polling
-              ? "等待授权生效中…"
-              : "需要配置"}
-        </span>
+        <div className="schedule-permissions-topline-end">
+          {ready && (
+            <button
+              type="button"
+              className="text-button schedule-approval-detail-toggle schedule-permissions-toggle"
+              aria-expanded={showDetails}
+              aria-controls="schedule-permissions-details"
+              onClick={() => setDetailsOpen((prev) => !prev)}
+            >
+              <span aria-hidden="true">{showDetails ? "▾" : "▸"}</span>
+              {showDetails ? "收起详情" : "查看详情"}
+            </button>
+          )}
+          <span
+            className={`companion-phase ${overallTone}`}
+            role={polling ? "status" : undefined}
+            aria-live={polling ? "polite" : undefined}
+          >
+            {phaseLabel}
+          </span>
+        </div>
       </div>
-      <div className="companion-meta">
-        <span>权限主体</span>
-        <code>
-          {permissions.displayName} ({permissions.bundleId})
-        </code>
-        <span>辅助功能</span>
-        <code>
-          <span className={`schedule-pill ${axTone}`}>{axLabel}</span>
-          {permissions.accessibilityDetail ? ` ${permissions.accessibilityDetail}` : ""}
-        </code>
-        <span>录屏与系统录音</span>
-        <code>
-          <span className={`schedule-pill ${screenTone}`}>{screenLabel}</span>
-        </code>
-        <span>探测来源</span>
-        <code>
-          {permissions.source === "live-socket"
-            ? "运行中的后台 Roll Server 实时探针"
-            : permissions.source === "standalone-probe"
-              ? "Roll Server 独立探针（后台服务未运行）"
-              : (permissions.error ?? "不可用")}
-        </code>
-      </div>
-      {!permissions.readyForDesktopAutomation && (
+      {showDetails && (
+        <div id="schedule-permissions-details" className="companion-status-grid">
+          <span>权限主体</span>
+          <code>
+            {permissions.displayName} ({permissions.bundleId})
+          </code>
+          <span>辅助功能</span>
+          <code className="schedule-permissions-cell">
+            <span className={`schedule-permissions-value ${axTone}`}>
+              <span className={`status-dot ${axDotTone}`} aria-hidden="true" />
+              <span>{axLabel}</span>
+            </span>
+            {permissions.accessibilityDetail ? (
+              <span className="schedule-permissions-detail">{permissions.accessibilityDetail}</span>
+            ) : null}
+          </code>
+          <span>录屏与录音</span>
+          <code className="schedule-permissions-cell">
+            <span className={`schedule-permissions-value ${screenTone}`}>
+              <span className={`status-dot ${screenDotTone}`} aria-hidden="true" />
+              <span>{screenLabel}</span>
+            </span>
+          </code>
+          <span>探测来源</span>
+          <code>{sourceLabel}</code>
+        </div>
+      )}
+      {!ready && (
         <>
           {permissions.accessibility !== "full" && (permissions.osMajorVersion ?? 0) >= 27 && (
-            <p className="empty-inline">
-              <small>
-                macOS 27「系统与 App 保护覆盖」主列表仅展示已授权
-                App：点击下方按钮打开设置后，点左下角 「+」→ 在弹出菜单直接选{" "}
-                <strong>Roll Server</strong> → 选择「控制整台 Mac 和所有 App」确认即可。
-              </small>
+            <p className="schedule-permissions-guide">
+              macOS 27「系统与 App 保护覆盖」主列表仅展示已授权
+              App：点击下方按钮打开设置后，点左下角 「+」→ 在弹出菜单直接选{" "}
+              <strong>Roll Server</strong> → 选择「控制整台 Mac 和所有 App」确认即可。
             </p>
           )}
           <div className="companion-actions schedule-service-actions">
@@ -659,7 +699,7 @@ function HostPermissionsCard({
                 授权录屏（打开设置）
               </button>
             )}
-            {serviceInstalled && !permissions.readyForDesktopAutomation && (
+            {serviceInstalled && (
               <button
                 type="button"
                 className="secondary-button"
@@ -668,7 +708,7 @@ function HostPermissionsCard({
                   onRestartService().catch(() => undefined);
                 }}
               >
-                我已授权，重启 Roll Server 生效并复检
+                我已授权，重启服务复检
               </button>
             )}
           </div>

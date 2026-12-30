@@ -38,9 +38,13 @@
   中途崩溃时保留动作成功并将续跑标为 `failed`。桌面 / Webhook 通知（待确认与完成通知）均严格脱敏，不外发模型正文 `outputExcerpt`、完整命令或原始工具入参，普通
   `roll chat --json` 保持原有摘要契约不输出原始工具入参，仅本机审批详情/放行确认预览展示格式化原
   样参数。
-- 定时任务执行策略与 macOS 后台宿主约定：
+- 定时任务执行策略与后台宿主约定：
   - macOS 用户服务（LaunchAgent）默认通过开源原生宿主 `Roll Server.app`（`com.roll-agent.server`，原子同步至 `~/Library/Application Support/Roll/Roll Server.app`）以 `--supervise --control-socket <sock> -- <node> ...` 启动调度 daemon，保持 `Roll Server.app` 为整棵后代进程树的 macOS TCC Responsible Process；旧版裸 `node` LaunchAgent 自动识别为 `outdated` 并在 `service restart`/`install` 时平滑升级。控制面 socket（`0700` 目录 + `0600` + `getpeereid` 校验同 UID）仅提供真实后台进程的 `probe`/`request` 权限探测与引导注册。
-  - `schedule setup` 升级或刷新权限时用已安装服务的控制通道和重启设置，保留账本目录、并发数与保留策略。独立探针只供诊断。
+  - Windows 计划任务沿用当前用户的 `InteractiveToken`。安装和重启时，Core 在停止旧服务之前将包内对应架构的宿主原子写入 `~/.roll-agent/scheduler/server/Roll Server-<SHA-256 前 16 位>.exe`。服务记录保存独立路径和完整摘要。相同内容复用同一副本，握手和 `installed` 记录写入成功后才清理旧副本。只读状态检查不会安装或清理文件。旧的直接启动 Node、直接指向包目录和摘要变化会提示 `restart --installed-settings`。
+  - 宿主只接受文件名为 `node.exe` 的目标。计划任务使用 `--retry-ms=60000 --log-file <scheduler.log> -- <node.exe> ...`。宿主以 `CREATE_NO_WINDOW` 启动 Node，用句柄白名单将标准输入接到 `NUL`、标准输出和错误追加到同一份日志。Node 初始化前的错误也能落盘。创建进程时即关联 Job Object，仅回收 daemon，独立 exec 仍按账本处理。
+  - Windows 11 实测计划任务未对所有非零退出自动重启，宿主因此每分钟重试一次，最多 3 次，最终透传退出码。`schtasks /End` 返回时旧进程可能尚未退出，卸载和回滚最多等 5 秒取得 daemon 锁，再清理账本和任务。
+  - `roll update` 成功自更新后用 `service restart --installed-settings` 沿用已安装的账本目录、并发上限和保留策略。手动重启默认应用当前配置。
+  - Windows 的 `schedule setup` 和 `schedule service status` 检查宿主文件、提示登录和 UAC/UIPI 限制。macOS 的 `schedule setup` 升级或刷新权限时用已安装服务的控制通道和重启设置，保留账本目录、并发数与保留策略。独立探针只供诊断。
   - 单轮执行中若检测到未恢复的系统权限阻断（如 `perm_denied` / `ax_error -25211` / `desktop_status` 报告受限），以 `terminal: true, failureKind: "permission_denied"` 结算。自动调度被暂停时发送一次脱敏权限告警。
   - `desktop_batch` 在外层调用成功时也可能包含失败。仅从失败步骤的 `error` 和收尾的 `observeError` 判断权限错误。单步和批量按同一 Agent 的对应操作判断恢复，成功列窗不能清除观察失败。
   - 任务授权只处理原策略要求确认的操作。内建写入和编辑工具通过 `fileWriteBaseline.admittedExternal` 标识工作区外写入，这类写入不能凭工具名免确认。

@@ -40,6 +40,7 @@ export function runRg(
       [...args],
       {
         cwd,
+        windowsHide: true,
         env: stripDesktopBrowserBridgeEnv(process.env),
         timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         maxBuffer: maxOutputBytes * 2,

@@ -1,6 +1,7 @@
 import type { SchedulerServiceBinary } from "./service-state.ts";
 
-export const SCHEDULER_SERVICE_RESTART_COMMAND = "roll schedule service restart";
+export const SCHEDULER_SERVICE_RESTART_COMMAND =
+  "roll schedule service restart --installed-settings";
 
 export const SCHEDULER_SERVICE_BINARY_STATUSES = {
   unknown: "unknown",
@@ -51,11 +52,14 @@ export function describeSchedulerServiceBinary(
     ...(hostAppExists === undefined ? {} : { hostAppExists }),
     versionMismatch,
   };
+  const windowsHost = current.hostAppPath?.toLowerCase().endsWith(".exe");
   if (hostAppExists === false) {
     return {
       ...base,
       status: SCHEDULER_SERVICE_BINARY_STATUSES.broken,
-      reason: `服务定义指向的 Roll Server 宿主已不存在：${recorded.hostAppPath ?? ""}；执行 ${SCHEDULER_SERVICE_RESTART_COMMAND} 重新安装托管`,
+      reason: windowsHost
+        ? `未找到已安装的 Roll Server 宿主 ${recorded.hostAppPath ?? ""}，可能已被 Windows Defender 或其他安全软件隔离。请检查保护历史记录，执行 ${SCHEDULER_SERVICE_RESTART_COMMAND} 重新安装宿主。`
+        : `服务定义指向的 Roll Server 宿主已不存在：${recorded.hostAppPath ?? ""}；执行 ${SCHEDULER_SERVICE_RESTART_COMMAND} 重新安装托管`,
     };
   }
   if (!commandExists) {
@@ -70,6 +74,19 @@ export function describeSchedulerServiceBinary(
       ...base,
       status: SCHEDULER_SERVICE_BINARY_STATUSES.broken,
       reason: `服务定义指向的 roll 入口已不存在：${recorded.cliEntrypoint}（daemon 无法被服务管理器启动）；执行 ${SCHEDULER_SERVICE_RESTART_COMMAND} 用当前入口 ${current.cliEntrypoint} 重装`,
+    };
+  }
+  if (windowsHost && recorded.hostAppPath !== current.hostAppPath) {
+    const reason =
+      recorded.hostAppPath === undefined
+        ? "当前调度服务直接启动 node"
+        : !recorded.hostAppDigest
+          ? "旧计划任务直接使用包目录中的 Roll Server.exe"
+          : "Roll Server.exe 宿主已更新";
+    return {
+      ...base,
+      status: SCHEDULER_SERVICE_BINARY_STATUSES.outdated,
+      reason: `${reason}，执行 ${SCHEDULER_SERVICE_RESTART_COMMAND} 切换到用户目录中的 Roll Server.exe`,
     };
   }
   if (versionMismatch) {
@@ -108,7 +125,7 @@ export function describeSchedulerServiceBinary(
     return {
       ...base,
       status: SCHEDULER_SERVICE_BINARY_STATUSES.outdated,
-      reason: `Roll Server.app 宿主版本已更新；执行 ${SCHEDULER_SERVICE_RESTART_COMMAND} 切换服务宿主`,
+      reason: `Roll Server 宿主版本已更新，执行 ${SCHEDULER_SERVICE_RESTART_COMMAND} 切换服务宿主`,
     };
   }
   return { ...base, status: SCHEDULER_SERVICE_BINARY_STATUSES.current, reason: undefined };

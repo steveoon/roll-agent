@@ -6,6 +6,8 @@ import {
   reconcileSchedulerServiceAfterUpdate,
 } from "./update-scheduler-service.ts";
 
+const retryCommand = "roll schedule service restart --installed-settings";
+
 function run(overrides: { exitCode?: number | null; stdout?: string; stderr?: string } = {}) {
   return async () => ({
     exitCode: overrides.exitCode ?? 0,
@@ -29,7 +31,20 @@ test("update scheduler reconcile：live invocation 只延后并带上子进程�
   );
   assert.deepEqual(result, {
     outcome: SCHEDULER_UPDATE_RECONCILE_OUTCOMES.deferred,
-    reason: "2 live",
+    reason: `2 live。空闲后执行 ${retryCommand}`,
+  });
+});
+
+test("子进程未返回延后原因时，仍提示占用数和沿用已安装设置的重启命令", async () => {
+  const result = await reconcileSchedulerServiceAfterUpdate(
+    run({
+      exitCode: 1,
+      stdout: JSON.stringify({ action: "refuse-live-runs", liveInvocations: 3 }),
+    }),
+  );
+  assert.deepEqual(result, {
+    outcome: SCHEDULER_UPDATE_RECONCILE_OUTCOMES.deferred,
+    reason: `3 个 invocation 仍在占用。空闲后执行 ${retryCommand}`,
   });
 });
 
@@ -46,17 +61,22 @@ test("update scheduler reconcile：spawn 失败、输出不可解析或退出码
   });
   assert.deepEqual(spawnFailed, {
     outcome: SCHEDULER_UPDATE_RECONCILE_OUTCOMES.failed,
-    error: "spawn ENOENT",
+    error: `spawn ENOENT。请手动执行 ${retryCommand}`,
   });
   const garbage = await reconcileSchedulerServiceAfterUpdate(
     run({ exitCode: 1, stdout: "", stderr: "✗ boom" }),
   );
-  assert.equal(garbage.outcome, SCHEDULER_UPDATE_RECONCILE_OUTCOMES.failed);
-  assert.match(garbage.outcome === "failed" ? garbage.error : "", /boom/u);
+  assert.deepEqual(garbage, {
+    outcome: SCHEDULER_UPDATE_RECONCILE_OUTCOMES.failed,
+    error: `重启命令未返回可解析结果（退出码 1）：✗ boom。请手动执行 ${retryCommand}`,
+  });
   const restartedButFailed = await reconcileSchedulerServiceAfterUpdate(
     run({ exitCode: 1, stderr: "install failed" }),
   );
-  assert.equal(restartedButFailed.outcome, SCHEDULER_UPDATE_RECONCILE_OUTCOMES.failed);
+  assert.deepEqual(restartedButFailed, {
+    outcome: SCHEDULER_UPDATE_RECONCILE_OUTCOMES.failed,
+    error: `重启命令退出码 1：install failed。请手动执行 ${retryCommand}`,
+  });
 });
 
 test("parseSchedulerServiceRestartOutput 只接受 restart 命令的 --json 形状", () => {

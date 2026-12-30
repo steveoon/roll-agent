@@ -1,5 +1,6 @@
 import {
   MANAGED_AGENT_RUNTIME_RETENTIONS,
+  matchesBrowserConfig,
   promoteManagedAgentRuntimeToPersistent,
   readVerifiedManagedAgentRuntime,
   sameManagedAgentRuntimeIdentity,
@@ -10,6 +11,7 @@ import {
 } from "./process-manager.ts";
 import {
   acquireAgentLifecycleLockWithRetry,
+  AgentBrowserConfigConflictError,
   AgentUsageBusyError,
   AgentUsageLeaseStateError,
   inspectAgentUsage,
@@ -131,7 +133,7 @@ export async function prepareAgentStartAttempt(
   let spawnedRuntimeIdentity: ManagedAgentRuntimeIdentity | undefined;
 
   try {
-    if (runtime !== undefined) {
+    if (runtime !== undefined && matchesBrowserConfig(agent.skill.name, runtime, env)) {
       if (
         !collaborators.promoteRuntime(dataDir, agent.skill.name, {
           lifecycleLock,
@@ -156,7 +158,14 @@ export async function prepareAgentStartAttempt(
 
     const usage = await collaborators.inspectUsage(agent, dataDir, { lifecycleLock });
     if (usage.blockers.length > 0) {
+      if (runtime !== undefined) throw new AgentBrowserConfigConflictError(agent.skill.name, true);
       throw new AgentUsageBusyError(agent.skill.name, usage.blockers);
+    }
+    if (runtime !== undefined) {
+      await collaborators.stopGracefully(dataDir, agent.skill.name, {
+        expectedIdentity: runtime.identity,
+        lifecycleLock,
+      });
     }
 
     store.updateStatus(agent.skill.name, "starting");
@@ -217,7 +226,9 @@ export async function prepareAgentStartForCommand(
       lifecycleLock.release();
     }
   } catch (error) {
-    if (!(error instanceof AgentUsageBusyError)) {
+    if (
+      !(error instanceof AgentUsageBusyError || error instanceof AgentBrowserConfigConflictError)
+    ) {
       try {
         store.updateStatus(agent.skill.name, "error");
       } catch (statusError) {

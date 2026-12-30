@@ -689,9 +689,7 @@ export async function activateInstallerDistribution(
       if (result.outcome === SCHEDULER_UPDATE_RECONCILE_OUTCOMES.deferred) {
         warn(`roll schedule daemon 用户服务仍在运行旧版本：${result.reason}`);
       } else if (result.outcome === SCHEDULER_UPDATE_RECONCILE_OUTCOMES.failed) {
-        warn(
-          `roll schedule daemon 用户服务自动重启失败：${result.error}；请手动执行 roll schedule service restart`,
-        );
+        warn(`roll schedule daemon 用户服务自动重启失败：${result.error}`);
       }
       await reportCompanionServiceAfterUpdate(warn);
     });
@@ -1260,9 +1258,7 @@ export default defineCommand({
               break;
             case SCHEDULER_UPDATE_RECONCILE_OUTCOMES.failed:
               schedulerReconcileFailed = true;
-              log.warn(
-                `roll schedule daemon 用户服务自动重启失败：${schedulerResult.error}；请手动执行 roll schedule service restart`,
-              );
+              log.warn(`roll schedule daemon 用户服务自动重启失败：${schedulerResult.error}`);
               break;
             case SCHEDULER_UPDATE_RECONCILE_OUTCOMES.notInstalled:
               break;
@@ -1412,6 +1408,7 @@ function runSchedulerServiceRestartInFreshProcess(): Promise<SchedulerServiceRes
         "schedule",
         "service",
         "restart",
+        "--installed-settings",
         "--json",
       ],
       { timeout: 180_000, maxBuffer: 4 * 1024 * 1024 },

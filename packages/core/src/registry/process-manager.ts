@@ -35,6 +35,7 @@ import {
   stripHostAuthBridgeEnv,
 } from "../auth/roll/host-bridge.ts";
 import { hasUnresolvedEnvPlaceholder } from "../config/helpers.ts";
+import { LEGACY_BROWSER_IDENTITY_ENV_KEYS } from "../config/browser-inspection.ts";
 
 const LEGACY_RUNTIME_SIDECAR_SCHEMA_VERSION = 2 as const;
 const RUNTIME_SIDECAR_SCHEMA_VERSION = 3 as const;
@@ -128,12 +129,14 @@ export interface ManagedAgentRuntimeSidecar extends ManagedAgentRuntimeIdentity 
   readonly retention: ManagedAgentRuntimeRetention;
   readonly endpoint?: string;
   readonly authScope?: string;
+  readonly browserConfigDigest?: string;
 }
 
 export interface VerifiedManagedAgentRuntime {
   readonly identity: ManagedAgentRuntimeIdentity;
   readonly retention: ManagedAgentRuntimeRetention;
   readonly authScope?: string;
+  readonly browserConfigDigest?: string;
 }
 
 export interface ManagedAgentRuntimeIssue {
@@ -227,6 +230,40 @@ export function getRollCoreVersion(): string {
   }
 }
 
+// The browser pool is built once at startup. Its default, instance order and per-instance
+// profiles all matter, but CDP URLs and profile paths must stay out of the sidecar.
+export function browserConfigDigest(env: NodeJS.ProcessEnv): string {
+  const raw = env["BROWSER_INSTANCES_JSON"];
+  if (raw !== undefined) {
+    let config: unknown;
+    try {
+      config = JSON.parse(raw);
+    } catch {
+      throw new Error("BROWSER_INSTANCES_JSON 不是有效的 JSON，无法确认浏览器实例配置。");
+    }
+    const instances = isRecordObject(config) ? config["instances"] : undefined;
+    if (isRecordObject(instances) && Object.keys(instances).length > 0) {
+      return createHash("sha256").update(JSON.stringify(config)).digest("hex");
+    }
+  }
+  // An empty instance map uses the legacy single browser, just like an absent map.
+  const legacyKeys = ["BROWSER_MODE", "BROWSER_CDP_HOST", ...LEGACY_BROWSER_IDENTITY_ENV_KEYS];
+  return createHash("sha256")
+    .update(JSON.stringify(legacyKeys.map((key) => env[key])))
+    .digest("hex");
+}
+
+export function matchesBrowserConfig(
+  agentName: string,
+  runtime: VerifiedManagedAgentRuntime,
+  env: Readonly<Record<string, string>> | undefined,
+): boolean {
+  return (
+    agentName !== BROWSER_USE_AGENT_NAME ||
+    runtime.browserConfigDigest === browserConfigDigest({ ...process.env, ...env })
+  );
+}
+
 export function writeAgentRuntimeSidecar(
   agent: RegisteredAgent,
   dataDir: string,
@@ -234,6 +271,7 @@ export function writeAgentRuntimeSidecar(
   options: {
     readonly retention?: ManagedAgentRuntimeRetention;
     readonly authScope?: string;
+    readonly env?: NodeJS.ProcessEnv;
   } = {},
 ): void {
   const processStartToken = readProcessStartToken(pid);
@@ -259,6 +297,9 @@ export function writeAgentRuntimeSidecar(
     retention: options.retention ?? MANAGED_AGENT_RUNTIME_RETENTIONS.persistent,
     ...(agent.transport.type === "streamable-http" ? { endpoint: agent.transport.endpoint } : {}),
     ...(options.authScope !== undefined ? { authScope: options.authScope } : {}),
+    ...(agent.skill.name === BROWSER_USE_AGENT_NAME
+      ? { browserConfigDigest: browserConfigDigest(options.env ?? process.env) }
+      : {}),
   };
   writeFileSync(sidecarPath, `${JSON.stringify(sidecar, null, 2)}\n`, "utf-8");
 }
@@ -659,6 +700,7 @@ function startAgentUnlocked(
     writeFileSync(pidFile, String(child.pid), "utf-8");
     writeAgentRuntimeSidecar(agent, dataDir, child.pid, {
       retention,
+      env: invocation.env,
       ...(effectiveAuthScope !== undefined ? { authScope: effectiveAuthScope } : {}),
     });
   } catch (err) {
@@ -831,6 +873,9 @@ export function readVerifiedManagedAgentRuntime(
     identity,
     retention: sidecar.retention,
     ...(sidecar.authScope !== undefined ? { authScope: sidecar.authScope } : {}),
+    ...(sidecar.browserConfigDigest !== undefined
+      ? { browserConfigDigest: sidecar.browserConfigDigest }
+      : {}),
   };
 }
 
@@ -1243,6 +1288,9 @@ function parseManagedAgentRuntimeSidecar(value: unknown): ManagedAgentRuntimeSid
     retention,
     ...(typeof value.endpoint === "string" ? { endpoint: value.endpoint } : {}),
     ...(typeof value.authScope === "string" ? { authScope: value.authScope } : {}),
+    ...(typeof value.browserConfigDigest === "string"
+      ? { browserConfigDigest: value.browserConfigDigest }
+      : {}),
   };
 }
 

@@ -17,6 +17,7 @@ import {
   type CompanionServiceController,
   type ServicePlanIdentity,
 } from "../companion-host/service.ts";
+import { windowsServerArguments } from "../execution-environment/windows-server-host.ts";
 import { expandTilde } from "../config/loader.ts";
 import { schedulerConfigSchema, type SchedulerRetentionConfig } from "../config/schema.ts";
 import { AgentLifecycleBusyError, acquireAgentLifecycleLock } from "../registry/process-manager.ts";
@@ -39,6 +40,7 @@ export interface SchedulerServiceSettings {
   readonly retention?: SchedulerRetentionConfig;
   readonly generation?: string;
   readonly macOsHostExecutable?: string;
+  readonly windowsHostExecutable?: string;
 }
 
 export interface SchedulerServiceInstallSettings {
@@ -49,23 +51,25 @@ export interface SchedulerServiceInstallSettings {
 
 const SCHEDULER_SERVICE_MANAGEMENT_LOCK_NAME = `${String.fromCharCode(0)}roll-scheduler-service-management`;
 
-function acquireSchedulerLock(
+const WINDOWS_STOP_TIMEOUT_MS = 5_000;
+const WINDOWS_STOP_POLL_MS = 100;
+
+async function acquireSchedulerLock(
   dataDir: string,
   lockName: string,
   busyMessage: string,
-): ReturnType<typeof acquireAgentLifecycleLock> {
-  try {
-    return acquireAgentLifecycleLock(dataDir, lockName);
-  } catch (error) {
-    if (error instanceof AgentLifecycleBusyError) {
-      throw new Error(busyMessage);
+  timeoutMs = 0,
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try {
+      return acquireAgentLifecycleLock(dataDir, lockName);
+    } catch (error) {
+      if (!(error instanceof AgentLifecycleBusyError)) throw error;
+      if (Date.now() >= deadline) throw new Error(busyMessage);
+      await new Promise((resolve) => setTimeout(resolve, WINDOWS_STOP_POLL_MS));
     }
-    throw error;
   }
-}
-
-function daemonFenceBusyMessage(dataDir: string, taskRetained: boolean): string {
-  return `已有 roll schedule daemon 在 ${dataDir} 运行${taskRetained ? "，Scheduled Task 已保留为 disabled" : ""}；先停止该 daemon（roll schedule status 可查看）再重试`;
 }
 
 export function defaultSchedulerServiceSettings(): SchedulerServiceInstallSettings {
@@ -81,7 +85,7 @@ export async function withSchedulerServiceManagementLock<T>(
   work: () => Promise<T>,
   homeDir: string = homedir(),
 ): Promise<T> {
-  const lock = acquireSchedulerLock(
+  const lock = await acquireSchedulerLock(
     resolve(homeDir, ".roll-agent"),
     SCHEDULER_SERVICE_MANAGEMENT_LOCK_NAME,
     "另一个 roll schedule service install / uninstall / restart / update 正在执行，请稍后重试",
@@ -119,17 +123,19 @@ export function schedulerServiceIdentity(
         ]),
     ...(settings.generation === undefined ? [] : ["--service-generation", settings.generation]),
   ];
-  const programArguments =
-    settings.macOsHostExecutable !== undefined
-      ? [
-          settings.macOsHostExecutable,
-          "--supervise",
-          "--control-socket",
-          paths.controlSocketPath,
-          "--",
-          ...daemonArguments,
-        ]
-      : daemonArguments;
+  if (settings.windowsHostExecutable !== undefined) {
+    daemonArguments.unshift(
+      ...windowsServerArguments(settings.windowsHostExecutable, paths.logPath),
+    );
+  } else if (settings.macOsHostExecutable !== undefined) {
+    daemonArguments.unshift(
+      settings.macOsHostExecutable,
+      "--supervise",
+      "--control-socket",
+      paths.controlSocketPath,
+      "--",
+    );
+  }
   return {
     label: SCHEDULER_SERVICE_LABEL,
     plistPath: paths.launchAgentPath,
@@ -137,7 +143,7 @@ export function schedulerServiceIdentity(
     windowsTaskName: WINDOWS_SCHEDULER_TASK_NAME,
     displayName: "roll schedule daemon",
     windowsTaskXmlPath: paths.windowsTaskXmlPath,
-    programArguments,
+    programArguments: daemonArguments,
   };
 }
 
@@ -147,6 +153,7 @@ export function createSchedulerServiceController(options: {
   readonly retention?: SchedulerRetentionConfig;
   readonly generation?: string;
   readonly macOsHostExecutable?: string;
+  readonly windowsHostExecutable?: string;
   readonly invocation?: BundledRollInvocation;
   readonly platform?: NodeJS.Platform;
   readonly homeDir?: string;
@@ -156,6 +163,9 @@ export function createSchedulerServiceController(options: {
   const effectivePlatform = options.platform ?? process.platform;
   return createPlatformServiceController({
     identity: schedulerServiceIdentity(paths, invocation, {
+      ...(effectivePlatform === "win32" && options.windowsHostExecutable !== undefined
+        ? { windowsHostExecutable: options.windowsHostExecutable }
+        : {}),
       maxConcurrentRuns: options.maxConcurrentRuns,
       ...(options.retention === undefined ? {} : { retention: options.retention }),
       ...(options.generation === undefined ? {} : { generation: options.generation }),
@@ -233,9 +243,6 @@ export interface UninstallWindowsSchedulerServiceOptions {
   readonly onUninstalled?: () => void;
 }
 
-const WINDOWS_EXECUTOR_STOP_TIMEOUT_MS = 5_000;
-const WINDOWS_EXECUTOR_STOP_POLL_MS = 100;
-
 async function waitForExecutorExit(
   store: Pick<WindowsSchedulerServiceStore, "probeExecutor">,
   executor: ExecutorIdentity,
@@ -245,7 +252,7 @@ async function waitForExecutorExit(
   let liveness = store.probeExecutor(executor);
   while (liveness !== EXECUTOR_LIVENESS.dead && Date.now() < deadline) {
     await new Promise((resolve) =>
-      setTimeout(resolve, Math.min(WINDOWS_EXECUTOR_STOP_POLL_MS, deadline - Date.now())),
+      setTimeout(resolve, Math.min(WINDOWS_STOP_POLL_MS, deadline - Date.now())),
     );
     liveness = store.probeExecutor(executor);
   }
@@ -297,7 +304,7 @@ async function cleanupWindowsSchedulerService(
         );
         continue;
       }
-      liveness = await waitForExit(executor, WINDOWS_EXECUTOR_STOP_TIMEOUT_MS);
+      liveness = await waitForExit(executor, WINDOWS_STOP_TIMEOUT_MS);
       if (liveness !== EXECUTOR_LIVENESS.dead) {
         failures.push(
           `invocation ${claim.invocation.id} 的 exec 进程树未确认退出（pid ${String(executor.pid)}）`,
@@ -388,20 +395,7 @@ export async function uninstallWindowsSchedulerService(
     await options.controller.disable();
     await options.controller.stop();
   }
-  if (!existsSync(options.dataDir)) {
-    await uninstallWindowsSchedulerServiceWithoutLedger(options);
-    return;
-  }
-  const daemonFence = acquireSchedulerLock(
-    options.dataDir,
-    SCHEDULER_DAEMON_LOCK_NAME,
-    daemonFenceBusyMessage(options.dataDir, serviceStatus.installed),
-  );
-  try {
-    await cleanupOrUninstallWindowsSchedulerService(options);
-  } finally {
-    daemonFence.release();
-  }
+  await finishWindowsSchedulerUninstall(options, serviceStatus.installed);
 }
 
 export type RollbackInstallingWindowsSchedulerServiceOptions =
@@ -431,14 +425,24 @@ export async function rollbackInstallingWindowsSchedulerService(
       );
     }
   }
-  if (!existsSync(options.dataDir)) {
+  await finishWindowsSchedulerUninstall(options, installed !== false);
+}
+
+async function finishWindowsSchedulerUninstall(
+  options: UninstallWindowsSchedulerServiceOptions,
+  taskRetained: boolean,
+): Promise<void> {
+  const { dataDir } = options;
+  if (!existsSync(dataDir)) {
     await uninstallWindowsSchedulerServiceWithoutLedger(options);
     return;
   }
-  const daemonFence = acquireSchedulerLock(
-    options.dataDir,
+  // schtasks /End can return before the host and its daemon actually exit.
+  const daemonFence = await acquireSchedulerLock(
+    dataDir,
     SCHEDULER_DAEMON_LOCK_NAME,
-    daemonFenceBusyMessage(options.dataDir, installed !== false),
+    `已有 roll schedule daemon 在 ${dataDir} 运行${taskRetained ? "，Scheduled Task 已保留为 disabled" : ""}；先停止该 daemon（roll schedule status 可查看）再重试`,
+    taskRetained ? WINDOWS_STOP_TIMEOUT_MS : 0,
   );
   try {
     await cleanupOrUninstallWindowsSchedulerService(options);

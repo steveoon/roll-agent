@@ -1,11 +1,25 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, toNamespacedPath } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { rgPath } from "@vscode/ripgrep";
 import { runRg } from "./rg-exec.ts";
+
+test("runRg 启动 ripgrep 时隐藏 Windows 控制台窗口", async (t) => {
+  const exec = t.mock.method(childProcess, "execFile");
+  syncBuiltinESMExports();
+  t.after(() => {
+    exec.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const result = await runRg(["--version"], process.cwd());
+  assert.equal(result.ok, true, result.errorMessage);
+  assert.equal(exec.mock.calls[0]?.arguments[2]?.windowsHide, true);
+});
 
 test(
   "Windows 深安装路径中的实际 ripgrep 可通过生产 runRg 执行",
@@ -31,7 +45,14 @@ test(
         join(packageRoot, "index.js"),
         `export const rgPath = ${JSON.stringify(executable)};`,
       );
-      const copied = join(dir, "rg-exec.ts");
+      const toolsDir = join(dir, "tool-bridge", "file-tools");
+      mkdirSync(toolsDir, { recursive: true });
+      const bridge = new URL("../../desktop-browser-bridge.ts", import.meta.url);
+      writeFileSync(
+        join(dir, "desktop-browser-bridge.ts"),
+        `export { stripDesktopBrowserBridgeEnv } from ${JSON.stringify(bridge.href)};`,
+      );
+      const copied = join(toolsDir, "rg-exec.ts");
       copyFileSync(fileURLToPath(new URL("./rg-exec.ts", import.meta.url)), copied);
       const isolated: { runRg: typeof runRg } = await import(pathToFileURL(copied).href);
       writeFileSync(join(dir, "fixture.txt"), "deep-installed-rg-marker\n");

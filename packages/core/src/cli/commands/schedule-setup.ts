@@ -31,6 +31,7 @@ import {
   probeSchedulerService,
   restartInstalledSchedulerServiceUnlocked,
 } from "./schedule-service-utils.ts";
+import { describeWindowsSchedulerHost, logWindowsSchedulerHost } from "./schedule-windows-host.ts";
 
 // 权限刷新和宿主升级只重启已有服务，不能用当前目录的配置替换账本或保留策略。
 function restartInstalledRollServer() {
@@ -347,13 +348,13 @@ export async function runMacOsSchedulerPermissionGuide(options: {
 
 export default defineCommand({
   meta: {
-    description: "首次配置并校验定时任务后台服务（Roll Server）的 macOS 系统权限",
+    description: "配置 macOS 后台权限或检查 Windows 定时任务宿主（Roll Server）",
   },
   args: {
     check: {
       type: "boolean",
       default: false,
-      description: "仅检测当前真实后台权限状态，不启动交互引导",
+      description: "仅检查后台服务和权限状态，不启动交互引导",
     },
     json: {
       type: "boolean",
@@ -366,8 +367,29 @@ export default defineCommand({
       await assertNodeSqliteAvailable();
       if (process.platform !== "darwin") {
         const service = await probeSchedulerService();
+        const windowsHost =
+          process.platform === "win32"
+            ? describeWindowsSchedulerHost(service.installed, service.binary, service.error)
+            : undefined;
         if (args.json) {
-          printJson({ platform: process.platform, service, permissionsRequired: false });
+          printJson({
+            platform: process.platform,
+            service,
+            permissionsRequired: false,
+            windowsHost,
+          });
+          return;
+        }
+        if (windowsHost !== undefined) {
+          if (service.error !== undefined) {
+            log.warn(service.error);
+          } else if (service.installed) {
+            log.info(`Windows 计划任务已安装，${service.running ? "正在运行" : "当前未运行"}。`);
+          }
+          if (service.binary?.reason !== undefined) {
+            log.warn(service.binary.reason);
+          }
+          logWindowsSchedulerHost(windowsHost);
           return;
         }
         log.info(`当前平台 ${process.platform} 无需 macOS TCC 系统权限引导。`);

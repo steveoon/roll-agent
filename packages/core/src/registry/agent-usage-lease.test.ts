@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { describe, it, mock } from "node:test";
 import { McpClientManager } from "../mcp/client-manager.ts";
+import { prepareAgentStartForCommand } from "./managed-agent-start.ts";
 import {
   AGENT_USAGE_STOP_RECOVERY_STATUSES,
   AgentAuthScopeConflictError,
@@ -727,6 +728,152 @@ describe("Agent usage leases", () => {
     }
   });
 
+  it("isolates browser instances across projects sharing a Desktop account and registry", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "roll-browser-projects-"));
+    const agent = { ...createColdStartAgent(dataDir), skill: createCoreManagedAgent().skill };
+    const projectA = browserEnv("sh", "/profiles/shanghai");
+    const projectB = browserEnv("hz", "/profiles/hangzhou");
+    const options = {
+      holderKind: "chat",
+      startIfStopped: true,
+      waitUntilReady: false,
+      expectedAuthScope: "desktop:aaaaaaaaaaaaaaaa",
+    } as const;
+    const current = () => readVerifiedManagedAgentRuntime(dataDir, agent.skill.name);
+    try {
+      const first = await acquireAgentUsageLease(agent, dataDir, projectA, options);
+      assert.ok(first);
+      const same = await acquireAgentUsageLease(agent, dataDir, { ...projectA }, options);
+      assert.ok(same);
+      assert.equal(same.runtimeIdentity.pid, first.runtimeIdentity.pid);
+      await same.release();
+
+      // Changing either the default or just the profile of an explicitly named instance matters.
+      for (const other of [
+        browserEnv("hz", "/profiles/shanghai"),
+        browserEnv("sh", "/profiles/hangzhou"),
+      ]) {
+        await assert.rejects(
+          acquireAgentUsageLease(agent, dataDir, other, options),
+          /浏览器实例配置.*占用/u,
+        );
+      }
+      assert.equal(current()?.identity.pid, first.runtimeIdentity.pid);
+      assert.equal(promoteManagedAgentRuntimeToPersistent(dataDir, agent.skill.name), true);
+      await first.release();
+      const sidecar = fs.readFileSync(
+        join(dataDir, "pids", "browser-use-agent.runtime.json"),
+        "utf8",
+      );
+      assert.doesNotMatch(sidecar, /profiles|shanghai|userDataDir/u);
+
+      for (const holderKind of ["run", "ask", "browser-stop"] as const) {
+        await assert.rejects(
+          acquireAgentUsageLease(agent, dataDir, projectB, {
+            ...options,
+            holderKind,
+            startIfStopped: false,
+          }),
+          /浏览器实例配置.*roll agent start browser-use-agent/u,
+        );
+      }
+      assert.equal(current()?.identity.pid, first.runtimeIdentity.pid);
+      const switched = await acquireAgentUsageLease(agent, dataDir, projectB, options);
+      assert.ok(switched);
+      assert.notEqual(switched.runtimeIdentity.pid, first.runtimeIdentity.pid);
+      const again = await acquireAgentUsageLease(agent, dataDir, projectB, options);
+      assert.ok(again);
+      assert.equal(again.runtimeIdentity.pid, switched.runtimeIdentity.pid);
+      await again.release();
+      await switched.release();
+      assert.equal(current()?.retention, "persistent");
+      assert.equal(current()?.identity.pid, switched.runtimeIdentity.pid);
+    } finally {
+      await stopAgentGracefully(dataDir, agent.skill.name).catch(() => {});
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("agent start only promotes a browser process with matching configuration", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "roll-browser-start-"));
+    const agent = { ...createColdStartAgent(dataDir), skill: createCoreManagedAgent().skill };
+    const statuses: string[] = [];
+    const start = () =>
+      prepareAgentStartForCommand(
+        agent,
+        {
+          findByName: () => agent,
+          updateStatus: (_, status) => {
+            statuses.push(status);
+          },
+        },
+        dataDir,
+        () => browserEnv("hz", "/profiles/hangzhou"),
+      );
+    try {
+      const lease = await acquireAgentUsageLease(
+        agent,
+        dataDir,
+        browserEnv("sh", "/profiles/shanghai"),
+        {
+          holderKind: "chat",
+          startIfStopped: true,
+          waitUntilReady: false,
+        },
+      );
+      assert.ok(lease);
+      const busy = await start();
+      assert.ok(!busy.ok);
+      assert.match(String(busy.error), /浏览器实例配置.*占用/u);
+      assert.deepEqual(statuses, []);
+      assert.equal(
+        readVerifiedManagedAgentRuntime(dataDir, agent.skill.name)?.retention,
+        "lease-bound",
+      );
+      promoteManagedAgentRuntimeToPersistent(dataDir, agent.skill.name);
+      await lease.release();
+
+      const switched = await start();
+      assert.ok(switched.ok && switched.attempt.started);
+      assert.notEqual(switched.attempt.runtimeIdentity.pid, lease.runtimeIdentity.pid);
+      const reused = await start();
+      assert.ok(reused.ok && !reused.attempt.started);
+      assert.equal(reused.attempt.runtimeIdentity.pid, switched.attempt.runtimeIdentity.pid);
+    } finally {
+      await stopAgentGracefully(dataDir, agent.skill.name).catch(() => {});
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("allows inspection but refuses browser operations on a pre-upgrade process without a digest", async () => {
+    const fixture = await createRuntimeFixture(MANAGED_AGENT_RUNTIME_RETENTIONS.persistent);
+    const { dataDir, agent } = fixture;
+    try {
+      const path = join(dataDir, "pids", "browser-use-agent.runtime.json");
+      const legacy = JSON.parse(fs.readFileSync(path, "utf8")) as Record<string, unknown>;
+      delete legacy["browserConfigDigest"];
+      writeFileSync(path, JSON.stringify(legacy));
+      for (const holderKind of ["agent-tools", "diagnostics"] as const) {
+        const lease = await acquireAgentUsageLease(agent, dataDir, undefined, {
+          holderKind,
+          startIfStopped: false,
+        });
+        assert.ok(lease);
+        await lease.release();
+      }
+      await assert.rejects(
+        acquireAgentUsageLease(agent, dataDir, undefined, {
+          holderKind: "run",
+          startIfStopped: false,
+        }),
+        /浏览器实例配置.*roll agent start browser-use-agent/u,
+      );
+      assert.ok(isChildAlive(fixture.child));
+    } finally {
+      await cleanupRuntimeFixture(fixture);
+    }
+  });
+
   it("reuses matching authScope, restarts idle mismatched runtime when startIfStopped=true, and fails closed when busy or startIfStopped=false", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "roll-authscope-lease-"));
     const agent = createColdStartAgent(dataDir);
@@ -951,6 +1098,19 @@ function createCoreManagedAgent(): RegisteredAgent {
     installPath: "/tmp/browser-use-agent",
     registeredAt: new Date().toISOString(),
     status: "online",
+  };
+}
+
+function browserEnv(defaultInstance: string, profile: string) {
+  return {
+    BROWSER_INSTANCES_JSON: JSON.stringify({
+      defaultInstance,
+      instances: {
+        sh: { cdpPort: 9222, userDataDir: "/profiles/sh" },
+        hz: { cdpPort: 9223, userDataDir: "/profiles/hz" },
+        boss: { cdpPort: 9224, userDataDir: profile },
+      },
+    }),
   };
 }
 
