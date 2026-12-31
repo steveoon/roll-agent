@@ -2,7 +2,7 @@
 
 [![License: FSL-1.1-ALv2](https://img.shields.io/badge/License-FSL--1.1--ALv2-blue.svg)](./LICENSE)
 [![SDK License: MIT](https://img.shields.io/badge/SDK%20%26%20Protocol-MIT-green.svg)](./packages/sdk/LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D24.0-339933.svg)](./package.json)
+[![官方独立版：无需预装 Node.js](https://img.shields.io/badge/Standalone-Node.js_included-339933.svg)](./docs/how-to-install-roll.md)
 
 轻量级多模型 Agent 编排系统与终端工作台。支持多轮交互会话、自然语言工具路由、结构化管道执行与无人值守定时任务。
 
@@ -44,17 +44,33 @@ Roll 不把所有工具与重度依赖塞进一个臃肿的单体 Agent，而是
 
 ## 安装与升级
 
-### npm 全局安装
+### 官方独立安装（推荐）
 
-环境要求：Node.js >= 24.0.0（`@roll-agent/core` CLI 与源码开发统一要求 Node.js >= 24.0.0）。
+自带 Node.js 和 npm，**无需预装，也不替换系统 Node.js**。
+
+macOS / Linux：
+
+```sh
+curl -fsSL https://roll.duliday.com/install.sh | sh
+```
+
+Windows PowerShell：
+
+```powershell
+irm https://roll.duliday.com/install.ps1 | iex
+```
+
+按安装器提示更新 PATH 或重新打开终端，运行 `roll doctor` 确认当前使用的安装位置。
+
+### npm 全局安装（可选）
+
+适用于自行管理 Node.js 的用户。先运行 `node -v`，确认版本为 **24.0.0 或更高**，再执行：
 
 ```bash
 npm install --global @roll-agent/core
-roll --help
-roll doctor
 ```
 
-> 免预装 Node.js 的跨平台独立发行包、pnpm / Volta 全局安装方式及升级恢复机制，详见 [安装和更新 Roll](./docs/how-to-install-roll.md)。
+> **从 4.x 升级到 5.0**：独立版用户直接运行 `roll update`。旧版 npm 用户请先检查 Node.js 版本，旧更新器可能在 Node.js 22 上安装无法启动的新版。如果版本低于 24 或升级后无法启动，推荐直接使用上方官方安装器，或升级 Node.js 后重新全局安装。详见[安装和更新 Roll](./docs/how-to-install-roll.md)。
 
 ### 检查与执行更新
 

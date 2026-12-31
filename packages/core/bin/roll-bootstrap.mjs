@@ -12,12 +12,21 @@ export function isSupportedNodeVersion(version) {
   return Number(match[1]) >= MIN_NODE_MAJOR;
 }
 
-export function formatUnsupportedNodeMessage(version) {
+export function formatUnsupportedNodeMessage(version, platform = process.platform) {
   const current =
     typeof version === "string" && version.length > 0
       ? `v${version.replace(/^v/u, "")}`
       : "未知版本";
-  return `roll 需要 Node.js >= ${String(MIN_NODE_MAJOR)}.0.0（当前 ${current}）。请升级 Node.js 至 ${String(MIN_NODE_MAJOR)} LTS 或使用 Roll 独立安装器。`;
+  const installer =
+    platform === "win32"
+      ? "irm https://roll.duliday.com/install.ps1 | iex"
+      : "curl -fsSL https://roll.duliday.com/install.sh | sh";
+  return [
+    `roll 需要 Node.js >= ${String(MIN_NODE_MAJOR)}.0.0（当前 ${current}）。`,
+    "推荐使用官方独立发行包（无需预装 Node.js）：",
+    `  ${installer}`,
+    `或升级 Node.js 至 ${String(MIN_NODE_MAJOR)} LTS 或更高版本后重试。`,
+  ].join("\n");
 }
 
 export function resolveCommandName(argv) {

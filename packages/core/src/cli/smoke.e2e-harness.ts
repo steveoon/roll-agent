@@ -527,6 +527,7 @@ export function bumpPatchVersion(version: string): string {
 export function createFakeNpm(
   binDir: string,
   latestVersion: string | Readonly<Record<string, string>>,
+  nodeRange = ">=24.0.0",
 ): void {
   mkdirSync(binDir, { recursive: true });
   const npmPath = resolve(binDir, "npm");
@@ -537,6 +538,7 @@ export function createFakeNpm(
     `#!/usr/bin/env node
 const args = process.argv.slice(2);
 if (args[0] === "view" && args[2] === "version") {
+  if (args.includes("--global") !== (args[1] === "@roll-agent/core")) process.exit(1);
   const useJson = args.includes("--json");
   const versionsByPackage = ${JSON.stringify(versionsByPackage)};
   const latestVersion = versionsByPackage[args[1]] ?? versionsByPackage["*"];
@@ -544,7 +546,15 @@ if (args[0] === "view" && args[2] === "version") {
   process.stdout.write(output + "\\n");
   process.exit(0);
 }
+if (args[0] === "view" && args[2] === "engines.node") {
+  const versions = ${JSON.stringify(versionsByPackage)};
+  const target = versions["@roll-agent/core"] ?? versions["*"];
+  if (args[1] !== "@roll-agent/core@" + target || !args.includes("--global") || !args.includes("--json")) process.exit(1);
+  process.stdout.write(JSON.stringify(${JSON.stringify(nodeRange)}));
+  process.exit(0);
+}
 if (args[0] === "install" && args[1] === "-g") {
+  require("node:fs").writeFileSync(${JSON.stringify(resolve(binDir, "core-install"))}, args.join(" "));
   process.exit(0);
 }
 process.exit(0);

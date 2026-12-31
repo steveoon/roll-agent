@@ -57,7 +57,9 @@ import { DISTRIBUTION_UPDATE_PHASES } from "../../execution-environment/distribu
 import {
   checkForUpdate,
   checkPublishedPackageUpdate,
+  fetchCoreNodeMinimum,
   getCurrentVersion,
+  isNewerVersion,
   isPinnedPublishedPackageSpec,
   type PublishedPackageUpdateInfo,
   type PublishedPackageUpdateStatus,
@@ -804,6 +806,7 @@ export default defineCommand({
     checkPipeline.start();
 
     let info: Awaited<ReturnType<typeof checkForUpdate>>;
+    let nodeWarning: string | undefined;
     let agentSummary: AgentCheckSummary[] = [];
     try {
       checkPipeline.startStep("check-core", {
@@ -811,6 +814,26 @@ export default defineCommand({
         logLine: "检查 roll 更新...",
       });
       info = await checkForUpdate(versionQuery);
+      if (selfUpdateTarget.channel === "npm" && info.hasUpdate) {
+        const minimum = await fetchCoreNodeMinimum(info.latest, versionQuery);
+        if (!minimum) {
+          nodeWarning = `无法确认 Roll v${info.latest} 的 Node.js 版本要求，请稍后重试。`;
+        } else if (isNewerVersion(minimum, process.versions.node)) {
+          const installer =
+            process.platform === "win32"
+              ? "irm https://roll.duliday.com/install.ps1 | iex"
+              : "curl -fsSL https://roll.duliday.com/install.sh | sh";
+          nodeWarning = [
+            "当前 Node.js 版本不满足升级要求。",
+            `  当前版本  ${process.version}`,
+            `  最低要求  v${minimum}`,
+            "",
+            "  推荐使用官方独立发行包（无需预装 Node.js）：",
+            `  ${installer}`,
+            `  或将 Node.js 升级至 v${minimum} 或更高版本后重试。`,
+          ].join("\n");
+        }
+      }
 
       if (selfUpdateTarget.channel === "unmanaged") {
         checkPipeline.skipStep("check-core", selfUpdateTarget.reason, selfUpdateTarget.reason);
@@ -820,6 +843,9 @@ export default defineCommand({
           "暂时无法检查，本体更新已跳过",
           "暂时无法检查 roll 更新，本体更新已跳过；当前版本继续可用。",
         );
+      } else if (nodeWarning) {
+        const versions = `v${info.current} → v${info.latest}`;
+        checkPipeline.skipStep("check-core", versions, `发现新版本 ${versions}`);
       } else if (info.hasUpdate) {
         checkPipeline.succeedStep(
           "check-core",
@@ -910,6 +936,10 @@ export default defineCommand({
       checkPipeline.finish();
     }
 
+    if (nodeWarning) {
+      log.warn(nodeWarning);
+      if (!isCheckOnly) log.info("已跳过 Roll 本体升级，当前版本仍可正常使用。");
+    }
     if (agentsConfigError !== undefined) {
       log.warn(`无法读取 Agent 配置，跳过已注册 Agent 检查：${agentsConfigError}`);
     }
@@ -932,13 +962,14 @@ export default defineCommand({
       logConfigInspectionNotice(configInspection, isCheckOnly ? "check" : "pre-update");
     }
 
-    // --check 模式到此结束
-    if (isCheckOnly) return;
+    // Nothing to maintain when the only pending operation was a blocked self-update.
+    if (isCheckOnly || (nodeWarning && agents.length === 0)) return;
 
     // === 3. 执行更新（分步看板，消除所有静默等待） ===
     log.info("");
     const needsStandaloneDownload = selfUpdateTarget.channel === "standalone" && info.hasUpdate;
-    const needsCoreUpdate = info.hasUpdate && selfUpdateTarget.channel !== "unmanaged";
+    const needsCoreUpdate =
+      info.hasUpdate && !nodeWarning && selfUpdateTarget.channel !== "unmanaged";
     const mayReconcileScheduler =
       needsCoreUpdate && (process.platform === "darwin" || process.platform === "win32");
 
@@ -1616,9 +1647,11 @@ export default defineCommand({
           ? "roll 更新失败"
           : selfUpdated
             ? "roll ✓"
-            : info.unavailable
-              ? "roll 本体更新已跳过（版本检查不可用）"
-              : "roll 无更新";
+            : nodeWarning
+              ? "Roll 本体升级已跳过（Node.js 版本预检未通过）"
+              : info.unavailable
+                ? "roll 本体更新已跳过（版本检查不可用）"
+                : "roll 无更新";
         if (totalFailed > 0) {
           process.exitCode = 1;
           log.warn(
@@ -1633,7 +1666,7 @@ export default defineCommand({
           log.success(
             `更新完成：${rollStatus}${updatedCount > 0 ? `，${updatedCount} 个 Agent 已更新` : ""}`,
           );
-        } else if (info.unavailable) {
+        } else if (info.unavailable || nodeWarning) {
           log.info(`${rollStatus}；Agent 更新检查已完成`);
         } else if (agentsConfig === undefined || store === undefined) {
           log.success("roll 已是最新版本；Agent 更新已跳过");

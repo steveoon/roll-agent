@@ -16,9 +16,15 @@ test("isSupportedNodeVersion 仅放行 Node.js >= 24 并返回清晰提示", () 
   assert.equal(isSupportedNodeVersion("v24.18.0"), true);
   assert.equal(isSupportedNodeVersion("25.1.0"), true);
 
-  const message = formatUnsupportedNodeMessage("22.14.0");
+  const message = formatUnsupportedNodeMessage("22.14.0", "darwin");
   assert.match(message, /Node\.js >= 24\.0\.0/u);
   assert.match(message, /v22\.14\.0/u);
+  assert.ok(message.includes("curl -fsSL https://roll.duliday.com/install.sh | sh"));
+  assert.ok(
+    formatUnsupportedNodeMessage("22.14.0", "win32").includes(
+      "irm https://roll.duliday.com/install.ps1 | iex",
+    ),
+  );
 });
 
 test("Roll bootstrap 为所有会加载 scheduler runtime 的命令启用 node:sqlite", () => {
