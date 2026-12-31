@@ -125,6 +125,12 @@ def format_exception(error: BaseException) -> str:
     ).rstrip()
 
 
+def node_executable() -> str:
+    # Standalone pnpm exports its own executable as NODE in package scripts.
+    node = os.environ.get("NODE") or "node"
+    return "node" if Path(node).name in ("pnpm", "pnpm.exe") else node
+
+
 def sanitized_child_env(source: Mapping[str, str]) -> dict[str, str]:
     return {
         name: value
@@ -734,7 +740,7 @@ def write_agent_registry(
                 "skillBody": f"# {name}\n\nSynthetic bootstrap benchmark fixture.",
                 "transport": {
                     "type": "stdio",
-                    "command": os.environ.get("NODE", "node"),
+                    "command": node_executable(),
                     "args": [
                         "--disable-warning=ExperimentalWarning",
                         "--experimental-strip-types",
@@ -801,7 +807,7 @@ class PtyFixture:
             "ROLL_CHAT_BENCH_TARGET_ROOT": str(REPO_ROOT),
         }
         command = [
-            os.environ.get("NODE", "node"),
+            node_executable(),
             "--disable-warning=ExperimentalWarning",
             "--experimental-strip-types",
             str(FIXTURE),
@@ -839,7 +845,7 @@ class PtyFixture:
                 self._agent_lifecycle_dir = cwd / "agent-lifecycle"
                 write_agent_registry(agents_dir, self._agent_lifecycle_dir, self.topology)
             command = [
-                os.environ.get("NODE", "node"),
+                node_executable(),
                 "--disable-warning=ExperimentalWarning",
                 "--experimental-strip-types",
                 str(CLI_ENTRY),
@@ -2472,7 +2478,7 @@ def compare_baseline(
 
 def environment() -> dict[str, object]:
     node_version = subprocess.check_output(
-        [os.environ.get("NODE", "node"), "--version"], text=True
+        [node_executable(), "--version"], text=True
     ).strip()
     try:
         commit = subprocess.check_output(

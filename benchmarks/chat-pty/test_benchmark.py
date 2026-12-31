@@ -565,6 +565,12 @@ class VirtualScreenTests(unittest.TestCase):
 
 
 class PtyEnvironmentTests(unittest.TestCase):
+    def test_standalone_pnpm_is_not_a_node_runtime(self) -> None:
+        with mock.patch.dict(benchmark.os.environ, {"NODE": "/bin/pnpm"}):
+            self.assertEqual(benchmark.node_executable(), "node")
+        with mock.patch.dict(benchmark.os.environ, {"NODE": "/custom/node24"}):
+            self.assertEqual(benchmark.node_executable(), "/custom/node24")
+
     def test_child_process_explicitly_disables_ci_classification(self) -> None:
         process = SimpleNamespace(pid=1234)
         with (
