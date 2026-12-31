@@ -13,21 +13,17 @@ stdio 分帧两端剥 `\r`、包管理器调用已有完整 cmd.exe 适配（`pa
 
 ## Windows 安装与配置指引
 
-当前开发安装要求 Node ≥ 22.6.0；执行 `npm i -g @roll-agent/core` 后，`roll` 命令经 npm
-`.cmd` shim 直接可用。包含 Node/Roll、注册当前用户 Companion Scheduled Task 且经过
-Authenticode 签名的 x64 MSI 是 GA 门槛，当前仓库尚未产出该签名 artifact。以下是开发态
-需要注意的使用习惯与已知限制。
+源码开发和 npm 安装要求 Node.js ≥ 24.0.0。执行 `npm i -g @roll-agent/core` 后，可通过 npm 生成的 `.cmd` 入口运行 `roll`。也可以使用[独立安装包](how-to-install-roll.md#独立安装)，无需预装 Node.js。
+
+2026-07 审计将包含 Node/Roll、注册当前用户 Companion 计划任务并经 Authenticode 签名的 x64 MSI 列为 GA 门槛。
 
 ### 必须注意
 
-1. **Node 尽量装新**（22 LTS 起步）。Shift+Tab 等按键能否被识别取决于 libuv 的
-   VT 输入直通支持（1.49+），越新的 Node 键盘兼容性越好。
-2. **chat 模式用 Windows Terminal（或 VS Code 集成终端）**：
-   - Windows Terminal：边框、emoji、CJK 宽度全部正常，TUI 完整可用
+1. **用 npm 安装时，先执行 `node --version`**。低于 Node.js 24 时，`roll` 会提示升级并退出。
+2. **聊天推荐用 Windows Terminal 或 VS Code 集成终端**，并选择支持中文及 Unicode 符号的字体。组合键能否传给 Roll 取决于终端设置。
    - 传统 conhost（cmd/PowerShell 5.1 旧窗口）：可用，spinner 自动降级 ASCII，
      但 `⏵⏵`、`🧠` 等字形受字体限制可能显示为方块（字体问题，`chcp 65001` 无效）
-   - Git Bash（MinTTY）：`isTTY` 为 false，chat **静默降级到 readline 基础模式**
-     （无状态栏 / Auto Mode / slash 弹窗）；要 TUI 请换终端或 `winpty roll chat`
+   - 若 Git Bash（MinTTY）未向 Node 暴露真实 TTY，chat 会自动使用基础 REPL。仍可输入 `/auto`，但没有状态栏和命令弹窗。需要全屏界面时请换终端或尝试 `winpty roll chat`。
    - 非 chat 命令（`run`/`ask`/`agent`/`config`）在任何终端都正常
 3. **手工编辑的文件存成 UTF-8**：`roll.config.yaml`、`SKILL.md` 用现代编辑器保存为
    UTF-8，不要用老记事本的「ANSI」或 UTF-16 另存（roll 强制按 UTF-8 解码）。
@@ -35,6 +31,7 @@ Authenticode 签名的 x64 MSI 是 GA 门槛，当前仓库尚未产出该签名
 
 ### 建议的配置习惯
 
+- 在全屏 `roll chat` 中，使用终端的粘贴命令粘贴图片绝对路径，例如 `C:\Screenshots\sample.png`。路径含空格时用引号包住，例如 `"C:\My Pictures\sample.png"`。也可粘贴可访问的 UNC 路径。发送前检查输入框上方是否显示附件名。Roll 的 `Ctrl+V` 直接读取剪贴板图片功能目前仅支持 macOS。
 - 配置路径 `~/` 与 `~\` 前缀均可展开（统一解析到 `USERPROFILE`），推荐 `~/.roll-agent`
   正斜杠风格；`${ENV_VAR}` 引用大小写敏感，需与系统变量名完全一致
 - **Agent start 命令优先 `node` 直启**（`node dist/index.js`）。`npx`/`pnpm` 等
@@ -71,9 +68,9 @@ Authenticode 签名的 x64 MSI 是 GA 门槛，当前仓库尚未产出该签名
 
 | 受影响功能 | 原因 | 替代 |
 |---|---|---|
-| Shift+Tab 切 Auto Mode | 按键翻译取决于终端 + Node 版本，未实测 | `/auto` 命令（等价） |
-| Alt+. / Alt+, 调推理档 | 依赖 kitty 协议，Windows Terminal 不支持 | `/think`、`/effort` 命令 |
-| Shift+Enter 换行 | 无 kitty 时与 Enter 不可区分（会直接发送） | 用 Ctrl+J 换行 |
+| Shift+Tab 切换自动批准 | 终端可能只发送普通 Tab | `/auto on` 或 `/auto off` |
+| Alt+. / Alt+, 调推理档 | 终端可能截获 Alt 组合键 | `/effort` 查看或指定档位，`/think` 切换推理开关 |
+| Shift+Enter 换行 | 若终端只发送 Enter，会直接提交消息 | 用 Ctrl+J 换行 |
 | `roll agent stop` 优雅关闭 | Windows 无 SIGTERM，等于强杀（stop 时有提示） | 先 `roll browser stop` 关浏览器再停 agent |
 | session exec 的 root 先退出、后代继续持有 stdio | root PID 已可能被系统复用，Roll 不会再用旧 PID 调 `taskkill /T`；会话保守标为 `cleanup-failed`，不伪报后代已清理 | 让脚本 root 等待自己启动的子进程结束；需保证这类后代必杀时需未来引入 Windows Job Object |
 | session exec 跨 `roll chat` 进程重启恢复 | 会话仅存在于当前长驻进程，重启后不能重新附着旧 OS 进程 | 保持同一 chat 进程运行，或重新执行脚本 |
@@ -100,25 +97,14 @@ Windows 上的「UTF-8 乱码」是三个机制不同的问题，判断风险先
 
 ## Chat 模式 vs 非 Chat 模式
 
-| 维度 | Chat（ink TUI） | 非 Chat（run/ask/agent/config） |
+| 维度 | Chat（全屏 TUI） | 非 Chat（run/ask/agent/config） |
 |---|---|---|
-| 终端依赖 | raw mode + ANSI 光标控制 + kitty 探测 + Unicode 字形 | 纯追加流；日志 stderr、数据 stdout |
+| 终端依赖 | raw mode、ANSI 光标控制、Unicode 字形 | 纯追加流；日志 stderr、数据 stdout |
 | 编码显示风险 | 高（边框/emoji/spinner 字形依赖终端字体） | 低（ora 自动降级 ASCII、chalk 自动降色） |
 | 键盘 | Shift+Tab / Alt+. 依赖终端 VT 输入能力 | 无 |
 | 最稳路径 | `roll chat --server`（纯 NDJSON）与 readline 回退 | `--json` 管道输出（stdout 纯净已验证） |
 
-Chat 模式要点：
-
-- 入口三重门控（`chat.ts`：`stdout.isTTY && stdin.isTTY && setRawMode`），Git Bash（MinTTY）
-  下 isTTY 为 false 会**静默落到 readline 回退**——功能可用但 TUI 全部消失。
-- **Shift+Tab 可用性是悬案**：ink 同时识别 backtab `\x1b[Z` 与 kitty `CSI 9;2u`，但输入序列
-  能否到达 Node 取决于 libuv 版本（旧版自行翻译键盘事件，Shift+Tab 可能退化为裸 `\t`；
-  libuv 1.49+ 支持 `ENABLE_VIRTUAL_TERMINAL_INPUT` 直通）。`/auto` 命令是设计好的兜底。
-- **Alt+. 与 Shift+Enter 静态可证依赖 kitty 协议**（legacy 序列解析不出 meta / shift+回车）。
-  Windows Terminal 不支持 kitty，探测（`CSI ? u` + 200ms 超时）会安全降级：不崩溃，
-  但 Alt 调推理档静默失效、Shift+Enter 变成直接发送（Ctrl+J 换行仍可用）。
-- kitty 探测、TTY 门控、ink 失败 try/catch 回退 readline，是现有仅有的跨平台保障，
-  全库 chat 终端层无任何 `win32` 分支。
+全屏聊天要求标准输入和标准输出均为 TTY，且输入支持 raw mode。自动模式下，缺少这些能力或处于 CI 环境时会进入基础 REPL。也可以用 `roll chat --screen-mode inline` 明确选择基础 REPL。若用 `--screen-mode fullscreen` 强制全屏但缺少必要能力，CLI 会说明缺少的条件并退出。
 
 非 Chat 模式要点：
 
@@ -141,7 +127,7 @@ Chat 模式要点：
 | 🔴 | SIGTERM = TerminateProcess，优雅停止语义失效 | `process-manager.ts` | ⚠️ 平台限制：stop 时在 win32 提示强制终止语义；agent 侧不应依赖退出钩子 |
 | 🟠 | 两套 home 解析不一致（`HOME??USERPROFILE` vs `os.homedir()`），目录可能分裂 | `config/loader.ts` | ✅ 已修复：统一 `os.homedir()`，并支持 `~\` 前缀 |
 | 🟠 | `agents.json` 非原子直写 + 解析失败静默清空 | `registry/store.ts` | ✅ 已修复：临时文件 + rename 原子写 |
-| 🟠 | ink spinner 硬编码 braille 无降级 | `cli/chat/ink/spinner.ts` | ✅ 已修复：`is-unicode-supported` 降级 ASCII |
+| 🟠 | 部分终端无法显示进度动画的盲文字符 | `cli/chat/tui/status-bar.ts` | ✅ 已修复，`is-unicode-supported` 检测到不支持时改用 ASCII |
 | 🟠 | 文档/skill 单引号 JSON 示例在 cmd/PowerShell 5.1 失败 | roll-core skill | ✅ 已修复：补 Windows 引用规范（推荐 `--input-file`） |
 | 🟠 | `roll chat` 内建 shell 仅支持 POSIX，Windows 无原生命令执行 | runtime shell tool | ✅ 已修复：PowerShell 7+ 注册 one-shot 与 session exec；取消和清理走 `taskkill /T /F`；命令分类仍保守为 unknown |
 | 🟠 | Shift+Tab / Alt+. / Shift+Enter 键盘链路 | chat TUI | 🔬 需实测（终端 × Node 版本矩阵） |

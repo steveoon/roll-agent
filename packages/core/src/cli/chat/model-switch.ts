@@ -21,7 +21,7 @@ import {
   type ChatGptModels,
 } from "../../runtime-host/chatgpt-resolution.ts";
 import type { ChatGptConnection } from "../../runtime-host/chatgpt-connection.ts";
-import type { ChatModelSwitchResult } from "./ink/app.ts";
+import type { ChatModelSwitchResult } from "./repl-types.ts";
 import type { SessionPickerItem } from "./session-picker-format.ts";
 
 /** Keep async resolution separate from the synchronous Engine/host-state commit. */

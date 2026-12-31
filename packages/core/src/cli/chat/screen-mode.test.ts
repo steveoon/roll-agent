@@ -24,7 +24,7 @@ function capabilities(overrides: Partial<ChatTerminalCapabilities> = {}): ChatTe
   };
 }
 
-test("isCiEnvironment follows Ink-compatible CI flag semantics", () => {
+test("isCiEnvironment recognizes standard CI environment flags", () => {
   assert.equal(isCiEnvironment({}), false);
   assert.equal(isCiEnvironment({ CI: "1" }), true);
   assert.equal(isCiEnvironment({ CONTINUOUS_INTEGRATION: "true" }), true);

@@ -1603,18 +1603,18 @@ def run_scenario(scenario: str) -> tuple[dict[str, object], PtyFixture]:
             fixture.send("/")
             fixture.wait_for(
                 lambda screen: re.search(r"›\s+/", screen) is not None
-                and "↑↓ 选择 · Tab 补全" in screen,
+                and re.search(r"^[ \t]*│[ \t]*❯[ \t]+/", screen, re.MULTILINE) is not None,
                 2,
-                "production CLI Ink slash popup",
+                "production CLI slash popup",
             )
             fixture.send("\x15")
             fixture.drain_for(0.04)
             fixture.wait_for(
                 lambda screen: PROMPT in screen
                 and re.search(r"›\s+/", screen) is None
-                and "↑↓ 选择 · Tab 补全" not in screen,
+                and re.search(r"^[ \t]*│[ \t]*❯[ \t]+/", screen, re.MULTILINE) is None,
                 2,
-                "production CLI Ink probe cleanup",
+                "production CLI probe cleanup",
             )
             final_screen = fixture.screen.render()
             assert_prompt(final_screen)
@@ -1699,9 +1699,11 @@ def run_scenario(scenario: str) -> tuple[dict[str, object], PtyFixture]:
             }, fixture
 
         if scenario == "text-stream":
+            fixture.send("stream")
+            fixture.wait_for(lambda screen: editor_value(screen) == "stream", 2, "stream draft echo")
             started = fixture.elapsed_ms()
             first_frame_index = len(fixture.frames)
-            fixture.send("stream\r")
+            fixture.send("\r")
             first_token = fixture.wait_for(
                 lambda screen: "word000" in screen, 3, "first stream token"
             )
@@ -1728,9 +1730,11 @@ def run_scenario(scenario: str) -> tuple[dict[str, object], PtyFixture]:
             }, fixture
 
         if scenario == "tool-stream":
+            fixture.send("tool")
+            fixture.wait_for(lambda screen: editor_value(screen) == "tool", 2, "tool draft echo")
             started = fixture.elapsed_ms()
             first_frame_index = len(fixture.frames)
-            fixture.send("tool\r")
+            fixture.send("\r")
             first_delta = fixture.wait_for(lambda screen: "tool-chunk-00" in screen, 3, "first tool delta")
             fixture.wait_for(lambda screen: "tool-chunk-79" in screen, 5, "final tool delta")
             completed = fixture.wait_for(
@@ -1860,9 +1864,15 @@ def run_scenario(scenario: str) -> tuple[dict[str, object], PtyFixture]:
                 fixture.screen.render(),
                 ("PTY_USER_4F21", "PTY_ASSIST_91C7", "pty-fixture/stream-resize"),
             )
+            fixture.send("stream")
+            fixture.wait_for(
+                lambda screen: editor_value(screen) == "stream",
+                2,
+                "stream-resize draft echo",
+            )
             started = fixture.elapsed_ms()
             first_frame_index = len(fixture.frames)
-            fixture.send("stream\r")
+            fixture.send("\r")
             first_token = fixture.wait_for(
                 lambda screen: "word000" in screen, 3, "first stream token"
             )

@@ -1,24 +1,24 @@
 # `roll chat` PTY performance and correctness harness
 
-This test-only harness separates production CLI startup from deterministic Ink rendering while running
+This test-only harness separates production CLI startup from deterministic fullscreen TUI rendering while running
 both paths inside a real Unix PTY.
 
 | Scenario                                         | Boundary measured                                                                                                                 | Isolation and correctness oracle                                                                                                                                             |
 | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cli-bootstrap`                                  | Production `roll chat --server` process through config loading, lazy imports, provider construction, and runtime-server readiness | Temporary `HOME`, config, threads, and agents directories; dummy key and loopback-only base URL; no model request                                                            |
-| `cli-ink-cold-start`                             | Production `roll chat` process through the first interactive Ink prompt                                                           | Same isolated config; waits for the Prompt, opens `/`, requires the slash-menu navigation hint, clears it, makes no model request, and exits through bounded `/exit` cleanup |
+| `cli-ink-cold-start`                             | Production `roll chat` process through the first interactive TUI prompt                                                           | Same isolated config; waits for the Prompt, opens `/`, requires the slash-menu navigation hint, clears it, makes no model request, and exits through bounded `/exit` cleanup |
 | `cli-server-1-agent-bootstrap`                   | A real `session.create` request through one stdio Agent connection and Tool discovery                                             | One MCP process with a deterministic 400 ms `tools/list` delay; validates `session.capabilities`, the exact Agent Tool catalog, lifecycle, and clean EOF shutdown            |
 | `cli-server-5-agent-bootstrap`                   | A real `session.create` request through five registered stdio Agents                                                              | Registration-order delays of 400/300/250/150/100 ms; validates all five Agents and Tools, stable topology/catalog hashes, observed list concurrency, and cleanup             |
 | `cli-ink-5-agent-cold-start`                     | Production process start through the first prompt and visible `5 agents` banner                                                   | Uses the same five-Agent topology; validates each fixture's actual `tools/list` lifecycle and clean exit without inventing an unobservable catalog hash                      |
-| `fixture-ink-cold-start`                         | Real `runInkRepl()` startup through the first prompt                                                                              | Deterministic in-process Session fixture; no provider or model request                                                                                                       |
-| `keypress`, `text-stream`, `tool-stream`, `idle` | Real Ink input/render/stream/idle paths after deterministic fixture startup                                                       | Scenario-specific screen and stream oracles; `keypress` also requires a visible, CJK-width-aware terminal cursor for IME preedit anchoring                                   |
+| `fixture-ink-cold-start`                         | Real `runTuiRepl()` startup through the first prompt                                                                              | Deterministic in-process Session fixture; no provider or model request                                                                                                       |
+| `keypress`, `text-stream`, `tool-stream`, `idle` | Real TUI input/render/stream/idle paths after deterministic fixture startup                                                       | Scenario-specific screen and stream oracles; `keypress` also requires a visible, CJK-width-aware terminal cursor for IME preedit anchoring                                   |
 | `resize-cycle`                                   | Deliberate shrink/expand checkpoints plus a 40×10 compact-layout probe                                                            | Long-history sentinels remain unique; slash popup borders and the IME cursor anchor remain correct at every size                                                             |
 | `resize-storm`                                   | 25 rapid resizes followed by a distinct canonical final size                                                                      | Requires a settled redraw containing every semantic sentinel exactly once with the draft cursor aligned                                                                      |
 | `stream-resize`                                  | 400-token stream while 21 resizes are delivered                                                                                   | Complete ordered token oracle, unique final sentinels, and a restored IME cursor after streaming                                                                             |
 
 The production CLI scenarios default to the TypeScript source entrypoint for development/CI parity;
-`--entry dist` selects the built CLI and built Ink fixture implementation. Child
-processes explicitly disable CI classification because Ink otherwise suppresses interactive rendering
+`--entry dist` selects the built CLI and built TUI fixture implementation. Child
+processes explicitly disable CI classification because Roll otherwise suppresses fullscreen rendering
 even inside a real PTY. Their temporary provider URL is `127.0.0.1:1`, so an accidental model call fails locally instead of reaching
 the network. They measure CLI architecture and UI readiness, not first-turn inference latency.
 
@@ -38,7 +38,7 @@ pnpm perf:chat -- \
 ```
 
 Paired mode defaults to the two zero-Agent startup controls plus the 1-Agent, 5-Agent server, and
-5-Agent Ink scenarios. It runs the current harness against each supplied worktree's CLI source, so
+5-Agent TUI scenarios. It runs the current harness against each supplied worktree's CLI source, so
 the baseline worktree does not need to contain this newer harness. `--paired-warmups` and
 `--paired-rounds` can reduce the schedule for local correctness smoke tests; only the default 30
 samples per version can pass the paired-stability gate.
@@ -51,7 +51,7 @@ every candidate sample to satisfy `1 < peakActive <= --candidate-concurrency`.
 The nested metric summaries still display p99, but a 30-pair campaign does not use it as a gate.
 
 Run separate campaigns for candidate limits 2, 3, and 4. Among candidates whose `goNoGo.passed` is
-true, keep the smallest limit whose 5-Agent server and Ink medians are each no more than 10% slower
+true, keep the smallest limit whose 5-Agent server and TUI medians are each no more than 10% slower
 than the fastest passing candidate for that same scenario.
 
 ## Agent bootstrap fixture
@@ -118,7 +118,7 @@ Baseline comparison is fail-closed. A supplied baseline must:
 3. Contain a numeric median for every required metric in that scenario.
 
 Agent bootstrap comparisons additionally require equal sample counts and stable/equal topology
-hashes. Server comparisons also require equal catalog hashes. The Ink scenario intentionally has no
+hashes. Server comparisons also require equal catalog hashes. The TUI scenario intentionally has no
 catalog hash because the TUI exposes the Agent count but not the full capability manifest; its Tool
 completeness is instead grounded by the fixture's observed `tools/list` lifecycle.
 
@@ -135,9 +135,9 @@ without that version must be regenerated before CPU comparison.
 
 ## Selecting a checkout or published build
 
-`--entry src|dist` selects the measured CLI and Ink implementation. Set
+`--entry src|dist` selects the measured CLI and TUI implementation. Set
 `ROLL_CHAT_BENCH_TARGET_ROOT` to measure another checkout while keeping the driver and fixtures
-unchanged. Both the real CLI scenarios and deterministic Ink scenarios use that target.
+unchanged. Both the real CLI scenarios and deterministic TUI scenarios use that target.
 Baseline comparison rejects different entry kinds; older results without an entry field count as
 source measurements.
 

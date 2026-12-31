@@ -4,7 +4,7 @@
   "license": "FSL-1.1-ALv2",
   "type": "module",
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=24.0.0"
   },
   "packageManager": "pnpm@11.24.0",
   "scripts": {

@@ -21,7 +21,7 @@ function nodeEnvAfterImport(env: Record<string, string | undefined>): string {
 }
 
 describe("default-node-env", () => {
-  it("defaults NODE_ENV to production so React/Ink load their production builds", () => {
+  it("defaults NODE_ENV to production when unset", () => {
     assert.equal(nodeEnvAfterImport({}), "production");
   });
 

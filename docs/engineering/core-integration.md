@@ -10,7 +10,7 @@
 roll agent add|install|remove|list|start|stop|info|health   Agent 管理
 roll run <agent> <tool> [args]               声明式调用
 roll ask "<message>"                         LLM 智能路由
-roll chat [message]                          会话式入口（Ink TUI；--server 为旧兼容入口）
+roll chat [message]                          会话式入口（全屏 TUI；--server 为旧兼容入口）
 roll login|logout|whoami                     Roll 统一产品账号登录、登出与状态查看（logout 支持 --unenroll-companion；chat/ask/run 及 schedule add/run-now/resume 需先登录，chat 交互式终端支持引导登录；runtime serve --stdio 由上层宿主自行鉴权）
 roll auth chatgpt <login|status|...>         外部模型订阅账号授权
 roll runtime serve --stdio                   Runtime Protocol stdio 服务
@@ -32,7 +32,8 @@ roll doctor                                  系统诊断
 - `roll logout` 默认保留 Companion 绑定。指定 `--unenroll-companion` 时，`companionUnenrolled` 表示本机绑定已清除，`companionRemoteRevocationConfirmed` 表示已确认远端撤销。解绑失败或无法确认远端撤销时，账号仍会退出，命令返回状态码 1。
 
 - 不要随意改变已有 CLI 交互方式；交互形态也是产品契约的一部分。
-- `roll chat` 的工具确认交互应保持 `clack` 选择式提示（键盘方向键选择，回车确认），不要改成裸 `y/N` 输入，除非用户明确要求或方案已先确认。
+- `roll chat` 基础 REPL 保留 `clack` 选择式提示。全屏 TUI 每次工具审批默认选中拒绝，方向键选择、回车确认。详情翻页不得改变选项。文件变更优先展示 Runtime 提供的 `fullDiff`，其他工具展示脱敏后的参数。
+- 全屏 TUI 只在空闲时提交消息或执行输入框命令。回复和取消期间保留新草稿与附件，状态通知不得清空输入。发送准备失败或取消时，仅在输入框和附件都为空时一起恢复原文与图片。快捷键回归通过真实 TUI 键盘分派验证。
 - 如果为了 REPL/stdin 复用重构确认逻辑，必须保持用户可见交互不变，并补充测试覆盖确认后输入流仍可继续使用。
 
 ## 配置文件发现链

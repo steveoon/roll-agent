@@ -51,7 +51,7 @@ Agent 注册信息由三个维度描述：
 
 ## Core 模块
 
-- `cli/` — 命令定义 + 终端 UI 工具（citty/ink/chalk/ora/cli-table3）
+- `cli/` — 命令定义 + 终端 UI 工具（citty/tui/chalk/ora/cli-table3）
 - `auth/` — ChatGPT 等订阅账号的 OAuth 登录、凭证存储与跨进程续期锁
 - `execution-environment/` — 宿主运行环境探测（独立发行版 vs npm 全局）、私有 Node/命令路径解析与自更新目标校验
 - `registry/` — SKILL.md 解析（gray-matter）、Agent 发现、注册持久化（~/.roll-agent/）与进程使用租约

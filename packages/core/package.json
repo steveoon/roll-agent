@@ -116,11 +116,11 @@
     "THIRD_PARTY_NOTICES.txt"
   ],
   "engines": {
-    "node": ">=22.6.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
     "dev": "node --disable-warning=ExperimentalWarning --experimental-strip-types --experimental-sqlite src/cli/index.ts",
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && node ../../scripts/obfuscate.mjs && node ./scripts/build-win32-native.mjs && node ./scripts/build-darwin-roll-server.mjs && node ./scripts/build-runtime-serve-bundle.mjs && vite build --config vite.config.ts",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && node ../../scripts/obfuscate.mjs && node ./scripts/build-tui-lib.mjs && node ./scripts/build-win32-native.mjs && node ./scripts/build-darwin-roll-server.mjs && node ./scripts/build-runtime-serve-bundle.mjs && vite build --config vite.config.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.ui.json",
     "test": "node --experimental-strip-types --experimental-sqlite --test \"src/**/*.test.ts\" \"ui/**/*.test.ts\"",
     "test:e2e": "node --experimental-strip-types --experimental-sqlite --test \"src/**/*.e2e.ts\"",
@@ -148,12 +148,10 @@
     "cli-table3": "^0.6.5",
     "cross-spawn": "7.1.2",
     "gray-matter": "^4.0.3",
-    "ink": "7.0.1",
     "is-unicode-supported": "2.1.0",
     "jose": "6.2.2",
     "marked": "18.0.5",
     "ora": "^8.1.0",
-    "react": "19.2.7",
     "string-width": "8.2.1",
     "yaml": "^2.7.0",
     "yauzl": "3.4.0",
@@ -167,9 +165,10 @@
     "@types/react-dom": "19.2.3",
     "@types/yauzl": "3.4.0",
     "@vitejs/plugin-react": "4.7.0",
-    "ink-testing-library": "4.0.0",
+    "react": "19.2.7",
     "react-dom": "19.2.7",
     "tailwindcss": "4.3.2",
+    "tui": "0.5.3",
     "vite": "6.4.6"
   }
 }

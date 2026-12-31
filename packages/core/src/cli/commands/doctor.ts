@@ -92,7 +92,7 @@ const FIX_STATUS_ICONS: Record<DoctorFixResult["status"], string> = {
   failed: "✗",
 };
 
-const MIN_NODE_VERSION = { major: 22, minor: 6, patch: 0 } as const;
+const MIN_NODE_VERSION = { major: 24, minor: 0, patch: 0 } as const;
 
 function formatBrowserSecurityCheck(inspection: AgentRuntimeEnvInspection): CheckResult {
   const name = "Browser security (browser-use-agent)";
@@ -355,8 +355,8 @@ export default defineCommand({
         : {
             name: "Node.js 版本",
             status: "fail",
-            message: `v${nodeVersion} (需要 ≥22.6.0)`,
-            fix: "升级 Node.js 到 22.6.0 或更高版本",
+            message: `v${nodeVersion} (需要 ≥24.0.0)`,
+            fix: "升级 Node.js 到 24.0.0 或更高版本",
           },
     );
 

@@ -40,7 +40,7 @@ import {
   loadAuthenticatedChatGptModels,
   type ChatGptModels,
 } from "../../runtime-host/chatgpt-resolution.ts";
-import type { ChatModelSwitching } from "../chat/ink/app.ts";
+import type { ChatModelSwitching } from "../chat/repl-types.ts";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline/promises";
 import type { Readable, Writable } from "node:stream";
 import chalk from "chalk";
@@ -58,11 +58,7 @@ import {
   resolveChatScreenModeRequest,
 } from "../chat/screen-mode.ts";
 import { getCurrentVersion } from "../utils/update-checker.ts";
-import {
-  formatSkillList,
-  isSlashCommandShaped,
-  parseSkillInvocation,
-} from "../chat/ink/commands.ts";
+import { formatSkillList, isSlashCommandShaped, parseSkillInvocation } from "../chat/commands.ts";
 import {
   createChatEngineSignalScope,
   type ChatEngineSignalScope,
@@ -904,7 +900,7 @@ export default defineCommand({
         ? CHAT_ENGINE_SURFACES.json
         : CHAT_ENGINE_SURFACES.oneShot
       : presentationDecision?.presentation === CHAT_PRESENTATIONS.fullscreen
-        ? CHAT_ENGINE_SURFACES.ink
+        ? CHAT_ENGINE_SURFACES.tui
         : CHAT_ENGINE_SURFACES.basicRepl;
     const chatCliScope = createChatCliScope();
     let engine: ConversationEngineInstance | undefined;
@@ -914,7 +910,7 @@ export default defineCommand({
     let terminalAgentStatus: TerminalAgentStatus | undefined;
     try {
       backfillScheduledThreads(config, runtime, store);
-      if (surface === CHAT_ENGINE_SURFACES.ink || surface === CHAT_ENGINE_SURFACES.basicRepl) {
+      if (surface === CHAT_ENGINE_SURFACES.tui || surface === CHAT_ENGINE_SURFACES.basicRepl) {
         modelCatalog.refreshIfStale(catalogRefreshController.signal).then(
           (result) => {
             log.debug(`model catalog refresh: ${result}`);
@@ -1111,16 +1107,16 @@ export default defineCommand({
             ? { instructionsFile: basename(summary.instructionsPath) }
             : {}),
         };
-        let usedInk = false;
+        let usedFullscreen = false;
         if (presentationDecision?.presentation === CHAT_PRESENTATIONS.fullscreen) {
           try {
-            const inkReplSpecifier = new URL(
-              `../chat/ink/run-ink-repl.${moduleExtension}`,
+            const replSpecifier = new URL(
+              `../chat/tui/run-tui-repl.${moduleExtension}`,
               import.meta.url,
             ).href;
-            const { runInkRepl } = (await import(
-              inkReplSpecifier
-            )) as typeof import("../chat/ink/run-ink-repl.ts");
+            const { runTuiRepl } = (await import(
+              replSpecifier
+            )) as typeof import("../chat/tui/run-tui-repl.ts");
             const refreshSubscriptionModels = async () => {
               const choices = await loadAuthenticatedChatGptModels(
                 getChatGptAuthService(),
@@ -1181,7 +1177,7 @@ export default defineCommand({
               connection: chatConnection,
               modelCatalog,
             });
-            await runInkRepl(session, store, isNewSession, {
+            await runTuiRepl(session, store, isNewSession, {
               terminalAgentStatus,
               fastMode,
               getStatus,
@@ -1197,7 +1193,7 @@ export default defineCommand({
               initialThinkingDisplay: config.chat.thinkingDisplay,
               initialAutoApprove,
               onStarted: () => {
-                usedInk = true;
+                usedFullscreen = true;
               },
               signal: signalScope.signal,
               getProvider: () => currentProvider,
@@ -1235,17 +1231,17 @@ export default defineCommand({
                 },
               } satisfies ChatModelSwitching,
             });
-          } catch (inkError) {
-            if (usedInk) {
-              throw inkError;
+          } catch (tuiError) {
+            if (usedFullscreen) {
+              throw tuiError;
             }
             log.info(`会话 ${session.id}`);
             log.warn(
-              `Ink TUI 不可用，回退到基础多轮模式：${inkError instanceof Error ? inkError.message : String(inkError)}`,
+              `TUI 不可用，回退到基础多轮模式：${tuiError instanceof Error ? tuiError.message : String(tuiError)}`,
             );
           }
         }
-        if (!usedInk) {
+        if (!usedFullscreen) {
           process.stderr.write(
             `${renderBannerText(buildBannerLines(banner, process.stdout.columns || 80))}\n`,
           );

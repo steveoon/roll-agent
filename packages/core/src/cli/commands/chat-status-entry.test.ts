@@ -31,7 +31,7 @@ const CASES = [
   { name: "server", tty: [true, true, true], hc: "t-fixture", args: ["--server"], enabled: false },
   { name: "runtime stdio", tty: [true, true, true], hc: "t-fixture", args: [], enabled: false },
   {
-    name: "Ink startup fallback",
+    name: "TUI startup fallback",
     tty: [true, true, true],
     hc: "t-fixture",
     args: ["--screen-mode", "fullscreen"],
@@ -46,8 +46,8 @@ for (const entry of CASES) {
     writeFileSync(
       join(dir, "loader.mjs"),
       `export async function load(url, context, next) {
-      if (url.endsWith('/chat/ink/run-ink-repl.ts')) return { format:'module',shortCircuit:true,
-        source:'export async function runInkRepl() { throw new Error("FIXTURE_INK_STARTUP_FAILURE"); }' };
+      if (url.endsWith('/chat/tui/run-tui-repl.ts')) return { format:'module',shortCircuit:true,
+        source:'export async function runTuiRepl() { throw new Error("FIXTURE_TUI_STARTUP_FAILURE"); }' };
       return next(url, context);
     }`,
     );
@@ -55,7 +55,7 @@ for (const entry of CASES) {
       preload,
       `import os from 'node:os';
 import { syncBuiltinESMExports, register } from 'node:module';
-if (${entry.name === "Ink startup fallback"}) register(new URL('./loader.mjs', import.meta.url));
+if (${entry.name === "TUI startup fallback"}) register(new URL('./loader.mjs', import.meta.url));
 process.stdin.setRawMode = () => process.stdin;
 os.homedir = () => ${JSON.stringify(dir)}; syncBuiltinESMExports();
 process.env.HC_TERMINAL_ID = ${JSON.stringify(entry.hc)};
@@ -146,8 +146,8 @@ globalThis.fetch = async () => new Response('data: '+JSON.stringify({id:'fixture
         assert.equal(stderr.split("\u001B]7501;state=clear\u001B\\").length - 1, 1);
       } else assert.ok(!stderr.includes("\u001B]7501;"));
       if (entry.args.length === 0 && entry.name !== "runtime stdio") assert.equal(entered, true);
-      if (entry.name === "Ink startup fallback") {
-        assert.ok(stderr.includes("FIXTURE_INK_STARTUP_FAILURE"));
+      if (entry.name === "TUI startup fallback") {
+        assert.ok(stderr.includes("FIXTURE_TUI_STARTUP_FAILURE"));
       }
     } finally {
       clearTimeout(watchdog);

@@ -12,7 +12,7 @@ import {
   type ChatEngineOptions,
 } from "./engine-factory.ts";
 
-test("factory admits recovery only for interactive Ink and basic REPL surfaces", async () => {
+test("factory admits recovery only for interactive TUI and basic REPL surfaces", async () => {
   const dir = mkdtempSync(join(tmpdir(), "roll-recovery-surfaces-"));
   const store = new runtime.ThreadStore(dir);
   const config = rollConfigSchema.parse({
@@ -49,7 +49,9 @@ test("factory admits recovery only for interactive Ink and basic REPL surfaces",
       try {
         assert.equal(
           captured?.modelRecovery,
-          surface === "ink" || surface === "basic-repl" ? recovery : undefined,
+          surface === CHAT_ENGINE_SURFACES.tui || surface === CHAT_ENGINE_SURFACES.basicRepl
+            ? recovery
+            : undefined,
           surface,
         );
       } finally {

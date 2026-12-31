@@ -1,6 +1,6 @@
 ---
 name: verify
-description: 使用隔离的 HOME 和 expect PTY 端到端验证 Roll CLI 的 clack 向导及 Ink 界面。适用于检查 roll setup、roll chat、roll agent install 和 roll config 的交互、配置写入与错误处理。
+description: 使用隔离的 HOME 和 expect PTY 端到端验证 Roll CLI 的 clack 向导及全屏聊天界面。适用于检查 roll setup、roll chat、roll agent install 和 roll config 的交互、配置写入与错误处理。
 ---
 
 # roll CLI 端到端验证配方
@@ -11,7 +11,7 @@ description: 使用隔离的 HOME 和 expect PTY 端到端验证 Roll CLI 的 cl
 node --experimental-strip-types /path/to/repo/packages/core/src/cli/index.ts <command>
 ```
 
-- 开发环境按根 `package.json` 的 Node 版本要求运行。只有在验证 Node 22.6–22.12 的兼容性时，直接运行使用 SQLite 的命令才需要手动加 `--experimental-sqlite`。发布版 `packages/core/bin/roll.js` 会自动补上。
+- 开发环境与 Core CLI 要求 Node.js 24.0.0 或更高版本。以根 `package.json` 和 `packages/core/package.json` 的 `engines.node` 为准。
 - 加 `--disable-warning=ExperimentalWarning` 减噪。
 
 ## 环境隔离（必做）
@@ -20,7 +20,7 @@ node --experimental-strip-types /path/to/repo/packages/core/src/cli/index.ts <co
 - **cwd 必须在 repo 外**（如 `$HOME/work`），否则配置发现链会命中 repo 根的 `roll.config.yaml`。
 - 宿主 shell 可能带着 `REPLY_AUTHORITY_*` / `RECRUITMENT_EVENTS_*` 等真实 env——env 检测（`inspectAgentEnvRequirements`）认 `process.env`，要驱动「缺 env」分支必须 `env -u VAR1 -u VAR2 ...` 显式清除。
 
-## expect 驱动交互式界面（clack 向导 / Ink TUI）
+## expect 驱动交互式界面（clack 向导 / 全屏 TUI）
 
 在仓库根目录用 `expect` 执行下面的 Tcl 示例。它创建隔离目录，确认向导进入 provider 选择页，然后取消。检查日志后清理该临时目录。
 
@@ -59,5 +59,5 @@ expect {
 ## 坑
 
 - expect 默认 timeout 10s，npm 安装/doctor 步骤要单独调大。
-- Ink TUI 的提示符是 `›`（UTF-8）不是 ASCII `>`，匹配 banner 文本更稳（如 "Roll Agent v"）。
+- 全屏聊天的提示符为 `›`（UTF-8），可匹配启动横幅中的 `Roll Agent v`。工具审批默认拒绝。验证时单独发送回车，检查目标文件是否实际写入。
 - 假 API key 能进 TUI 但无法对话；退出发 `\x03`。

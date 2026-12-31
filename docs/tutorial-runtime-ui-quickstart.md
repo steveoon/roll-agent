@@ -12,8 +12,8 @@
 
 ## 前置条件
 
-- Node.js `>=22.6.0`
-- 已安装并配置 `roll`
+- 运行 `@roll-agent/client-node` 的客户端需要 Node.js `>=22.6.0`
+- 已安装并配置 `roll`。通过 npm 安装的 CLI 需要 Node.js `>=24.0.0`，独立安装包自带 Node.js
 - 一个包含 `roll.config.yaml` 或可使用默认配置的 Workspace
 
 ## 1. 安装客户端

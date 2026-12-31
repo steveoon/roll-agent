@@ -7,7 +7,7 @@ Use this sequence when `roll` is not installed yet:
 ```bash
 # 1. Check Node.js
 node --version
-# Core requires >= 22.6.0; >= 22.13.0 is recommended (required by browser-use-agent 1.0+ and repo dev)
+# The npm CLI and source checkout require Node.js >= 24.0.0.
 
 # 2. Install roll-core
 npm install -g @roll-agent/core

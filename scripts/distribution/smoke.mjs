@@ -36,6 +36,7 @@ try {
     throw new Error("Wrong bundled Node version");
   }
   await access(join(bundle, "app/dist/ui-assets/index.html"));
+  await access(join(bundle, "app/dist/cli/chat/tui/lib.js"));
   await access(join(bundle, "runtime/LICENSE"));
   check([join(bundle, "app/bin/roll.js"), "--version"]);
   check([join(bundle, "app/bin/roll.js"), "agent", "health"]);

@@ -16,7 +16,7 @@
 - 通用执行、取消、预算、压缩、审批及持久化归 Runtime；配置、认证、Provider 适配、Registry/MCP 和 OS 进程管理归 Core。宿主能力由 Runtime 定义中立接口，Core 实现并注入。
 - 跨进程契约归 Protocol；Node/Electron 消费者优先使用 client-node。不得把完整配置、认证服务、Registry 或具体 MCP manager 重新传入 Runtime。
 - 参数透传不等于功能生效：Provider 变化验证最终请求，执行规则验证 Runtime 状态与实际副作用；边界改动保留默认值、资源所有权和生命周期验证。
-- 保持现有 CLI 交互契约；`roll chat` 工具确认使用 clack 选择式提示。交互方式变化需用户明确要求或方案先确认。
+- 保持现有 CLI 交互契约。`roll chat` 基础 REPL 使用 clack 选择式提示，全屏 TUI 工具确认默认选中拒绝。交互方式变化需用户明确要求或方案先确认。
 - 新增或修改公开行为时同步相关文档；发布型变更按 changeset-workflow 判断版本与 changeset 覆盖。
 - 如意 macOS 原生助手的 Swift 源码在仓库外私有维护。公开仓库和 npm 包仅接收已签名、公证并核对摘要的双架构原生程序，用户安装时不编译。推送前核查全部待推送提交，不得推送含私有源码的历史；签名配置、本机路径和私有仓库信息不得写入公开文档。详见[原生助手发布约束](docs/engineering/release.md#如意-macos-原生助手)。
 
@@ -62,9 +62,8 @@ pnpm --filter @roll-agent/sdk build
 pnpm --filter @roll-agent/smart-reply-agent dev
 ```
 
-**仓库开发环境**：Node.js 下限以根 `package.json#engines` 为准，pnpm 版本以 `package.json#packageManager` 为准；运行命令前核对当前声明与本地工具链。
-发布包大多保持 Node.js ≥22.6.0；Core 启动器会为 Node 22.6–22.12 的 SQLite 命令补
-`--experimental-sqlite`。
+**仓库开发环境**：Node.js 下限以根 `package.json#engines`（`>=24.0.0`）为准，pnpm 版本以 `package.json#packageManager` 为准；运行命令前核对当前声明与本地工具链。
+`@roll-agent/core` 要求 Node.js ≥24.0.0（入口前置版本守卫），其余库与子 Agent 包保持各自 `engines.node`（≥22.6.0 / ≥22.13.0）。
 
 ## TypeScript 约束
 

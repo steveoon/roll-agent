@@ -2,7 +2,7 @@
 
 [![License: FSL-1.1-ALv2](https://img.shields.io/badge/License-FSL--1.1--ALv2-blue.svg)](./LICENSE)
 [![SDK License: MIT](https://img.shields.io/badge/SDK%20%26%20Protocol-MIT-green.svg)](./packages/sdk/LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.6-339933.svg)](./package.json)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D24.0-339933.svg)](./package.json)
 
 轻量级多模型 Agent 编排系统与终端工作台。支持多轮交互会话、自然语言工具路由、结构化管道执行与无人值守定时任务。
 
@@ -46,7 +46,7 @@ Roll 不把所有工具与重度依赖塞进一个臃肿的单体 Agent，而是
 
 ### npm 全局安装
 
-环境要求：Node.js >= 22.6.0（源码开发需 Node.js >= 22.13.0）。
+环境要求：Node.js >= 24.0.0（`@roll-agent/core` CLI 与源码开发统一要求 Node.js >= 24.0.0）。
 
 ```bash
 npm install --global @roll-agent/core
@@ -143,7 +143,12 @@ roll schedule add "巡检仓库依赖安全告警并生成摘要" --name daily-a
 roll schedule service install
 ```
 
-在 `roll chat` 终端界面按 **Ctrl+Y** 可复制本轮对话。用户原话和助手回复分段排列，助手回复中的 Markdown 会转成适合普通输入框的纯文本，保留列表层级、链接地址和代码缩进。剪贴板只包含本轮问答。
+### 4. 全屏聊天
+
+- **输入与历史**　按 Enter 发送，Shift+Enter 换行，Tab 补全命令。输入框为空时按 ↑ 浏览历史，按 ↓ 返回。回复或取消进行中可继续编辑，按 Enter 会保留草稿和附件，等本轮结束后再按 Enter 发送。
+- **阅读与复制**　滚轮或 PgUp / PgDn 翻阅对话，阅读旧消息时新回复不会推走当前内容。按 Ctrl+End 回到底部并恢复跟随。鼠标左键拖选后自动复制所选文本。按 Ctrl+Y 可复制本轮问答，保留列表层级、链接地址和代码缩进。
+- **工具审批**　确认框默认选中「拒绝」。用 PgUp / PgDn 或滚轮核对参数或文件变更，再用方向键选择并按 Enter 确认。按 Esc 拒绝。Shift+Tab 切换自动批准，若正在审批，开启时会同时批准当前请求。定时任务使用独立的 [`/approvals` 二次确认](./docs/how-to-schedule-tasks.md#无人值守策略与待确认放行)。
+- **查看变更**　输入 `/diff on` 展开当前会话中工具返回的变更预览，`/diff off` 折叠超过 40 行的预览。按 `?` 查看更多快捷键。
 
 在全屏聊天中输入 `/share`，可在本机默认浏览器打开 **Roll Share Studio** 分享工作台，将对话一键导出为高清完整长图（2x Retina）。默认选中最后一轮问答，也可自由勾选多轮连续对话拼合；提供「Paper 温润纸感」「Studio 品牌曜黑」「Amber Mist 柔雾微光」「Terminal 极客终端」4 套风格与紧凑/标准/宽屏宽度预设，完整保留 Markdown 粗体、行内代码、列表缩进、表格、语法高亮代码块与 diff 对比。支持隐藏或编辑任意段落、开关外框背景与 Roll 品牌/模型徽章，以及复制图片、保存 PNG 或复制 Markdown。
 
@@ -231,7 +236,7 @@ agents/
 examples/                  Electron / Python Runtime 客户端与结构化输出示例
 ```
 
-本地开发基于 Node.js 原生 Type Stripping 零编译运行（要求 Node.js >= 22.13.0，pnpm 版本见根 `package.json#packageManager`）：
+本地开发基于 Node.js 原生 Type Stripping 零编译运行（要求 Node.js >= 24.0.0，pnpm 版本见根 `package.json#packageManager`）：
 
 ```bash
 pnpm install

@@ -35,7 +35,7 @@ Windows 安装脚本会先校验发行包，再使用包内自带的 Node 与单
 
 ## npm 安装
 
-本机已安装兼容版本 Node/npm 的用户可继续通过 npm 全局安装：
+通过 npm 安装 `@roll-agent/core` 需要 Node.js 24.0.0 或更高版本。先用 `node --version` 检查版本，再执行全局安装。
 
 ```sh
 npm install --global @roll-agent/core

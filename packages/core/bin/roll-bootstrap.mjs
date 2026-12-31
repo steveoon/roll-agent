@@ -1,4 +1,24 @@
 const SQLITE_COMMANDS = new Set(["chat", "runtime", "schedule", "doctor", "update"]);
+export const MIN_NODE_MAJOR = 24;
+
+export function isSupportedNodeVersion(version) {
+  if (typeof version !== "string") {
+    return false;
+  }
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/u.exec(version);
+  if (!match) {
+    return false;
+  }
+  return Number(match[1]) >= MIN_NODE_MAJOR;
+}
+
+export function formatUnsupportedNodeMessage(version) {
+  const current =
+    typeof version === "string" && version.length > 0
+      ? `v${version.replace(/^v/u, "")}`
+      : "未知版本";
+  return `roll 需要 Node.js >= ${String(MIN_NODE_MAJOR)}.0.0（当前 ${current}）。请升级 Node.js 至 ${String(MIN_NODE_MAJOR)} LTS 或使用 Roll 独立安装器。`;
+}
 
 export function resolveCommandName(argv) {
   return argv.find((arg) => !arg.startsWith("-"));
