@@ -11,6 +11,7 @@ const runtimeCompactionStrategies = ["summarize", "truncate"] as const;
 export { runtimeThinkingLevels } from "../llm/thinking-levels.ts";
 export const CHAT_SCREEN_MODES = ["auto", "fullscreen", "inline"] as const;
 export const CHAT_THINKING_DISPLAY_MODES = ["collapsed", "expanded"] as const;
+export const CHAT_THEMES = ["dark", "light", "terminal"] as const;
 export const CHAT_INSTRUCTIONS_MODES = ["auto", "off"] as const;
 
 const browserProfileColorSchema = z
@@ -45,9 +46,15 @@ export const askConfigSchema = z.object({
 
 export const chatScreenModeSchema = z.enum(CHAT_SCREEN_MODES);
 export const chatThinkingDisplaySchema = z.enum(CHAT_THINKING_DISPLAY_MODES);
+export const chatThemeSchema = z.enum(CHAT_THEMES);
 
 export const chatConfigSchema = z.object({
   screenMode: chatScreenModeSchema.default("auto"),
+  /**
+   * 全屏 `roll chat` 视觉主题：`dark`（默认，统一曜石深色画布）、`light`（纸感浅色）、
+   * `terminal`（透底跟随宿主终端配色）。
+   */
+  theme: chatThemeSchema.default("dark"),
   /**
    * 已完成思考内容的展示方式：`collapsed` 折叠为一行摘要（默认），
    * `expanded` 始终完整显示。思考进行中始终实时展示，不受此项影响。
@@ -313,6 +320,7 @@ export type RollConfig = z.infer<typeof rollConfigSchema>;
 export type ChatConfig = z.infer<typeof chatConfigSchema>;
 export type ChatScreenMode = z.infer<typeof chatScreenModeSchema>;
 export type ChatThinkingDisplay = z.infer<typeof chatThinkingDisplaySchema>;
+export type ChatTheme = z.infer<typeof chatThemeSchema>;
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
 export type SchedulerConfig = z.infer<typeof schedulerConfigSchema>;
 export type SchedulerRetentionConfig = z.infer<typeof schedulerRetentionConfigSchema>;

@@ -44,7 +44,16 @@ export type InstalledPackageUpdateEvent =
       readonly delayMs: number;
     }
   | { readonly type: "install-succeeded"; readonly agentName: string }
-  | { readonly type: "install-failed"; readonly agentName: string };
+  | { readonly type: "install-failed"; readonly agentName: string }
+  | { readonly type: "setup-start"; readonly agentName: string }
+  | {
+      readonly type: "setup-succeeded";
+      readonly agentName: string;
+      readonly skipped: boolean;
+      readonly message: string;
+    }
+  | { readonly type: "restart-start"; readonly agentName: string }
+  | { readonly type: "restart-succeeded"; readonly agentName: string };
 
 export type InstalledPackageUpdateReporter = (event: InstalledPackageUpdateEvent) => void;
 
@@ -236,6 +245,7 @@ export async function updateInstalledPackage(
       source: updatedSource,
       ...(discovered.skillBody.length > 0 ? { skillBody: discovered.skillBody } : {}),
     };
+    report({ type: "setup-start", agentName: updated.skill.name });
     const setupResult = await runSetup(updated, {
       ...(input.skipBrowserSetup !== undefined ? { skipBrowserSetup: input.skipBrowserSetup } : {}),
     });
@@ -243,6 +253,12 @@ export async function updateInstalledPackage(
       retryCommand = setupResult.retryCommand;
       throw new Error(`${updated.skill.name} setup 失败：${setupResult.message}`);
     }
+    report({
+      type: "setup-succeeded",
+      agentName: updated.skill.name,
+      skipped: setupResult.skipped,
+      message: setupResult.message,
+    });
     if (!store.replace(agent.skill.name, updated)) {
       throw new Error(`${agent.skill.name} 已从注册表中移除，无法提交元数据刷新`);
     }
@@ -255,7 +271,9 @@ export async function updateInstalledPackage(
       if (input.restartUpdatedAgent === undefined) {
         throw new Error(`Agent "${updated.skill.name}" 缺少更新后的 runtime 恢复器`);
       }
+      report({ type: "restart-start", agentName: updated.skill.name });
       await input.restartUpdatedAgent(updated);
+      report({ type: "restart-succeeded", agentName: updated.skill.name });
     }
 
     return {

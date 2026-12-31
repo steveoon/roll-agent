@@ -3,7 +3,7 @@ import { test, mock } from "node:test";
 import { PassThrough, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { AgentSession, type SessionEvent } from "@roll-agent/runtime";
-import { deadlineStatusFixture } from "../chat/ink/fixtures/deadline-status.e2e-harness.ts";
+import { deadlineStatusFixture } from "../chat/tui/fixtures/deadline-status.e2e-harness.ts";
 import { runRepl } from "./chat.ts";
 import { createTerminalAgentStatus } from "../chat/terminal-agent-status.ts";
 

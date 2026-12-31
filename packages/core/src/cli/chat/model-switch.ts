@@ -21,7 +21,7 @@ import {
   type ChatGptModels,
 } from "../../runtime-host/chatgpt-resolution.ts";
 import type { ChatGptConnection } from "../../runtime-host/chatgpt-connection.ts";
-import type { ChatModelSwitchResult } from "./ink/app.ts";
+import type { ChatModelSwitchResult } from "./repl-types.ts";
 import type { SessionPickerItem } from "./session-picker-format.ts";
 
 /** Keep async resolution separate from the synchronous Engine/host-state commit. */
@@ -130,23 +130,32 @@ export function createInteractiveChatModelControls(options: InteractiveChatModel
   };
 
   return {
+    loadCachedItems: (currentModel: string): readonly SessionPickerItem[] =>
+      chatModelPickerItems(currentConfig(), options.getState().subscriptionModels, currentModel),
     loadItems: async (
       currentModel: string,
       onWarning?: (message: string) => void,
     ): Promise<readonly SessionPickerItem[]> => {
+      const tasks: Array<Promise<void>> = [];
       if (options.refreshSubscriptionModels) {
-        try {
-          await options.refreshSubscriptionModels();
-        } catch (error) {
-          onWarning?.(error instanceof Error ? error.message : String(error));
-        }
+        tasks.push(
+          options.refreshSubscriptionModels().then(
+            () => undefined,
+            (error: unknown) => {
+              onWarning?.(error instanceof Error ? error.message : String(error));
+            },
+          ),
+        );
       }
       if (options.refreshLocalInstances) {
-        try {
-          await refreshLocal();
-        } catch (error) {
-          onWarning?.(error instanceof Error ? error.message : String(error));
-        }
+        tasks.push(
+          refreshLocal().catch((error: unknown) => {
+            onWarning?.(error instanceof Error ? error.message : String(error));
+          }),
+        );
+      }
+      if (tasks.length > 0) {
+        await Promise.allSettled(tasks);
       }
       return chatModelPickerItems(
         currentConfig(),

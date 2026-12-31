@@ -5,10 +5,17 @@ import { dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  formatUnsupportedNodeMessage,
+  isSupportedNodeVersion,
   resolveCommandName,
   shouldEnableSqliteForCommand,
   shouldUseRuntimeServeBundle,
 } from "./roll-bootstrap.mjs";
+
+if (!isSupportedNodeVersion(process.versions.node)) {
+  process.stderr.write(`${formatUnsupportedNodeMessage(process.versions.node)}\n`);
+  process.exit(1);
+}
 
 const perfTraceEnabled = process.env.ROLL_PERF_TRACE === "1";
 function emitBinPerf(phase, durationMs, meta) {

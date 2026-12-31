@@ -125,6 +125,12 @@ def format_exception(error: BaseException) -> str:
     ).rstrip()
 
 
+def node_executable() -> str:
+    # Standalone pnpm exports its own executable as NODE in package scripts.
+    node = os.environ.get("NODE") or "node"
+    return "node" if Path(node).name in ("pnpm", "pnpm.exe") else node
+
+
 def sanitized_child_env(source: Mapping[str, str]) -> dict[str, str]:
     return {
         name: value
@@ -734,7 +740,7 @@ def write_agent_registry(
                 "skillBody": f"# {name}\n\nSynthetic bootstrap benchmark fixture.",
                 "transport": {
                     "type": "stdio",
-                    "command": os.environ.get("NODE", "node"),
+                    "command": node_executable(),
                     "args": [
                         "--disable-warning=ExperimentalWarning",
                         "--experimental-strip-types",
@@ -801,7 +807,7 @@ class PtyFixture:
             "ROLL_CHAT_BENCH_TARGET_ROOT": str(REPO_ROOT),
         }
         command = [
-            os.environ.get("NODE", "node"),
+            node_executable(),
             "--disable-warning=ExperimentalWarning",
             "--experimental-strip-types",
             str(FIXTURE),
@@ -839,7 +845,7 @@ class PtyFixture:
                 self._agent_lifecycle_dir = cwd / "agent-lifecycle"
                 write_agent_registry(agents_dir, self._agent_lifecycle_dir, self.topology)
             command = [
-                os.environ.get("NODE", "node"),
+                node_executable(),
                 "--disable-warning=ExperimentalWarning",
                 "--experimental-strip-types",
                 str(CLI_ENTRY),
@@ -1412,18 +1418,44 @@ def assert_editor_cursor(screen: VirtualScreen, value: str) -> None:
     raise AssertionError(f"could not locate editor value for cursor assertion: {value!r}")
 
 
-def has_unique_sentinels(screen: str, sentinels: Iterable[str]) -> bool:
-    return all(screen.count(sentinel) == 1 for sentinel in sentinels)
-
-
-def assert_unique_sentinels(label: str, screen: str, sentinels: Iterable[str]) -> None:
-    invalid = {
+def sentinel_count_mismatches(
+    screen: str,
+    sentinels: Iterable[str],
+    expected_counts: Mapping[str, int] | None = None,
+) -> dict[str, int]:
+    expected = expected_counts or {}
+    return {
         sentinel: screen.count(sentinel)
         for sentinel in sentinels
-        if screen.count(sentinel) != 1
+        if screen.count(sentinel) != expected.get(sentinel, 1)
     }
+
+
+def has_unique_sentinels(
+    screen: str,
+    sentinels: Iterable[str],
+    expected_counts: Mapping[str, int] | None = None,
+) -> bool:
+    return not sentinel_count_mismatches(screen, sentinels, expected_counts)
+
+
+def assert_unique_sentinels(
+    label: str,
+    screen: str,
+    sentinels: Iterable[str],
+    expected_counts: Mapping[str, int] | None = None,
+) -> None:
+    invalid = sentinel_count_mismatches(screen, sentinels, expected_counts)
     if invalid:
         raise AssertionError(f"{label} sentinel counts are not unique: {invalid}\n{screen}")
+
+
+def resize_expected_sentinel_counts(columns: int, screen: str) -> dict[str, int]:
+    # On wide terminals (>=120 cols) the Inspector's Prompt Outline ("对话脉络") intentionally
+    # renders each user prompt once as a jump anchor alongside the main transcript row.
+    if columns >= 120 and "对话脉络" in screen:
+        return {"PTY_USER_4F21": 2}
+    return {}
 
 
 def expected_agent_catalog(
@@ -1603,18 +1635,18 @@ def run_scenario(scenario: str) -> tuple[dict[str, object], PtyFixture]:
             fixture.send("/")
             fixture.wait_for(
                 lambda screen: re.search(r"›\s+/", screen) is not None
-                and "↑↓ 选择 · Tab 补全" in screen,
+                and re.search(r"^[ \t]*│[ \t]*❯[ \t]+/", screen, re.MULTILINE) is not None,
                 2,
-                "production CLI Ink slash popup",
+                "production CLI slash popup",
             )
             fixture.send("\x15")
             fixture.drain_for(0.04)
             fixture.wait_for(
                 lambda screen: PROMPT in screen
                 and re.search(r"›\s+/", screen) is None
-                and "↑↓ 选择 · Tab 补全" not in screen,
+                and re.search(r"^[ \t]*│[ \t]*❯[ \t]+/", screen, re.MULTILINE) is None,
                 2,
-                "production CLI Ink probe cleanup",
+                "production CLI probe cleanup",
             )
             final_screen = fixture.screen.render()
             assert_prompt(final_screen)
@@ -1699,9 +1731,11 @@ def run_scenario(scenario: str) -> tuple[dict[str, object], PtyFixture]:
             }, fixture
 
         if scenario == "text-stream":
+            fixture.send("stream")
+            fixture.wait_for(lambda screen: editor_value(screen) == "stream", 2, "stream draft echo")
             started = fixture.elapsed_ms()
             first_frame_index = len(fixture.frames)
-            fixture.send("stream\r")
+            fixture.send("\r")
             first_token = fixture.wait_for(
                 lambda screen: "word000" in screen, 3, "first stream token"
             )
@@ -1728,9 +1762,11 @@ def run_scenario(scenario: str) -> tuple[dict[str, object], PtyFixture]:
             }, fixture
 
         if scenario == "tool-stream":
+            fixture.send("tool")
+            fixture.wait_for(lambda screen: editor_value(screen) == "tool", 2, "tool draft echo")
             started = fixture.elapsed_ms()
             first_frame_index = len(fixture.frames)
-            fixture.send("tool\r")
+            fixture.send("\r")
             first_delta = fixture.wait_for(lambda screen: "tool-chunk-00" in screen, 3, "first tool delta")
             fixture.wait_for(lambda screen: "tool-chunk-79" in screen, 5, "final tool delta")
             completed = fixture.wait_for(
@@ -1765,16 +1801,20 @@ def run_scenario(scenario: str) -> tuple[dict[str, object], PtyFixture]:
                 stable = fixture.wait_for(
                     lambda screen: len(fixture.frames) > frames_before_resize
                     and has_unique_sentinels(
-                        screen, (*RESIZE_SENTINELS, "pty-fixture/resize-cycle")
+                        screen,
+                        (*RESIZE_SENTINELS, "pty-fixture/resize-cycle"),
+                        resize_expected_sentinel_counts(columns, screen),
                     ),
                     3,
                     f"unique resize sentinels at {columns}x{rows}",
                 )
                 fixture.wait_quiet(quiet_ms=100)
+                rendered = fixture.screen.render()
                 assert_unique_sentinels(
                     f"resize checkpoint {columns}x{rows}",
-                    fixture.screen.render(),
+                    rendered,
                     (*RESIZE_SENTINELS, "pty-fixture/resize-cycle"),
+                    resize_expected_sentinel_counts(columns, rendered),
                 )
                 assert_editor_cursor(fixture.screen, "PTY_DRAFT_7A52")
                 stable_latencies.append(stable - resized_at)
@@ -1860,9 +1900,15 @@ def run_scenario(scenario: str) -> tuple[dict[str, object], PtyFixture]:
                 fixture.screen.render(),
                 ("PTY_USER_4F21", "PTY_ASSIST_91C7", "pty-fixture/stream-resize"),
             )
+            fixture.send("stream")
+            fixture.wait_for(
+                lambda screen: editor_value(screen) == "stream",
+                2,
+                "stream-resize draft echo",
+            )
             started = fixture.elapsed_ms()
             first_frame_index = len(fixture.frames)
-            fixture.send("stream\r")
+            fixture.send("\r")
             first_token = fixture.wait_for(
                 lambda screen: "word000" in screen, 3, "first stream token"
             )
@@ -2432,7 +2478,7 @@ def compare_baseline(
 
 def environment() -> dict[str, object]:
     node_version = subprocess.check_output(
-        [os.environ.get("NODE", "node"), "--version"], text=True
+        [node_executable(), "--version"], text=True
     ).strip()
     try:
         commit = subprocess.check_output(

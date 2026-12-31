@@ -91,6 +91,19 @@ export function assertRuyiFiles(entries) {
   }
 }
 
+export function assertCoreTuiTarballEntries(entries) {
+  const privateTuiDts = entries.filter(
+    (entry) => entry.startsWith("package/dist/cli/chat/tui/") && entry.endsWith(".d.ts"),
+  );
+  assert.deepEqual(
+    privateTuiDts,
+    [],
+    `Unexpected private cli/chat/tui declaration files in @roll-agent/core tarball: ${privateTuiDts.join(", ")}`,
+  );
+}
+
+const BARE_TUI_IMPORT_RE = /(?:from\s+|import\s*\(\s*)["']tui(?:\/[^"']*)?["']/u;
+
 const PACKAGE_CHECKS = [
   {
     name: "@roll-agent/ruyi-agent",
@@ -136,6 +149,8 @@ const PACKAGE_CHECKS = [
       "package/dist/native/darwin/Roll Server.app/Contents/Info.plist",
       ROLL_SERVER_EXECUTABLE,
       "package/dist/native/darwin/Roll Server.app/Contents/Resources/AppIcon.icns",
+      "package/dist/cli/chat/tui/lib.js",
+      "package/dist/cli/chat/tui/THIRD_PARTY_NOTICES.txt",
       "package/dist/runtime-serve/entry.mjs",
       "package/dist/runtime-serve/THIRD_PARTY_NOTICES.txt",
       "package/share.html",
@@ -149,8 +164,55 @@ const PACKAGE_CHECKS = [
       assert.equal(manifest.exports?.["."].default, "./dist/cli/index.js");
       assert.equal(manifest.exports?.["."].types, "./dist/cli/index.d.ts");
       assert.equal(manifest.bin?.roll, "./bin/roll.js");
+      assert.equal(manifest.engines?.node, ">=24.0.0");
+      assert.equal(
+        manifest.dependencies?.tui,
+        undefined,
+        "@roll-agent/core must bundle tui instead of declaring it as a runtime dependency",
+      );
+      assert.equal(
+        manifest.dependencies?.scriptc,
+        undefined,
+        "@roll-agent/core must not declare scriptc as a runtime dependency",
+      );
+      assert.equal(
+        manifest.dependencies?.ink,
+        undefined,
+        "@roll-agent/core must not declare ink as a runtime dependency",
+      );
+      assert.equal(
+        manifest.dependencies?.react,
+        undefined,
+        "@roll-agent/core must keep react in devDependencies (Vite UI build only)",
+      );
     },
-    async verifyArchive(tarballPath) {
+    async verifyArchive(tarballPath, entries) {
+      assertCoreTuiTarballEntries(entries);
+
+      const tuiNotices = await readPackedText(
+        tarballPath,
+        "package/dist/cli/chat/tui/THIRD_PARTY_NOTICES.txt",
+      );
+      assert.ok(
+        tuiNotices.includes("Apache License") && tuiNotices.includes("Version 2.0"),
+        "Packaged tui THIRD_PARTY_NOTICES.txt must include Apache-2.0 license text",
+      );
+      assert.ok(
+        tuiNotices.includes("Unicode License v3"),
+        "Packaged tui THIRD_PARTY_NOTICES.txt must include Unicode License v3 notice",
+      );
+
+      for (const entry of entries) {
+        if (!entry.endsWith(".js") && !entry.endsWith(".mjs") && !entry.endsWith(".d.ts")) {
+          continue;
+        }
+        const source = await readPackedText(tarballPath, entry);
+        assert.ok(
+          !BARE_TUI_IMPORT_RE.test(source),
+          `@roll-agent/core packaged file still contains bare "tui" import: ${entry}`,
+        );
+      }
+
       const { stdout: listing } = await execFileAsync("tar", [
         "-tvf",
         tarballPath,

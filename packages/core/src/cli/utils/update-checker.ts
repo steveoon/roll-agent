@@ -151,19 +151,24 @@ function readPackageCacheEntry(packageName: string): PackageVersionCacheEntry | 
   return readCache()?.packages[packageName];
 }
 
-async function fetchLatestPublishedVersionFromRegistry(
-  packageName: string,
-  options: PackageVersionQueryOptions = {},
+async function fetchRegistryString(
+  packageSpec: string,
+  field: "version" | "engines.node",
+  options: PackageVersionQueryOptions,
 ): Promise<string | undefined> {
   try {
     const networkArgs = npmViewNetworkArgs({
       ...(options.registry ? { registry: options.registry } : {}),
       ...(options.fetchRetries !== undefined ? { fetchRetries: options.fetchRetries } : {}),
     });
+    // Match npm install -g: a project's .npmrc must not redirect either Core lookup.
+    if (packageSpec === CORE_PACKAGE_NAME || packageSpec.startsWith(`${CORE_PACKAGE_NAME}@`)) {
+      networkArgs.push("--global");
+    }
     const { stdout } = await runPackageManager(
       {
         command: "npm",
-        args: ["view", packageName, "version", "--json", ...networkArgs],
+        args: ["view", packageSpec, field, "--json", ...networkArgs],
       },
       {
         timeout: options.timeoutMs ?? DEFAULT_VIEW_TIMEOUT_MS,
@@ -178,6 +183,20 @@ async function fetchLatestPublishedVersionFromRegistry(
   } catch {
     return undefined;
   }
+}
+
+/** Check the exact release that npm will install, not a possibly moving dist-tag. */
+export async function fetchCoreNodeMinimum(
+  version: string,
+  options: PackageVersionQueryOptions,
+): Promise<string | undefined> {
+  const range = await fetchRegistryString(
+    `${CORE_PACKAGE_NAME}@${version}`,
+    "engines.node",
+    options,
+  );
+  // Core publishes a single >=x.y.z floor. Never guess at a different range syntax.
+  return range?.trim().match(/^>=\s*(\d+\.\d+\.\d+)$/u)?.[1];
 }
 
 export async function fetchLatestPublishedVersion(
@@ -196,7 +215,7 @@ async function queryPublishedVersion(
     return { latest: cache.latestVersion, unavailable: false };
   }
   if (options.allowNetwork === false) return { latest: cache?.latestVersion, unavailable: false };
-  const latest = await fetchLatestPublishedVersionFromRegistry(packageName, options);
+  const latest = await fetchRegistryString(packageName, "version", options);
   if (latest) {
     writePackageCacheEntry(packageName, latest);
     return { latest, unavailable: false };

@@ -43,7 +43,7 @@ jobs:
         shard:
           - unit-core-runtime
           - unit-shell
-          - unit-ink-engine
+          - unit-tui-engine
           - unit-scheduler-lease
           - e2e-runtime-lease
           - e2e-workspace
@@ -63,7 +63,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: 22.14.0
+          node-version: 24.18.0
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -84,7 +84,6 @@ jobs:
           packages/runtime/src/scheduler/schedule-calendar.test.ts
           packages/runtime/src/scheduler/schedule-rounds.test.ts
           packages/core/src/ui/schedule-controller.test.ts
-          packages/core/src/cli/chat/ink/session-picker.test.ts
           packages/core/src/config/runtime-context.test.ts
           packages/core/src/scheduler-host/config-context.test.ts
           packages/runtime/src/scheduler/host-context.test.ts
@@ -93,7 +92,7 @@ jobs:
           packages/core/src/runtime-host/workspace-identity.test.ts
           packages/core/src/runtime-host/chat-config-binding.test.ts
           packages/core/src/runtime-host/thread-model-host.test.ts
-          packages/core/src/cli/chat/ink/commands.test.ts
+          packages/core/src/cli/chat/commands.test.ts
           packages/core/src/cli/chat/session-picker-format.test.ts
           packages/core/src/cli/chat/fast-mode.test.ts
           packages/core/src/cli/chat/model-switch.test.ts
@@ -125,8 +124,8 @@ jobs:
           packages/runtime/src/tool-bridge/bash-tool.test.ts
           packages/runtime/src/tool-bridge/session-exec-tool.test.ts
 
-      - name: Ink TUI and runtime engine unit tests
-        if: matrix.shard == 'unit-ink-engine'
+      - name: TUI and runtime engine unit tests
+        if: matrix.shard == 'unit-tui-engine'
         run: >
           node --experimental-strip-types --experimental-sqlite --test --test-concurrency=3
           packages/core/src/cli/commands/config-setup.test.ts
@@ -138,13 +137,24 @@ jobs:
           packages/runtime/src/server/runtime-server.test.ts
           packages/core/src/config/migration.test.ts
           packages/core/src/config/schema.test.ts
-          packages/core/src/cli/chat/ink/display-width.test.ts
-          packages/core/src/cli/chat/ink/line-buffer.test.ts
-          packages/core/src/cli/chat/ink/editor-keymap.test.ts
-          packages/core/src/cli/chat/ink/text-prompt.test.ts
-          packages/core/src/cli/chat/ink/state.test.ts
-          packages/core/src/cli/chat/ink/app.test.ts
+          packages/core/src/cli/chat/display-width.test.ts
+          packages/core/src/cli/chat/paste-attachments.test.ts
+          packages/core/src/cli/chat/state.test.ts
+          packages/core/src/cli/chat/session-runner.test.ts
+          packages/core/src/cli/chat/tui/confirm-dialog.test.ts
+          packages/core/src/cli/chat/tui/lib.test.ts
+          packages/core/src/cli/chat/tui/motion.test.ts
+          packages/core/src/cli/chat/tui/pickers.test.ts
+          packages/core/src/cli/chat/tui/prompt.test.ts
+          packages/core/src/cli/chat/tui/stderr-guard.test.ts
+          packages/core/src/cli/chat/tui/theme.test.ts
+          packages/core/src/cli/chat/tui/tool-summary.test.ts
+          packages/core/src/cli/chat/tui/transcript-scroll.test.ts
+          packages/core/src/cli/chat/tui/tui-app.test.ts
+          packages/core/src/cli/chat/tui/tui-phase2.test.ts
+          packages/core/src/cli/chat/tui/tui-redesign.test.ts
           packages/core/src/cli/utils/chat-renderer.test.ts
+          packages/core/src/cli/utils/cli-pipeline-progress.test.ts
           packages/core/src/skills/library.test.ts
 
       - name: Scheduler and managed Agent unit tests

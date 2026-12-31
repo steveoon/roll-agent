@@ -46,6 +46,40 @@ test("e2e smoke: failed version lookup skips self-update without claiming instal
   }
 });
 
+test("e2e smoke: npm preflight skips incompatible or unknown Node requirements before install", (t) => {
+  const workspace = mkdtempSync(resolve(tmpdir(), "roll-node-preflight-"));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const bin = resolve(workspace, "fake-bin");
+  const env = {
+    HOME: workspace,
+    PATH: `${bin}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}`,
+  };
+  writeFileSync(resolve(workspace, "roll.config.yaml"), "{}\n");
+  const marker = resolve(bin, "core-install");
+  createFakeNpm(bin, NEXT_PATCH_CORE_VERSION, ">=99.0.0");
+  for (const args of [["update", "--check"], ["update"]]) {
+    const result = runRoll(args, workspace, { env });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /Node\.js 版本不满足升级要求/);
+    assert.ok(result.stderr.includes(process.version));
+    assert.match(result.stderr, /最低要求\s+v99\.0\.0/);
+    assert.ok(result.stderr.includes(process.platform === "win32" ? "install.ps1" : "install.sh"));
+    assert.doesNotMatch(result.stderr, /已是最新版本|已更新到|Run roll update|准备维护/);
+    if (args.length === 1) assert.match(result.stderr, /已跳过 Roll 本体升级/);
+    assert.equal(existsSync(marker), false);
+  }
+  createFakeNpm(bin, NEXT_PATCH_CORE_VERSION, "");
+  const unknown = runRoll(["update"], workspace, { env });
+  assert.equal(unknown.status, 0, unknown.stderr);
+  assert.match(unknown.stderr, /无法确认.*Node\.js 版本要求/);
+  assert.equal(existsSync(marker), false);
+
+  createFakeNpm(bin, NEXT_PATCH_CORE_VERSION, `>=${process.versions.node}`);
+  const compatible = runRoll(["update"], workspace, { env });
+  assert.equal(compatible.status, 0, compatible.stderr);
+  assert.ok(readFileSync(marker, "utf8").includes(`@roll-agent/core@${NEXT_PATCH_CORE_VERSION}`));
+});
+
 test("e2e smoke: installed-package rename is rejected and its directory is rolled back", () => {
   const workspace = mkdtempSync(resolve(tmpdir(), `roll-update-package-rename-${randomUUID()}-`));
   const fakeBinDir = resolve(workspace, "fake-bin");

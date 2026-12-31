@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { PUBLISHED_PACKAGES } from "./published-packages.mjs";
 import {
+  assertCoreTuiTarballEntries,
   assertLicenseTextMatches,
   assertRuyiFiles,
   SUSPICIOUS_FILE_NAMES,
@@ -24,6 +25,22 @@ describe("published-package tarball IoCs", () => {
     ]) {
       assert.throws(() => assertRuyiFiles([...files, `package/${extra}`]), /Unexpected Ruyi/u);
     }
+  });
+
+  it("rejects private cli/chat/tui declaration files in @roll-agent/core tarballs", () => {
+    assertCoreTuiTarballEntries([
+      "package/dist/cli/chat/tui/lib.js",
+      "package/dist/cli/chat/tui/THIRD_PARTY_NOTICES.txt",
+      "package/dist/cli/index.d.ts",
+    ]);
+    assert.throws(
+      () =>
+        assertCoreTuiTarballEntries([
+          "package/dist/cli/chat/tui/lib.js",
+          "package/dist/cli/chat/tui/lib.d.ts",
+        ]),
+      /Unexpected private cli\/chat\/tui declaration files/u,
+    );
   });
 
   it("rejects the Shai-Hulud payload filenames in packed tarballs", () => {

@@ -103,7 +103,7 @@ export function terminalAgentStatusEnabled(env: TerminalAgentEnvironment): boole
   );
 }
 
-/** Capture the actual TTY descriptor before Ink patches stream.write. Never uses Ink or logs. */
+/** Capture the actual TTY descriptor before the fullscreen TUI installs its stderr guard. */
 export function createInteractiveTerminalAgentStatus(interactive: boolean): TerminalAgentStatus {
   const fd = process.stderr.fd;
   return createTerminalAgentStatus({

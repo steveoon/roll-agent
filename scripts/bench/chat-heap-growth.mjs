@@ -49,7 +49,7 @@ const repoRoot = resolvePath(options["target-root"]);
 if (options.help) {
   process.stdout.write(`用法: node scripts/bench/chat-heap-growth.mjs [选项]
 
-在 tmux 里启动真实的 roll chat（Ink 全屏 REPL），用本地假 DashScope SSE 服务持续输出长 reasoning +
+在 tmux 里启动真实的 roll chat（全屏 TUI REPL），用本地假 DashScope SSE 服务持续输出长 reasoning +
 工具调用，采样 GC 后的堆占用，输出堆增长斜率并给出 PASS/FAIL。
 
 选项:
@@ -132,7 +132,7 @@ function tmux(args, { allowFailure = false } = {}) {
 
 function requireTmux() {
   if (tmux(["-V"], { allowFailure: true }) === undefined) {
-    fail("需要 tmux（Ink 全屏 REPL 只在真实 PTY 下启用）");
+    fail("需要 tmux（全屏 TUI REPL 只在真实 PTY 下启用）");
   }
 }
 

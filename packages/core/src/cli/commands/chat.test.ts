@@ -67,10 +67,10 @@ function sink(): Writable {
   });
 }
 
-test("Ink/basic/positional/json/server share one effective capability manifest", async () => {
+test("TUI/basic/positional/json/server share one effective capability manifest", async () => {
   const root = mkdtempSync(join(tmpdir(), "roll-chat-surfaces-"));
   const cases = [
-    ["Ink", CHAT_ENGINE_SURFACES.ink],
+    ["TUI", CHAT_ENGINE_SURFACES.tui],
     ["basic REPL", CHAT_ENGINE_SURFACES.basicRepl],
     ["positional one-shot", CHAT_ENGINE_SURFACES.oneShot],
     ["JSON one-shot", CHAT_ENGINE_SURFACES.json],

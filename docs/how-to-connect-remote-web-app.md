@@ -138,7 +138,7 @@ if (result?.output.status === "available") {
 后台服务部署注意事项（`launchd` 或系统计划任务不会继承交互式终端的 Shell 环境变量）：
 
 - 模型服务的 API Key 应直接写入 `roll.config.yaml`，避免依赖 `${ENV_VAR}` 环境变量占位符。
-- 建议使用 Node.js `>=22.13.0`，以便内置 `node:sqlite` 无需额外传递 `--experimental-sqlite` 启动参数。
+- 通过 npm 安装的 `roll` 需要 Node.js `>=24.0.0`。独立安装包自带 Node.js。
 
 在本地开发或受控 OEM 环境中也可直接通过 CLI 完成配置，但一次性配对码必须由受信任的上游进程通过标准输入（stdin）传入，严禁出现在命令行参数、配置文件或日志中：
 

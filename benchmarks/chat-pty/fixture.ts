@@ -10,12 +10,12 @@ const targetEntry = process.env.ROLL_CHAT_BENCH_ENTRY ?? "src";
 if (targetEntry !== "src" && targetEntry !== "dist") {
   throw new Error("ROLL_CHAT_BENCH_ENTRY must be src or dist");
 }
-const inkPath = resolve(
+const tuiPath = resolve(
   targetRoot,
-  `packages/core/${targetEntry}/cli/chat/ink/run-ink-repl.${targetEntry === "dist" ? "js" : "ts"}`,
+  `packages/core/${targetEntry}/cli/chat/tui/run-tui-repl.${targetEntry === "dist" ? "js" : "ts"}`,
 );
-const { runInkRepl }: typeof import("../../packages/core/src/cli/chat/ink/run-ink-repl.ts") =
-  await import(pathToFileURL(inkPath).href);
+const { runTuiRepl }: typeof import("../../packages/core/src/cli/chat/tui/run-tui-repl.ts") =
+  await import(pathToFileURL(tuiPath).href);
 
 const SCENARIOS = [
   "fixture-ink-cold-start",
@@ -81,7 +81,7 @@ async function* toolStream(): AsyncIterable<SessionEvent> {
       delta: `tool-chunk-${String(index).padStart(2, "0")}${index % 8 === 7 ? "\n" : " "}`,
     };
     // Group markers into bounded lines so every chunk remains observable even
-    // when Ink coalesces several 5 ms deltas into one visible frame.
+    // when the TUI coalesces several 5 ms deltas into one visible frame.
     await delay(5);
   }
   // Leave the final tail visible for at least one terminal repaint before committing the row.
@@ -182,7 +182,7 @@ if (!isScenario(scenarioArg)) {
     deleteThread() {},
   };
 
-  await runInkRepl(session, store, true, {
+  await runTuiRepl(session, store, true, {
     model: `pty-fixture/${scenarioArg}`,
     banner: {
       version: "benchmark",

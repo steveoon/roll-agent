@@ -5,7 +5,7 @@ const FAILURE_LABELS: Readonly<Record<ContextCompactionFailure["reason"], string
   error: "失败",
 };
 
-/** Shared by Ink and the basic renderer; older events do not imply a failure cause. */
+/** Shared by the fullscreen TUI and the basic renderer; older events do not imply a failure cause. */
 export function formatCompactionNoChange(
   event: Extract<SessionEvent, { type: "context-compacted" }>,
 ): string | undefined {

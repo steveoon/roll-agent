@@ -376,7 +376,7 @@ export interface ApprovalBrowserControllerOptions {
   readonly onMutated?: () => void;
 }
 
-/** Shared navigation & execution controller for Ink `/approvals` and basic REPL `/approvals`. */
+/** Shared navigation & execution controller for fullscreen TUI and basic REPL `/approvals`. */
 export class ApprovalBrowserController {
   readonly #port: ScheduleApprovalPort;
   readonly #onMutated: (() => void) | undefined;

@@ -488,6 +488,16 @@ class MarkerOracleTests(unittest.TestCase):
                 sentinels,
             )
 
+        wide_screen = "▎ PTY_USER_4F21 │ 对话脉络\nPTY_ASSIST_91C7 │ ▌ 1 PTY_USER_4F21\nPTY_DRAFT_7A52"
+        expected = benchmark.resize_expected_sentinel_counts(140, wide_screen)
+        self.assertEqual(expected, {"PTY_USER_4F21": 2})
+        benchmark.assert_unique_sentinels(
+            "wide checkpoint",
+            wide_screen,
+            benchmark.RESIZE_SENTINELS,
+            expected,
+        )
+
 
 class EditorCursorTests(unittest.TestCase):
     def test_visible_cursor_at_cjk_insertion_point_passes(self) -> None:
@@ -555,6 +565,12 @@ class VirtualScreenTests(unittest.TestCase):
 
 
 class PtyEnvironmentTests(unittest.TestCase):
+    def test_standalone_pnpm_is_not_a_node_runtime(self) -> None:
+        with mock.patch.dict(benchmark.os.environ, {"NODE": "/bin/pnpm"}):
+            self.assertEqual(benchmark.node_executable(), "node")
+        with mock.patch.dict(benchmark.os.environ, {"NODE": "/custom/node24"}):
+            self.assertEqual(benchmark.node_executable(), "/custom/node24")
+
     def test_child_process_explicitly_disables_ci_classification(self) -> None:
         process = SimpleNamespace(pid=1234)
         with (

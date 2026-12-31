@@ -8,7 +8,7 @@
 
 同时满足以下条件时自动启用，无需新增 Roll 配置：
 
-- 当前是交互式聊天，覆盖 Ink 全屏与基础 REPL（`roll chat --screen-mode inline`）。Ink 启动失败回退到基础 REPL 时沿用同一个上报器。
+- 当前是交互式聊天，覆盖全屏 TUI 与基础 REPL（`roll chat --screen-mode inline`）。TUI 启动失败回退到基础 REPL 时沿用同一个上报器。
 - 进程继承了非空的 `HC_TERMINAL_ID`。
 - 标准输入、标准输出和标准错误均为 TTY。
 
@@ -55,10 +55,10 @@
 ```sh
 env NODE_ENV=test node --experimental-strip-types --experimental-sqlite --test \
   packages/core/src/cli/chat/terminal-agent-status.test.ts \
-  packages/core/src/cli/chat/ink/use-session-status.test.ts \
+  packages/core/src/cli/chat/session-runner.test.ts \
   packages/core/src/cli/commands/chat-status.test.ts \
   packages/core/src/cli/commands/chat-status-entry.test.ts \
-  packages/core/src/cli/chat/ink/terminal-agent-status.pty.test.ts \
-  packages/core/src/cli/chat/ink/permission-deadline.pty.test.ts \
+  packages/core/src/cli/chat/tui/terminal-agent-status.pty.test.ts \
+  packages/core/src/cli/chat/tui/permission-deadline.pty.test.ts \
   packages/core/src/cli/utils/chat-renderer.test.ts
 ```

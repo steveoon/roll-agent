@@ -28,7 +28,7 @@ export type ConversationEngineInstance = InstanceType<RuntimeModule["Conversatio
 export type ChatEngineOptions = ConstructorParameters<RuntimeModule["ConversationEngine"]>[0];
 
 export const CHAT_ENGINE_SURFACES = {
-  ink: "ink",
+  tui: "tui",
   basicRepl: "basic-repl",
   oneShot: "one-shot",
   json: "json",
@@ -39,7 +39,7 @@ export const CHAT_ENGINE_SURFACES = {
 export type ChatEngineSurface = (typeof CHAT_ENGINE_SURFACES)[keyof typeof CHAT_ENGINE_SURFACES];
 
 const CHAT_HOST_MODE_BY_SURFACE = {
-  [CHAT_ENGINE_SURFACES.ink]: "interactive",
+  [CHAT_ENGINE_SURFACES.tui]: "interactive",
   [CHAT_ENGINE_SURFACES.basicRepl]: "interactive",
   [CHAT_ENGINE_SURFACES.oneShot]: "one-shot",
   [CHAT_ENGINE_SURFACES.json]: "one-shot",

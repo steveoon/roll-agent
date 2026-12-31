@@ -104,7 +104,7 @@ for (const [name, scenario] of Object.entries(scenarios)) {
       const uiSource = `
         import assert from 'node:assert/strict';
         import { ConversationEngine } from ${JSON.stringify(import.meta.resolve("@roll-agent/runtime"))};
-        export async function runInkRepl(_session, _store, _isNew, options) {
+        export async function runTuiRepl(_session, _store, _isNew, options) {
           options.onStarted();
           const { fastMode, connection } = options;
           const switches = [];
@@ -130,7 +130,7 @@ for (const [name, scenario] of Object.entries(scenarios)) {
         `export async function load(url, context, next) {
           if (url.endsWith('/auth/chatgpt/service.ts')) return {
             format: 'module', shortCircuit: true, source: ${JSON.stringify(authSource)} };
-          if (url.endsWith('/chat/ink/run-ink-repl.ts')) return {
+          if (url.endsWith('/chat/tui/run-tui-repl.ts')) return {
             format: 'module', shortCircuit: true, source: ${JSON.stringify(uiSource)} };
           return next(url, context);
         }`,

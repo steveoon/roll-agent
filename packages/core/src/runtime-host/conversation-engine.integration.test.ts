@@ -21,7 +21,7 @@ import {
   type AgentBootstrapIssue,
 } from "@roll-agent/runtime";
 import { threadIdSchema } from "@roll-agent/protocol";
-import { messagesToHistory } from "../cli/chat/ink/history-from-messages.ts";
+import { messagesToHistory } from "../cli/chat/history-from-messages.ts";
 
 import type {
   LanguageModelV4,

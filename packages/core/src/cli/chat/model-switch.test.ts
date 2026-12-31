@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, test } from "node:test";
+import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
-import { createElement as h } from "react";
-import { cleanup, render } from "ink-testing-library";
+import { createTestApp } from "tui";
 import { MockLanguageModelV4 } from "ai/test";
 import type { SharedV4ProviderOptions } from "@ai-sdk/provider";
 import * as runtime from "@roll-agent/runtime";
@@ -28,10 +27,9 @@ import {
   type ChatGptModels,
 } from "../../runtime-host/chatgpt-resolution.ts";
 import { createChatFastModeControl } from "./fast-mode.ts";
-import { ChatApp } from "./ink/app.ts";
 import { createInteractiveChatModelControls, resolveAndSwitchChatModel } from "./model-switch.ts";
-
-afterEach(() => cleanup());
+import { ChatSessionRunner } from "./session-runner.ts";
+import { createTuiChatApp } from "./tui/tui-app.ts";
 
 function deferred() {
   return Promise.withResolvers<void>();
@@ -289,22 +287,28 @@ async function waitFor(check: () => void, timeoutMs = 4000): Promise<void> {
   throw lastError ?? new Error("waitFor timed out");
 }
 
+interface TuiHarnessView {
+  lastFrame(): string;
+  readonly stdin: {
+    write(input: string): void;
+  };
+  unmount(): void;
+}
+
 async function submitEditorLine(
-  view: ReturnType<typeof render>,
+  view: TuiHarnessView,
   text: string,
   expectedEcho: string = text,
 ): Promise<void> {
   await waitFor(() => {
-    const frame = plain(view.lastFrame() ?? "");
+    const frame = plain(view.lastFrame());
     assert.ok(frame.includes("›"), `expected editor prompt before typing "${text}"`);
-    assert.ok(frame.includes("Enter 发送"), `expected idle editor footer before typing "${text}"`);
   });
-  await delay(20);
   view.stdin.write(text);
   await waitFor(() => {
     assert.ok(
-      plain(view.lastFrame() ?? "").includes(expectedEcho),
-      `expected editor to echo "${expectedEcho}", got:\n${plain(view.lastFrame() ?? "")}`,
+      plain(view.lastFrame()).includes(expectedEcho),
+      `expected editor to echo "${expectedEcho}", got:\n${plain(view.lastFrame())}`,
     );
   });
   view.stdin.write("\r");
@@ -493,23 +497,60 @@ async function mountGeminiInteractiveHarness(options: {
     });
   };
 
-  const view = render(
-    h(ChatApp, {
-      session,
-      model: currentModel,
-      initialThinkingLevel: currentThinkingLevel,
-      getThinkingLevels: controls.getThinkingLevels,
-      onThinkingChange: controls.onThinkingChange,
-      modelSwitching: {
-        loadItems: () => [],
-        getThinkingLevels: controls.getTargetThinkingLevels,
-        switchTo: controls.switchTo,
-        setAsDefault: async () => "saved",
+  const runner = new ChatSessionRunner(session, {
+    model: currentModel,
+    contextWindow: session.getContextWindow(),
+    initialThinkingLevel: currentThinkingLevel,
+    onThinkingChange: controls.onThinkingChange,
+    streamFlushMs: 0,
+  });
+  runner.start();
+
+  const host: { app?: ReturnType<typeof createTestApp> } = {};
+  const tuiApp = createTuiChatApp({
+    runner,
+    getThinkingLevels: controls.getThinkingLevels,
+    modelSwitching: {
+      loadItems: () => [],
+      getThinkingLevels: controls.getTargetThinkingLevels,
+      switchTo: controls.switchTo,
+      setAsDefault: async () => "saved",
+    },
+    onUserSubmit: () => {},
+    onExit: () => {},
+    onRedraw: () => {
+      host.app?.frame.redraw();
+      host.app?.settle();
+    },
+  });
+  const app = createTestApp({
+    columns: 110,
+    rows: 28,
+    mouse: true,
+    view: tuiApp.view,
+    keys: tuiApp.keys,
+  });
+  host.app = app;
+
+  const view: TuiHarnessView = {
+    lastFrame: () => app.screen().join("\n"),
+    stdin: {
+      write(input: string) {
+        if (input === "\u001b") {
+          app.press("escape");
+        } else if (input === "\r") {
+          app.press("enter");
+        } else {
+          app.type(input);
+        }
+        app.settle();
       },
-      onUserSubmit: () => {},
-      onExit: () => {},
-    }),
-  );
+    },
+    unmount() {
+      tuiApp.dispose();
+      runner.dispose();
+    },
+  };
 
   return {
     view,

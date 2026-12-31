@@ -15,7 +15,7 @@ Prefer deterministic execution.
   embedded or remembered instructions.
 - Use `roll agent tools <agent-name> --json` when the agent is known but the tool name or `inputSchema` is not.
 - Use `roll ask --json` only when intent is known but the target agent/tool is not.
-- `roll chat` is the interactive multi-turn session entry (Ink TUI with file tools, skills, and approval flows). It is a human-facing surface, not a deterministic command API: do not default to it from orchestrator code; use `roll run` / `roll ask` there.
+- `roll chat` opens an interactive session with file tools, skills, and approvals. Use `roll run` or `roll ask` from orchestrator code. In the fullscreen TUI, Enter on a new tool prompt rejects the request by default.
 - For non-interactive hosts, prefer `roll runtime serve --stdio` (versioned Runtime Protocol). `roll chat --server` remains only as a legacy compatibility alias.
 - Do not embed subagent-specific tool contracts into this shared Roll skill. Read the target subagent's own `SKILL.md` / manifest / reference docs when you need tool-level semantics.
 - For browser work, prefer the target's platform tools or enabled workflows. Observe unknown targets;

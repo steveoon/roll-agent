@@ -51,11 +51,15 @@ import {
   resolveInstalledPackageRoot,
 } from "../../registry/source.ts";
 import { McpClientManager } from "../../mcp/client-manager.ts";
-import { log, createSpinner } from "../utils/output.ts";
+import { log } from "../utils/output.ts";
+import { CliPipelineProgress, type PipelineStepSpec } from "../utils/cli-pipeline-progress.ts";
+import { DISTRIBUTION_UPDATE_PHASES } from "../../execution-environment/distribution-progress.ts";
 import {
   checkForUpdate,
   checkPublishedPackageUpdate,
+  fetchCoreNodeMinimum,
   getCurrentVersion,
+  isNewerVersion,
   isPinnedPublishedPackageSpec,
   type PublishedPackageUpdateInfo,
   type PublishedPackageUpdateStatus,
@@ -90,7 +94,7 @@ import {
   type PreparedDistribution,
 } from "../../execution-environment/distribution.ts";
 import {
-  createDistributionUpdateReporter,
+  formatDistributionDownloadProgress,
   formatDistributionDownloadTimeout,
   formatDistributionDownloadNetworkError,
 } from "../utils/distribution-update-progress.ts";
@@ -302,26 +306,53 @@ function getInstalledPackageUpdateSpec(agent: RegisteredAgent): string | undefin
   return packageSpec;
 }
 
+const DISTRIBUTION_PHASE_LABELS = {
+  [DISTRIBUTION_UPDATE_PHASES.verify]: "校验发行包",
+  [DISTRIBUTION_UPDATE_PHASES.extract]: "解压发行包",
+  [DISTRIBUTION_UPDATE_PHASES.check]: "验证启动",
+} as const;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (true) {
+        const current = nextIndex;
+        nextIndex += 1;
+        if (current >= items.length) break;
+        results[current] = await worker(items[current]!, current);
+      }
+    }),
+  );
+  return results;
+}
+
 /** 更新 roll-core 自身 */
 async function updateSelf(
   latest: string,
   dryRun: boolean,
   install: InstallConfig,
   target: Extract<SelfUpdateTarget, { channel: "npm" }>,
-): Promise<boolean> {
+  onProgress?: (detail: string) => void,
+): Promise<{ readonly updated: boolean; readonly error?: string }> {
   const current = getCurrentVersion();
   if (current === latest) {
-    log.info(`roll 已是最新版本 (v${current})`);
-    return false;
+    return { updated: false };
   }
 
-  log.info(`roll v${current} → v${latest}`);
   if (dryRun) {
-    log.info("[dry-run] 跳过实际更新");
-    return true;
+    onProgress?.("[dry-run] 跳过实际更新");
+    return { updated: true };
   }
 
-  const spinner = createSpinner("正在更新 @roll-agent/core...").start();
+  onProgress?.(`npm install @roll-agent/core@${latest}…`);
   const installSpec: PackageManagerRunSpec = {
     command: "npm",
     args: [
@@ -340,72 +371,67 @@ async function updateSelf(
       {
         ...buildNpmRetryPolicy(install.fetchRetries),
         onRetry: ({ attempt, delayMs }) => {
-          spinner.text = `roll 更新遇到网络问题，${Math.round(delayMs / 1000)}s 后重试（第 ${attempt + 1} 次）...`;
+          onProgress?.(
+            `遇到网络问题，${String(Math.round(delayMs / 1000))}s 后重试（第 ${String(attempt + 1)} 次）…`,
+          );
         },
       },
     );
-    spinner.succeed(`roll 已更新到 v${latest}`);
-    return true;
+    return { updated: true };
   } catch (err) {
-    spinner.fail("更新失败");
-    log.error(formatPackageManagerError(installSpec, err));
-    return false;
+    return { updated: false, error: formatPackageManagerError(installSpec, err) };
   }
 }
 
 /** 更新 git 来源的 Agent */
-async function updateGitAgent(agent: RegisteredAgent): Promise<boolean> {
-  const spinner = createSpinner(`更新 ${agent.skill.name} (git pull)...`).start();
+async function updateGitAgent(
+  agent: RegisteredAgent,
+  onProgress?: (detail: string) => void,
+  onWarn?: (message: string) => void,
+): Promise<{ readonly ok: boolean; readonly error?: string }> {
+  onProgress?.("git pull…");
   try {
     await execFileAsync("git", ["pull"], { cwd: agent.installPath, timeout: 30_000 });
-    spinner.succeed(`${agent.skill.name} 代码已更新`);
 
     // 重新安装依赖
     const packageJsonPath = resolve(agent.installPath, "package.json");
     if (existsSync(packageJsonPath)) {
       const installCommand = detectInstallCommand(agent.installPath);
       if (!installCommand) {
-        log.warn(`${agent.skill.name} 未检测到 packageManager 或 lockfile，跳过依赖安装。`);
+        onWarn?.(`${agent.skill.name} 未检测到 packageManager 或 lockfile，跳过依赖安装。`);
       } else {
-        const depSpinner = createSpinner(`安装 ${agent.skill.name} 依赖...`).start();
+        onProgress?.(`安装依赖 (${installCommand.command} ${installCommand.args.join(" ")})…`);
         try {
           await runPackageManager(installCommand, {
             cwd: agent.installPath,
             timeout: 60_000,
           });
-          depSpinner.succeed(
-            `${agent.skill.name} 依赖已更新 (${installCommand.command} ${installCommand.args.join(" ")})`,
-          );
         } catch (err) {
-          depSpinner.fail(`${agent.skill.name} 依赖安装失败`);
-          log.error(formatPackageManagerError(installCommand, err));
-          return false;
+          return { ok: false, error: formatPackageManagerError(installCommand, err) };
         }
       }
     }
 
-    return true;
+    return { ok: true };
   } catch (err) {
-    spinner.fail(`${agent.skill.name} 更新失败`);
-    log.error(err instanceof Error ? err.message : String(err));
-    return false;
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
 /** 刷新远程 Agent 的 MCP 元数据 */
-async function refreshRemoteAgent(agent: RegisteredAgent): Promise<boolean> {
-  const spinner = createSpinner(`刷新 ${agent.skill.name} (MCP tools/list)...`).start();
+async function refreshRemoteAgent(
+  agent: RegisteredAgent,
+  onProgress?: (detail: string) => void,
+): Promise<{ readonly ok: boolean; readonly toolCount?: number; readonly error?: string }> {
+  onProgress?.("刷新 MCP tools/list…");
   const manager = new McpClientManager();
   try {
     const transport = resolveTransportWithDevSpawnSpec(agent);
     const client = await manager.connect(agent.skill.name, transport, agent.installPath);
     const { tools } = await client.listTools();
-    spinner.succeed(`${agent.skill.name} 元数据已刷新（${tools.length} 个 tool）`);
-    return true;
+    return { ok: true, toolCount: tools.length };
   } catch (err) {
-    spinner.fail(`${agent.skill.name} 刷新失败`);
-    log.error(err instanceof Error ? err.message : String(err));
-    return false;
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   } finally {
     await manager.disconnectAll();
   }
@@ -440,6 +466,7 @@ async function stopManagedAgentsForUpdate(
   agents: readonly RegisteredAgent[],
   guards: readonly AgentUsageMaintenanceGuard[],
   dataDir: string,
+  onProgress?: (agentName: string) => void,
 ): Promise<ReadonlyMap<string, UpdateManagedRuntimeBaseline>> {
   const agentByName = new Map(agents.map((agent) => [agent.skill.name, agent]));
   const baselines = new Map<string, UpdateManagedRuntimeBaseline>();
@@ -450,6 +477,7 @@ async function stopManagedAgentsForUpdate(
       const agent = agentByName.get(guard.agentName);
       if (agent === undefined) continue;
 
+      onProgress?.(guard.agentName);
       baselines.set(guard.agentName, {
         agent,
         guard,
@@ -496,12 +524,14 @@ async function restorePersistentManagedAgents(
   store: AgentStore,
   dataDir: string,
   warn: (message: string) => void = log.warn,
+  onProgress?: (agentName: string) => void,
 ): Promise<number> {
   let failures = 0;
   for (const baseline of baselines.values()) {
     if (baseline.retention !== MANAGED_AGENT_RUNTIME_RETENTIONS.persistent) {
       continue;
     }
+    onProgress?.(baseline.agent.skill.name);
     try {
       if (readVerifiedManagedAgentRuntime(dataDir, baseline.agent.skill.name) !== undefined) {
         store.updateStatus(baseline.agent.skill.name, "online");
@@ -743,27 +773,11 @@ export default defineCommand({
     }
     const versionQuery = buildVersionQueryOptions(installConfig);
 
-    // === 1. 检查 roll-core 自身 ===
-    log.info("检查 roll 更新...");
-    const info = await checkForUpdate(versionQuery);
-
-    if (selfUpdateTarget.channel === "unmanaged") {
-      log.info(selfUpdateTarget.reason);
-    } else if (info.unavailable) {
-      log.warn("暂时无法检查 roll 更新，本体更新已跳过；当前版本继续可用。");
-    } else if (info.hasUpdate) {
-      log.success(`roll 有新版本: v${info.current} → v${info.latest}`);
-    } else {
-      log.info(`roll 已是最新版本 (v${info.current})`);
-    }
-    if (isCheckOnly) {
-      await reportSchedulerServiceBinaryDrift();
-    }
-
-    // === 2. 检查已注册 Agent ===
+    // === 1 & 2. 检查 roll-core 与已注册 Agent（带可视化进度看板） ===
     let agentsConfig: ReturnType<typeof loadAgentsConfig>["agentsConfig"] | undefined;
     let store: AgentStore | undefined;
     let agents: readonly RegisteredAgent[] = [];
+    let agentsConfigError: string | undefined;
 
     try {
       agentsConfig = loadAgentsConfig().agentsConfig;
@@ -772,9 +786,7 @@ export default defineCommand({
       agentsConfig = undefined;
       store = undefined;
       agents = [];
-      log.warn(
-        `无法读取 Agent 配置，跳过已注册 Agent 检查：${err instanceof Error ? err.message : String(err)}`,
-      );
+      agentsConfigError = err instanceof Error ? err.message : String(err);
     }
 
     agents = agents.map((agent) =>
@@ -782,68 +794,162 @@ export default defineCommand({
         ? hydrateInstalledPackageAgent(agent)
         : agent,
     );
-    const agentSummary: AgentCheckSummary[] = [];
 
-    for (const agent of agents) {
-      const sourceType = inferAgentSourceType(agent);
-      switch (sourceType) {
-        case "git":
-          agentSummary.push({
-            name: agent.skill.name,
-            sourceType,
-            icon: "~",
-            action: "可执行 git pull + 重新安装依赖",
-          });
-          break;
-        case "installed-package": {
-          if (agent.source?.type !== "installed-package") {
-            agentSummary.push({
-              name: agent.skill.name,
-              sourceType,
-              icon: "?",
-              action: "无法检查已安装包版本",
-            });
-            break;
-          }
-          const info = await checkPublishedPackageUpdate(
-            {
-              packageName: agent.source.packageName,
-              packageSpec: agent.source.packageSpec,
-              ...(agent.source.installedVersion
-                ? { currentVersion: agent.source.installedVersion }
-                : {}),
-            },
-            versionQuery,
-          );
-          agentSummary.push({
-            name: agent.skill.name,
-            sourceType,
-            icon: getInstalledPackageCheckIcon(info.status),
-            action: formatInstalledPackageCheckAction(info, agent.source.packageSpec),
-          });
-          break;
+    const checkSteps: PipelineStepSpec[] = [{ id: "check-core", label: "检查 roll 本体版本" }];
+    if (agents.length > 0) {
+      checkSteps.push({ id: "check-agents", label: `检查已注册 Agent (${String(agents.length)})` });
+    }
+    const checkPipeline = new CliPipelineProgress(
+      { title: isCheckOnly ? "Roll 更新检查" : "Roll 更新准备" },
+      checkSteps,
+    );
+    checkPipeline.start();
+
+    let info: Awaited<ReturnType<typeof checkForUpdate>>;
+    let nodeWarning: string | undefined;
+    let agentSummary: AgentCheckSummary[] = [];
+    try {
+      checkPipeline.startStep("check-core", {
+        detail: `当前 v${getCurrentVersion()}`,
+        logLine: "检查 roll 更新...",
+      });
+      info = await checkForUpdate(versionQuery);
+      if (selfUpdateTarget.channel === "npm" && info.hasUpdate) {
+        const minimum = await fetchCoreNodeMinimum(info.latest, versionQuery);
+        if (!minimum) {
+          nodeWarning = `无法确认 Roll v${info.latest} 的 Node.js 版本要求，请稍后重试。`;
+        } else if (isNewerVersion(minimum, process.versions.node)) {
+          const installer =
+            process.platform === "win32"
+              ? "irm https://roll.duliday.com/install.ps1 | iex"
+              : "curl -fsSL https://roll.duliday.com/install.sh | sh";
+          nodeWarning = [
+            "当前 Node.js 版本不满足升级要求。",
+            `  当前版本  ${process.version}`,
+            `  最低要求  v${minimum}`,
+            "",
+            "  推荐使用官方独立发行包（无需预装 Node.js）：",
+            `  ${installer}`,
+            `  或将 Node.js 升级至 v${minimum} 或更高版本后重试。`,
+          ].join("\n");
         }
-        case "remote-manifest":
-          agentSummary.push({
-            name: agent.skill.name,
-            sourceType,
-            icon: "~",
-            action: "可刷新本地 manifest + MCP 元数据",
-          });
-          break;
-        case "local-path":
-          agentSummary.push({
-            name: agent.skill.name,
-            sourceType,
-            icon: "⏭",
-            action: "刷新本地 SKILL/manifest",
-          });
-          break;
       }
+
+      if (selfUpdateTarget.channel === "unmanaged") {
+        checkPipeline.skipStep("check-core", selfUpdateTarget.reason, selfUpdateTarget.reason);
+      } else if (info.unavailable) {
+        checkPipeline.skipStep(
+          "check-core",
+          "暂时无法检查，本体更新已跳过",
+          "暂时无法检查 roll 更新，本体更新已跳过；当前版本继续可用。",
+        );
+      } else if (nodeWarning) {
+        const versions = `v${info.current} → v${info.latest}`;
+        checkPipeline.skipStep("check-core", versions, `发现新版本 ${versions}`);
+      } else if (info.hasUpdate) {
+        checkPipeline.succeedStep(
+          "check-core",
+          `v${info.current} → v${info.latest}`,
+          `roll 有新版本: v${info.current} → v${info.latest}`,
+        );
+      } else {
+        checkPipeline.succeedStep(
+          "check-core",
+          `已是最新 (v${info.current})`,
+          `roll 已是最新版本 (v${info.current})`,
+        );
+      }
+
+      if (agents.length > 0) {
+        checkPipeline.startStep("check-agents", {
+          ratio: 0,
+          detail: `0/${String(agents.length)}`,
+        });
+        let checkedCount = 0;
+        agentSummary = await mapWithConcurrency(agents, 4, async (agent) => {
+          const sourceType = inferAgentSourceType(agent);
+          let summary: AgentCheckSummary;
+          switch (sourceType) {
+            case "git":
+              summary = {
+                name: agent.skill.name,
+                sourceType,
+                icon: "~",
+                action: "可执行 git pull + 重新安装依赖",
+              };
+              break;
+            case "installed-package": {
+              if (agent.source?.type !== "installed-package") {
+                summary = {
+                  name: agent.skill.name,
+                  sourceType,
+                  icon: "?",
+                  action: "无法检查已安装包版本",
+                };
+                break;
+              }
+              const pkgInfo = await checkPublishedPackageUpdate(
+                {
+                  packageName: agent.source.packageName,
+                  packageSpec: agent.source.packageSpec,
+                  ...(agent.source.installedVersion
+                    ? { currentVersion: agent.source.installedVersion }
+                    : {}),
+                },
+                versionQuery,
+              );
+              summary = {
+                name: agent.skill.name,
+                sourceType,
+                icon: getInstalledPackageCheckIcon(pkgInfo.status),
+                action: formatInstalledPackageCheckAction(pkgInfo, agent.source.packageSpec),
+              };
+              break;
+            }
+            case "remote-manifest":
+              summary = {
+                name: agent.skill.name,
+                sourceType,
+                icon: "~",
+                action: "可刷新本地 manifest + MCP 元数据",
+              };
+              break;
+            case "local-path":
+              summary = {
+                name: agent.skill.name,
+                sourceType,
+                icon: "⏭",
+                action: "刷新本地 SKILL/manifest",
+              };
+              break;
+          }
+          checkedCount += 1;
+          checkPipeline.updateStep("check-agents", {
+            ratio: checkedCount / agents.length,
+            detail: `${String(checkedCount)}/${String(agents.length)} · ${agent.skill.name}`,
+          });
+          return summary;
+        });
+        checkPipeline.succeedStep("check-agents", `${String(agents.length)} 个已检查`, "");
+      }
+    } finally {
+      checkPipeline.finish();
+    }
+
+    if (nodeWarning) {
+      log.warn(nodeWarning);
+      if (!isCheckOnly) log.info("已跳过 Roll 本体升级，当前版本仍可正常使用。");
+    }
+    if (agentsConfigError !== undefined) {
+      log.warn(`无法读取 Agent 配置，跳过已注册 Agent 检查：${agentsConfigError}`);
+    }
+    if (isCheckOnly) {
+      await reportSchedulerServiceBinaryDrift();
     }
 
     if (agents.length > 0) {
-      log.info(`\n已注册 Agent (${agents.length}):`);
+      console.error("");
+      log.info(`已注册 Agent (${agents.length}):`);
       for (const s of agentSummary) {
         log.info(`  ${s.icon} ${s.name} [${s.sourceType}] — ${s.action}`);
       }
@@ -856,25 +962,90 @@ export default defineCommand({
       logConfigInspectionNotice(configInspection, isCheckOnly ? "check" : "pre-update");
     }
 
-    // --check 模式到此结束
-    if (isCheckOnly) return;
+    // Nothing to maintain when the only pending operation was a blocked self-update.
+    if (isCheckOnly || (nodeWarning && agents.length === 0)) return;
 
-    // === 3. 执行更新 ===
+    // === 3. 执行更新（分步看板，消除所有静默等待） ===
     log.info("");
+    const needsStandaloneDownload = selfUpdateTarget.channel === "standalone" && info.hasUpdate;
+    const needsCoreUpdate =
+      info.hasUpdate && !nodeWarning && selfUpdateTarget.channel !== "unmanaged";
+    const mayReconcileScheduler =
+      needsCoreUpdate && (process.platform === "darwin" || process.platform === "win32");
+
+    const updateSteps: PipelineStepSpec[] = [];
+    if (needsStandaloneDownload) {
+      updateSteps.push({
+        id: "download-dist",
+        label: `下载并验证 Roll v${info.latest}`,
+      });
+    }
+    updateSteps.push({ id: "maintenance", label: "准备维护并停止运行中 Agent" });
+    if (needsCoreUpdate) {
+      updateSteps.push({ id: "update-core", label: `更新 roll 本体 → v${info.latest}` });
+    }
+    for (let i = 0; i < agents.length; i += 1) {
+      const agent = agents[i]!;
+      updateSteps.push({
+        id: `agent:${agent.skill.name}`,
+        label: `[${String(i + 1)}/${String(agents.length)}] 更新 ${agent.skill.name}`,
+      });
+    }
+    if (agents.length > 0) {
+      updateSteps.push({ id: "restore-agents", label: "恢复常驻 Agent" });
+    }
+    if (mayReconcileScheduler) {
+      updateSteps.push({ id: "reconcile-scheduler", label: "协调并重启后台调度服务" });
+    }
+
+    const updatePipeline = new CliPipelineProgress({ title: "Roll 更新执行" }, updateSteps);
+    updatePipeline.start();
+
     let preparedDistribution: PreparedDistribution | undefined;
-    if (selfUpdateTarget.channel === "standalone" && info.hasUpdate) {
-      const reporter = createDistributionUpdateReporter(info.latest);
+    if (needsStandaloneDownload) {
+      updatePipeline.startStep("download-dist", {
+        detail: `获取 Roll v${info.latest} 发行信息…`,
+        logLine: `获取 Roll v${info.latest} 发行信息...`,
+      });
       try {
         const manifest = await fetchDistributionManifest({
           version: info.latest,
         });
         preparedDistribution = await prepareDistributionUpdate(executionEnvironment, manifest, {
           timeoutMs: installConfig.distributionDownloadTimeoutMs,
-          onEvent: reporter.onEvent,
+          onEvent: (event) => {
+            if (event.phase === DISTRIBUTION_UPDATE_PHASES.download) {
+              const { downloadedBytes, totalBytes } = event.progress;
+              const ratio = totalBytes > 0 ? Math.min(1, downloadedBytes / totalBytes) : 0;
+              const formatted = formatDistributionDownloadProgress(info.latest, event.progress);
+              const compactDetail = formatted.replace(`下载 Roll v${info.latest}：`, "");
+              updatePipeline.updateStep("download-dist", {
+                ratio,
+                detail: compactDetail,
+                logLine: formatted,
+              });
+            } else {
+              const phaseText = `${DISTRIBUTION_PHASE_LABELS[event.phase]} Roll v${info.latest}...`;
+              updatePipeline.updateStep("download-dist", {
+                ratio: undefined,
+                detail: phaseText,
+                logLine: phaseText,
+              });
+            }
+          },
         });
-        reporter.succeed(`Roll v${info.latest} 已验证，准备进入更新维护阶段`);
+        updatePipeline.succeedStep(
+          "download-dist",
+          `Roll v${info.latest} 已验证`,
+          `Roll v${info.latest} 已验证，准备进入更新维护阶段`,
+        );
       } catch (error) {
-        reporter.fail("独立发行包下载或验证失败，当前版本与 Agent 保持原状");
+        updatePipeline.failStep(
+          "download-dist",
+          "独立发行包下载或验证失败",
+          "独立发行包下载或验证失败，当前版本与 Agent 保持原状",
+        );
+        updatePipeline.finish();
         log.error(
           error instanceof DistributionDownloadTimeoutError
             ? formatDistributionDownloadTimeout(error)
@@ -886,18 +1057,23 @@ export default defineCommand({
         );
         process.exitCode = error instanceof DistributionUpdateInterruptedError ? error.exitCode : 1;
         return;
-      } finally {
-        reporter.stop();
       }
     }
+
     let registryLock: AgentRegistryLock | undefined;
     let maintenanceGuards: readonly AgentUsageMaintenanceGuard[] = [];
     let managedRuntimeBaselines = new Map<string, UpdateManagedRuntimeBaseline>();
     let schedulerAdmissionLock: AgentLifecycleLock | undefined;
+    updatePipeline.startStep("maintenance", {
+      detail: "暂停 scheduler 领取新任务…",
+      logLine: "准备更新维护（暂停 scheduler 并检查运行中 Agent）...",
+    });
     try {
       schedulerAdmissionLock = await acquireSchedulerAdmissionLockWithRetry();
     } catch (error) {
       await preparedDistribution?.dispose();
+      updatePipeline.failStep("maintenance", "无法暂停 scheduler 领取新任务");
+      updatePipeline.finish();
       log.error(
         `更新前无法暂停 scheduler 领取新任务，尚未修改软件包：${error instanceof Error ? error.message : String(error)}`,
       );
@@ -906,6 +1082,7 @@ export default defineCommand({
     }
     if (agentsConfig !== undefined && store !== undefined) {
       try {
+        updatePipeline.updateStep("maintenance", { detail: "获取 Agent 注册表与使用状态锁…" });
         registryLock = await acquireAgentRegistryLockAsync(agentsConfig.dataDir);
         ({ store, agents } = loadStrictAgentStore(agentsConfig.dataDir, registryLock));
         agents = agents.map((agent) =>
@@ -915,7 +1092,14 @@ export default defineCommand({
         );
         maintenanceGuards = await acquireUpdateMaintenanceGuards(agents, agentsConfig.dataDir);
         managedRuntimeBaselines = new Map(
-          await stopManagedAgentsForUpdate(agents, maintenanceGuards, agentsConfig.dataDir),
+          await stopManagedAgentsForUpdate(
+            agents,
+            maintenanceGuards,
+            agentsConfig.dataDir,
+            (agentName) => {
+              updatePipeline.updateStep("maintenance", { detail: `优雅停止 ${agentName}…` });
+            },
+          ),
         );
       } catch (error) {
         await preparedDistribution?.dispose();
@@ -923,6 +1107,8 @@ export default defineCommand({
         registryLock?.release();
         schedulerAdmissionLock?.release();
         schedulerAdmissionLock = undefined;
+        updatePipeline.failStep("maintenance", "Agent 使用状态检查失败");
+        updatePipeline.finish();
         log.error(
           `更新前 Agent 使用状态检查失败，尚未修改软件包或注册数据：${error instanceof Error ? error.message : String(error)}`,
         );
@@ -930,19 +1116,57 @@ export default defineCommand({
         return;
       }
     }
+    updatePipeline.succeedStep(
+      "maintenance",
+      managedRuntimeBaselines.size > 0
+        ? `已暂停 ${String(managedRuntimeBaselines.size)} 个常驻 Agent`
+        : "就绪",
+      "",
+    );
 
     let selfUpdated = false;
     try {
       // 3a. 更新 roll-core
       let selfUpdateFailed = false;
-      if (info.hasUpdate && selfUpdateTarget.channel !== "unmanaged") {
+      if (needsCoreUpdate) {
+        updatePipeline.startStep("update-core", {
+          detail: preparedDistribution ? "正在激活新发行包…" : "正在更新 @roll-agent/core…",
+          logLine: preparedDistribution
+            ? `正在激活 Roll v${info.latest}...`
+            : `正在更新 @roll-agent/core@${info.latest}...`,
+        });
         if (preparedDistribution) {
           executionEnvironment = await preparedDistribution.activate();
           selfUpdated = true;
-          log.success(`roll 已更新到 v${info.latest}`);
+          updatePipeline.succeedStep(
+            "update-core",
+            `v${info.latest}`,
+            `roll 已更新到 v${info.latest}`,
+          );
         } else if (selfUpdateTarget.channel === "npm") {
-          selfUpdated = await updateSelf(info.latest, false, installConfig, selfUpdateTarget);
-          if (!selfUpdated) selfUpdateFailed = true;
+          const selfResult = await updateSelf(
+            info.latest,
+            false,
+            installConfig,
+            selfUpdateTarget,
+            (detail) => {
+              updatePipeline.updateStep("update-core", { detail });
+            },
+          );
+          selfUpdated = selfResult.updated;
+          if (selfUpdated) {
+            updatePipeline.succeedStep(
+              "update-core",
+              `v${info.latest}`,
+              `roll 已更新到 v${info.latest}`,
+            );
+          } else {
+            selfUpdateFailed = true;
+            updatePipeline.failStep("update-core", "更新失败");
+            if (selfResult.error) {
+              updatePipeline.printNotice("error", selfResult.error);
+            }
+          }
         }
       }
 
@@ -951,11 +1175,16 @@ export default defineCommand({
           selfUpdated &&
           (configInspection.status === "needs-migration" || configInspection.status === "invalid")
         ) {
-          log.info("");
-          logConfigInspectionNotice(configInspection, "post-update");
+          updatePipeline.suspend(() => {
+            log.info("");
+            logConfigInspectionNotice(configInspection, "post-update");
+          });
         }
         if (agentsConfig === undefined || store === undefined) {
-          log.warn("无法可靠读取 Agent 注册表，已跳过已注册 Agent 更新。");
+          updatePipeline.printNotice(
+            "warn",
+            "无法可靠读取 Agent 注册表，已跳过已注册 Agent 更新。",
+          );
         }
 
         // 3b. 更新 Agent
@@ -966,6 +1195,7 @@ export default defineCommand({
           if (!store || !agentsConfig) {
             break;
           }
+          const stepId = `agent:${agent.skill.name}`;
           const sourceType = inferAgentSourceType(agent);
           const managedBaseline = managedRuntimeBaselines.get(agent.skill.name);
           const wasRunning =
@@ -977,12 +1207,22 @@ export default defineCommand({
               ? wasRunning
               : managedBaseline.retention === MANAGED_AGENT_RUNTIME_RETENTIONS.persistent;
 
+          updatePipeline.startStep(stepId, { detail: `来源 ${sourceType}…` });
+
           switch (sourceType) {
             case "git": {
-              const ok = await updateGitAgent(agent);
-              if (ok) {
-                // 重新解析 SKILL.md 并更新 store
+              const gitResult = await updateGitAgent(
+                agent,
+                (detail) => {
+                  updatePipeline.updateStep(stepId, { detail });
+                },
+                (warnMsg) => {
+                  updatePipeline.printNotice("warn", warnMsg);
+                },
+              );
+              if (gitResult.ok) {
                 try {
+                  updatePipeline.updateStep(stepId, { detail: "刷新元数据与重启检查…" });
                   const discovered = discoverUpdatedAgent(agent, agent.installPath);
                   const updated: RegisteredAgent = {
                     ...agent,
@@ -993,9 +1233,16 @@ export default defineCommand({
                   };
                   const replaced = store.replace(agent.skill.name, updated);
                   if (!replaced) {
-                    log.warn(`${agent.skill.name} 已从注册表中移除，跳过元数据刷新`);
+                    updatePipeline.failStep(stepId, "已从注册表中移除");
+                    updatePipeline.printNotice(
+                      "warn",
+                      `${agent.skill.name} 已从注册表中移除，跳过元数据刷新`,
+                    );
                     failedCount++;
                   } else {
+                    if (shouldRestart) {
+                      updatePipeline.updateStep(stepId, { detail: "重启并等待健康就绪…" });
+                    }
                     await maybeRestartManagedAgent(
                       updated,
                       wasRunning,
@@ -1003,12 +1250,19 @@ export default defineCommand({
                       agentsConfig.dataDir,
                       managedBaseline?.guard,
                     );
+                    updatePipeline.succeedStep(
+                      stepId,
+                      "代码与依赖已更新",
+                      `${agent.skill.name} 代码已更新`,
+                    );
                     updatedCount++;
                   }
                 } catch (err) {
                   managedRuntimeBaselines.delete(agent.skill.name);
                   store.updateStatus(agent.skill.name, "error");
-                  log.warn(
+                  updatePipeline.failStep(stepId, "metadata 刷新或重启失败");
+                  updatePipeline.printNotice(
+                    "warn",
                     `${agent.skill.name} metadata 刷新或重启失败，未自动恢复常驻进程: ${err instanceof Error ? err.message : String(err)}`,
                   );
                   failedCount++;
@@ -1016,7 +1270,12 @@ export default defineCommand({
               } else {
                 managedRuntimeBaselines.delete(agent.skill.name);
                 store.updateStatus(agent.skill.name, "error");
-                log.warn(
+                updatePipeline.failStep(stepId, "更新失败");
+                if (gitResult.error) {
+                  updatePipeline.printNotice("error", gitResult.error);
+                }
+                updatePipeline.printNotice(
+                  "warn",
                   `${agent.skill.name} 的 Git 工作目录可能已部分更新，已保持停止状态；请检查目录后手动执行 \`roll agent start ${agent.skill.name}\`。`,
                 );
                 failedCount++;
@@ -1026,10 +1285,13 @@ export default defineCommand({
             case "installed-package": {
               if (wasRunning && managedBaseline === undefined) {
                 try {
+                  updatePipeline.updateStep(stepId, { detail: "停止旧进程…" });
                   await stopAgentGracefully(agentsConfig.dataDir, agent.skill.name);
                 } catch (err) {
                   store.updateStatus(agent.skill.name, "error");
-                  log.warn(
+                  updatePipeline.failStep(stepId, "停止失败");
+                  updatePipeline.printNotice(
+                    "warn",
                     `${agent.skill.name} 停止失败，无法继续升级: ${err instanceof Error ? err.message : String(err)}`,
                   );
                   failedCount++;
@@ -1037,27 +1299,50 @@ export default defineCommand({
                 }
               }
 
-              let updateSpinner: ReturnType<typeof createSpinner> | undefined;
               const reportInstalledPackageUpdate = (event: InstalledPackageUpdateEvent): void => {
                 switch (event.type) {
                   case "install-start":
-                    updateSpinner = createSpinner(
-                      `更新 ${event.agentName} (npm install)...`,
-                    ).start();
+                    updatePipeline.updateStep(stepId, {
+                      detail: "npm install…",
+                      logLine: `更新 ${event.agentName} (npm install)...`,
+                    });
                     break;
                   case "install-retry":
-                    if (updateSpinner !== undefined) {
-                      updateSpinner.text =
-                        `更新 ${event.agentName} 遇到网络问题，` +
-                        `${Math.round(event.delayMs / 1000)}s 后重试` +
-                        `（第 ${event.attempt + 1} 次）...`;
-                    }
+                    updatePipeline.updateStep(stepId, {
+                      detail: `遇到网络问题，${String(Math.round(event.delayMs / 1000))}s 后重试（第 ${String(event.attempt + 1)} 次）…`,
+                    });
                     break;
                   case "install-succeeded":
-                    updateSpinner?.succeed(`${event.agentName} 已重新安装`);
+                    updatePipeline.updateStep(stepId, {
+                      detail: "npm 包已安装，准备刷新配置…",
+                      logLine: `${event.agentName} 已重新安装`,
+                    });
                     break;
                   case "install-failed":
-                    updateSpinner?.fail(`${event.agentName} 更新失败`);
+                    updatePipeline.failStep(stepId, "npm 安装失败", `${event.agentName} 更新失败`);
+                    break;
+                  case "setup-start":
+                    updatePipeline.updateStep(stepId, {
+                      detail: "执行运行时 setup（含浏览器校验/安装）…",
+                      logLine: `${event.agentName} 正在执行运行时 setup...`,
+                    });
+                    break;
+                  case "setup-succeeded":
+                    if (!event.skipped) {
+                      updatePipeline.updateStep(stepId, {
+                        detail: event.message,
+                        logLine: `${event.agentName} ${event.message}`,
+                      });
+                    }
+                    break;
+                  case "restart-start":
+                    updatePipeline.updateStep(stepId, {
+                      detail: "重启并等待健康就绪…",
+                      logLine: `${event.agentName} 正在重启并等待健康就绪...`,
+                    });
+                    break;
+                  case "restart-succeeded":
+                    updatePipeline.updateStep(stepId, { detail: "已恢复在线" });
                     break;
                 }
               };
@@ -1088,12 +1373,23 @@ export default defineCommand({
                 report: reportInstalledPackageUpdate,
               });
               if (updateResult.ok) {
+                const ver =
+                  updateResult.agent.source?.type === "installed-package" &&
+                  updateResult.agent.source.installedVersion
+                    ? `v${updateResult.agent.source.installedVersion}`
+                    : "已更新";
+                updatePipeline.succeedStep(
+                  stepId,
+                  `${ver}${shouldRestart ? " · 已就绪" : ""}`,
+                  `${updateResult.agent.skill.name} 已重新安装`,
+                );
                 if (
                   updateResult.commit.kind ===
                   INSTALLED_PACKAGE_REPLACEMENT_COMMIT_KINDS.cleanupFailed
                 ) {
                   const backupPath = getInstallDirectoryBackupPath(updateResult.commit.backup);
-                  log.warn(
+                  updatePipeline.printNotice(
+                    "warn",
                     `${updateResult.agent.skill.name} 已更新，但旧安装目录副本清理失败：` +
                       `${updateResult.commit.error instanceof Error ? updateResult.commit.error.message : String(updateResult.commit.error)}` +
                       `；请检查 ${backupPath ?? updateResult.commit.backup.installDir}`,
@@ -1101,14 +1397,16 @@ export default defineCommand({
                 }
                 updatedCount++;
               } else {
+                updatePipeline.failStep(stepId, "更新失败");
                 if (updateResult.retryCommand !== undefined) {
-                  log.info(`重试命令: ${updateResult.retryCommand}`);
+                  updatePipeline.printNotice("info", `重试命令: ${updateResult.retryCommand}`);
                 }
                 for (const failure of updateResult.rollback.kind === "partial"
                   ? updateResult.rollback.failures
                   : []) {
                   if (failure.step === INSTALLED_PACKAGE_REPLACEMENT_FAILURE_STEPS.registration) {
-                    log.warn(
+                    updatePipeline.printNotice(
+                      "warn",
                       `${agent.skill.name} 注册表回滚失败：${
                         failure.error instanceof Error
                           ? failure.error.message
@@ -1126,9 +1424,9 @@ export default defineCommand({
                       ? `；请检查未清理的新安装目录 ${failure.backup.installDir}`
                       : `；回滚副本保留在 ${backupPath}`);
                   if (updateResult.phase === INSTALLED_PACKAGE_UPDATE_PHASES.install) {
-                    log.error(message);
+                    updatePipeline.printNotice("error", message);
                   } else {
-                    log.warn(message);
+                    updatePipeline.printNotice("warn", message);
                   }
                 }
                 const runtimeRecoveryBlocked =
@@ -1139,9 +1437,10 @@ export default defineCommand({
                 }
                 store.updateStatus(agent.skill.name, "error");
                 if (updateResult.phase === INSTALLED_PACKAGE_UPDATE_PHASES.install) {
-                  log.error(updateResult.message);
+                  updatePipeline.printNotice("error", updateResult.message);
                 } else {
-                  log.warn(
+                  updatePipeline.printNotice(
+                    "warn",
                     `${agent.skill.name} metadata 刷新、setup 或重启失败${
                       runtimeRecoveryBlocked ? "，未自动恢复常驻进程" : "，已恢复更新前安装目录状态"
                     }: ${updateResult.message}`,
@@ -1153,6 +1452,7 @@ export default defineCommand({
             }
             case "remote-manifest": {
               try {
+                updatePipeline.updateStep(stepId, { detail: "刷新本地 manifest…" });
                 const discovered = discoverUpdatedAgent(agent, agent.installPath);
                 const updated: RegisteredAgent = {
                   ...agent,
@@ -1163,14 +1463,30 @@ export default defineCommand({
                 };
                 const replaced = store.replace(agent.skill.name, updated);
                 if (!replaced) {
-                  log.warn(`${agent.skill.name} 已从注册表中移除，跳过元数据刷新`);
+                  updatePipeline.failStep(stepId, "已从注册表中移除");
+                  updatePipeline.printNotice(
+                    "warn",
+                    `${agent.skill.name} 已从注册表中移除，跳过元数据刷新`,
+                  );
                   failedCount++;
                   break;
                 }
-                const ok = await refreshRemoteAgent(updated);
-                if (ok) {
+                const remoteResult = await refreshRemoteAgent(updated, (detail) => {
+                  updatePipeline.updateStep(stepId, { detail });
+                });
+                if (remoteResult.ok) {
+                  const countText = `${String(remoteResult.toolCount ?? 0)} 个 tool`;
+                  updatePipeline.succeedStep(
+                    stepId,
+                    `元数据已刷新 (${countText})`,
+                    `${agent.skill.name} 元数据已刷新（${countText}）`,
+                  );
                   updatedCount++;
                 } else {
+                  updatePipeline.failStep(stepId, "MCP 刷新失败");
+                  if (remoteResult.error) {
+                    updatePipeline.printNotice("error", remoteResult.error);
+                  }
                   failedCount++;
                 }
               } catch (err) {
@@ -1178,7 +1494,9 @@ export default defineCommand({
                 if (nameChanged) {
                   managedRuntimeBaselines.delete(agent.skill.name);
                 }
-                log.warn(
+                updatePipeline.failStep(stepId, "manifest 刷新失败");
+                updatePipeline.printNotice(
+                  "warn",
                   `${agent.skill.name} manifest 刷新失败${
                     nameChanged ? "，未自动恢复常驻进程" : ""
                   }: ${err instanceof Error ? err.message : String(err)}`,
@@ -1189,6 +1507,7 @@ export default defineCommand({
             }
             case "local-path": {
               try {
+                updatePipeline.updateStep(stepId, { detail: "刷新本地 SKILL/manifest…" });
                 const discovered = discoverUpdatedAgent(agent, agent.installPath);
                 const updated: RegisteredAgent = {
                   ...agent,
@@ -1199,9 +1518,16 @@ export default defineCommand({
                 };
                 const replaced = store.replace(agent.skill.name, updated);
                 if (!replaced) {
-                  log.warn(`${agent.skill.name} 已从注册表中移除，跳过元数据刷新`);
+                  updatePipeline.failStep(stepId, "已从注册表中移除");
+                  updatePipeline.printNotice(
+                    "warn",
+                    `${agent.skill.name} 已从注册表中移除，跳过元数据刷新`,
+                  );
                   failedCount++;
                 } else {
+                  if (shouldRestart) {
+                    updatePipeline.updateStep(stepId, { detail: "重启并等待健康就绪…" });
+                  }
                   await maybeRestartManagedAgent(
                     updated,
                     wasRunning,
@@ -1209,6 +1535,7 @@ export default defineCommand({
                     agentsConfig.dataDir,
                     managedBaseline?.guard,
                   );
+                  updatePipeline.succeedStep(stepId, "本地元数据已刷新", "");
                   updatedCount++;
                 }
               } catch (err) {
@@ -1217,7 +1544,9 @@ export default defineCommand({
                   managedRuntimeBaselines.delete(agent.skill.name);
                 }
                 store.updateStatus(agent.skill.name, "error");
-                log.warn(
+                updatePipeline.failStep(stepId, "本地刷新或重启失败");
+                updatePipeline.printNotice(
+                  "warn",
                   `${agent.skill.name} 本地 metadata 刷新或重启失败${
                     nameChanged ? "，未自动恢复常驻进程" : ""
                   }: ${err instanceof Error ? err.message : String(err)}`,
@@ -1229,12 +1558,31 @@ export default defineCommand({
           }
         }
 
-        if (store !== undefined && agentsConfig !== undefined) {
-          failedCount += await restorePersistentManagedAgents(
-            managedRuntimeBaselines,
-            store,
-            agentsConfig.dataDir,
-          );
+        if (agents.length > 0) {
+          if (
+            store !== undefined &&
+            agentsConfig !== undefined &&
+            managedRuntimeBaselines.size > 0
+          ) {
+            updatePipeline.startStep("restore-agents", { detail: "检查常驻进程状态…" });
+            const restoreFailures = await restorePersistentManagedAgents(
+              managedRuntimeBaselines,
+              store,
+              agentsConfig.dataDir,
+              (msg) => updatePipeline.printNotice("warn", msg),
+              (agentName) => {
+                updatePipeline.updateStep("restore-agents", { detail: `恢复 ${agentName}…` });
+              },
+            );
+            failedCount += restoreFailures;
+            if (restoreFailures > 0) {
+              updatePipeline.failStep("restore-agents", `${String(restoreFailures)} 个恢复失败`);
+            } else {
+              updatePipeline.succeedStep("restore-agents", "常驻 Agent 已恢复", "");
+            }
+          } else {
+            updatePipeline.skipStep("restore-agents", "无需恢复", "");
+          }
         }
 
         releaseUpdateMaintenanceGuards(maintenanceGuards);
@@ -1245,26 +1593,51 @@ export default defineCommand({
         schedulerAdmissionLock = undefined;
 
         let schedulerReconcileFailed = false;
-        if (selfUpdated && (process.platform === "darwin" || process.platform === "win32")) {
-          const schedulerResult = await reconcileSchedulerServiceAfterUpdate(
-            runSchedulerServiceRestartInFreshProcess,
-          );
-          switch (schedulerResult.outcome) {
-            case SCHEDULER_UPDATE_RECONCILE_OUTCOMES.restarted:
-              log.success("roll schedule daemon 用户服务已按新版本重装并重启。");
-              break;
-            case SCHEDULER_UPDATE_RECONCILE_OUTCOMES.deferred:
-              log.warn(`roll schedule daemon 用户服务仍在运行旧版本：${schedulerResult.reason}`);
-              break;
-            case SCHEDULER_UPDATE_RECONCILE_OUTCOMES.failed:
-              schedulerReconcileFailed = true;
-              log.warn(`roll schedule daemon 用户服务自动重启失败：${schedulerResult.error}`);
-              break;
-            case SCHEDULER_UPDATE_RECONCILE_OUTCOMES.notInstalled:
-              break;
+        if (mayReconcileScheduler) {
+          if (selfUpdated) {
+            updatePipeline.startStep("reconcile-scheduler", {
+              detail: "检查并重启 scheduler daemon…",
+              logLine: "正在协调并重启后台调度服务...",
+            });
+            const schedulerResult = await reconcileSchedulerServiceAfterUpdate(
+              runSchedulerServiceRestartInFreshProcess,
+            );
+            switch (schedulerResult.outcome) {
+              case SCHEDULER_UPDATE_RECONCILE_OUTCOMES.restarted:
+                updatePipeline.succeedStep(
+                  "reconcile-scheduler",
+                  "已按新版本重装并重启",
+                  "roll schedule daemon 用户服务已按新版本重装并重启。",
+                );
+                break;
+              case SCHEDULER_UPDATE_RECONCILE_OUTCOMES.deferred:
+                updatePipeline.skipStep("reconcile-scheduler", "暂保留旧版本");
+                updatePipeline.printNotice(
+                  "warn",
+                  `roll schedule daemon 用户服务仍在运行旧版本：${schedulerResult.reason}`,
+                );
+                break;
+              case SCHEDULER_UPDATE_RECONCILE_OUTCOMES.failed:
+                schedulerReconcileFailed = true;
+                updatePipeline.failStep("reconcile-scheduler", "自动重启失败");
+                updatePipeline.printNotice(
+                  "warn",
+                  `roll schedule daemon 用户服务自动重启失败：${schedulerResult.error}`,
+                );
+                break;
+              case SCHEDULER_UPDATE_RECONCILE_OUTCOMES.notInstalled:
+                updatePipeline.skipStep("reconcile-scheduler", "未安装用户服务", "");
+                break;
+            }
+            await reportCompanionServiceAfterUpdate((msg) =>
+              updatePipeline.printNotice("warn", msg),
+            );
+          } else {
+            updatePipeline.skipStep("reconcile-scheduler", "本体未更新，跳过", "");
           }
-          await reportCompanionServiceAfterUpdate();
         }
+
+        updatePipeline.finish();
 
         // === 4. 总结 ===
         log.info("");
@@ -1274,9 +1647,11 @@ export default defineCommand({
           ? "roll 更新失败"
           : selfUpdated
             ? "roll ✓"
-            : info.unavailable
-              ? "roll 本体更新已跳过（版本检查不可用）"
-              : "roll 无更新";
+            : nodeWarning
+              ? "Roll 本体升级已跳过（Node.js 版本预检未通过）"
+              : info.unavailable
+                ? "roll 本体更新已跳过（版本检查不可用）"
+                : "roll 无更新";
         if (totalFailed > 0) {
           process.exitCode = 1;
           log.warn(
@@ -1291,7 +1666,7 @@ export default defineCommand({
           log.success(
             `更新完成：${rollStatus}${updatedCount > 0 ? `，${updatedCount} 个 Agent 已更新` : ""}`,
           );
-        } else if (info.unavailable) {
+        } else if (info.unavailable || nodeWarning) {
           log.info(`${rollStatus}；Agent 更新检查已完成`);
         } else if (agentsConfig === undefined || store === undefined) {
           log.success("roll 已是最新版本；Agent 更新已跳过");
@@ -1300,6 +1675,7 @@ export default defineCommand({
         }
       });
     } catch (error) {
+      updatePipeline.finish();
       if (store !== undefined && agentsConfig !== undefined) {
         await withExecutionEnvironment(executionEnvironment, () =>
           restorePersistentManagedAgents(managedRuntimeBaselines, store!, agentsConfig!.dataDir),
@@ -1308,6 +1684,7 @@ export default defineCommand({
       log.error(`更新流程异常中止：${error instanceof Error ? error.message : String(error)}`);
       process.exitCode = 1;
     } finally {
+      updatePipeline.stop();
       releaseUpdateMaintenanceGuards(maintenanceGuards);
       registryLock?.release();
       schedulerAdmissionLock?.release();

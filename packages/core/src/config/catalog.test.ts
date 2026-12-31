@@ -99,7 +99,7 @@ describe("buildRollConfigCatalog", () => {
     };
     visit(catalog.root);
 
-    assert.equal(leaves.length, 81);
+    assert.equal(leaves.length, 82);
     const retentionMaxAgeDays = leaves.find(
       (leaf) => leaf.path.join(".") === "scheduler.retention.maxAgeDays",
     );
@@ -157,6 +157,12 @@ describe("buildRollConfigCatalog", () => {
     if (screenMode.kind === "enum") {
       assert.deepEqual(screenMode.options, ["auto", "fullscreen", "inline"]);
     }
+
+    const theme = findNode(catalog.root, ["chat", "theme"]);
+    assert.equal(theme.kind, "enum");
+    assert.equal(theme.defaultValue, "dark");
+    assert.equal(theme.persistedRequired, false);
+    assert.deepEqual(theme.options, ["dark", "light", "terminal"]);
 
     const chatAutoApprove = findNode(catalog.root, ["chat", "autoApprove"]);
     assert.equal(chatAutoApprove.kind, "boolean");

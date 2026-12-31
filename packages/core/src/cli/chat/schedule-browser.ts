@@ -174,7 +174,7 @@ export interface ScheduleBrowserState {
   readonly error?: string;
 }
 
-/** Shared navigation state for Ink and the basic REPL, including stale-read suppression. */
+/** Shared navigation state for fullscreen TUI and the basic REPL, including stale-read suppression. */
 export class ScheduleBrowserController {
   readonly #port: ScheduleBrowserPort;
   readonly #listeners = new Set<() => void>();
