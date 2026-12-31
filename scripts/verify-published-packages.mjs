@@ -76,6 +76,8 @@ const RELAY_CLIENT_FORBIDDEN_IMPORTS = [
 const RUYI_HELPER = "package/native/ruyi-helper";
 // Reviewed universal Mach-O. Update only after verifying both slices and the final signature.
 const RUYI_SHA256 = "c38ce94066afbfaa6ae8faf6f98568b7d51fad6f7f20dcaee3e62499576e29cb";
+const ROLL_SERVER_EXECUTABLE =
+  "package/dist/native/darwin/Roll Server.app/Contents/MacOS/RollServer";
 
 export function assertRuyiFiles(entries) {
   assert.ok(entries.includes(RUYI_HELPER), "Missing bundled Ruyi helper");
@@ -145,7 +147,7 @@ const PACKAGE_CHECKS = [
       "package/dist/native/win32-x64/Roll Server.exe",
       "package/dist/native/win32-arm64/Roll Server.exe",
       "package/dist/native/darwin/Roll Server.app/Contents/Info.plist",
-      "package/dist/native/darwin/Roll Server.app/Contents/MacOS/RollServer",
+      ROLL_SERVER_EXECUTABLE,
       "package/dist/native/darwin/Roll Server.app/Contents/Resources/AppIcon.icns",
       "package/dist/cli/chat/tui/lib.js",
       "package/dist/cli/chat/tui/THIRD_PARTY_NOTICES.txt",
@@ -210,6 +212,13 @@ const PACKAGE_CHECKS = [
           `@roll-agent/core packaged file still contains bare "tui" import: ${entry}`,
         );
       }
+
+      const { stdout: listing } = await execFileAsync("tar", [
+        "-tvf",
+        tarballPath,
+        ROLL_SERVER_EXECUTABLE,
+      ]);
+      assert.equal(listing.slice(0, 10), "-rwxr-xr-x", "Packaged macOS RollServer must be 0755");
 
       for (const arch of ["x64", "arm64"]) {
         const file = `win32-${arch}/Roll Server.exe`;

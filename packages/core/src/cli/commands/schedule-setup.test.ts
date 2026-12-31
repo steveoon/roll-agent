@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 // 仅替换向导直接依赖的系统操作。配置、已安装服务 metadata 与向导分支都走真实代码。
-function runSetup(scenario: "upgrade" | "busy" | "standalone") {
+function runSetup(scenario: "upgrade" | "busy" | "standalone" | "unavailable") {
   const home = mkdtempSync(join(tmpdir(), "roll-schedule-setup-"));
   try {
     const cwd = join(home, "work");
@@ -55,6 +55,10 @@ function runSetup(scenario: "upgrade" | "busy" | "standalone") {
         let probes = 0;
         export const probeMacOsHostPermissions = async ({controlSocketPath}) => {
           console.log(controlSocketPath);
+          if (process.env.SCENARIO === 'unavailable') {
+            return {source: 'unavailable', displayName: 'Roll Server', accessibility: 'denied',
+              screenRecording: 'denied', readyForDesktopAutomation: false, error: 'Roll Server 缺少执行权限'};
+          }
           const offline = process.env.SCENARIO === 'standalone';
           const ready = offline || ++probes >= 4;
           return {source: offline ? 'standalone-probe' : 'live-socket', displayName: 'Roll Server',
@@ -85,7 +89,7 @@ function runSetup(scenario: "upgrade" | "busy" | "standalone") {
          const {default: setup} = await import('${new URL("./schedule-setup.ts", import.meta.url).href}');
          Object.defineProperty(process, 'platform', {value: 'darwin'});
          for (const stream of [process.stdin, process.stdout]) Object.defineProperty(stream, 'isTTY', {value: true});
-         await setup.run({args: {check: process.env.SCENARIO === 'standalone'}});`,
+         await setup.run({args: {check: ['standalone', 'unavailable'].includes(process.env.SCENARIO)}});`,
       ],
       {
         cwd,
@@ -132,6 +136,14 @@ test("setup --check 保留独立探针结果，不宣称后台服务权限已就
   assert.equal(stdout.trim(), socket);
   assert.match(stderr, /standalone-probe/u);
   assert.doesNotMatch(stderr, /全部就绪/u);
+});
+
+test("setup --check 探针不可用时显示诊断，不把占位状态误报为系统未授权", () => {
+  const { status, stderr, stdout, socket } = runSetup("unavailable");
+  assert.equal(status, 0, stderr);
+  assert.equal(stdout.trim(), socket);
+  assert.match(stderr, /Roll Server 缺少执行权限/u);
+  assert.doesNotMatch(stderr, /未授权|权限引导/u);
 });
 
 test("formatMacOsManualAddHint 按 macOS 版本与权限类型输出路径、拖入及 ⌘⇧G 引导", async () => {

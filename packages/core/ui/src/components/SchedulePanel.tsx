@@ -619,6 +619,15 @@ function HostPermissionsCard({
     [],
   );
 
+  if (permissions.source === "unavailable") {
+    return (
+      <div className="companion-error" role="alert">
+        <strong>无法探测后台系统权限</strong>
+        <span>{permissions.error ?? "请检查 Roll Server 服务状态。"}</span>
+      </div>
+    );
+  }
+
   const ready = permissions.readyForDesktopAutomation;
   const showDetails = !ready || detailsOpen;
   const overallTone = ready ? "ok" : "warn";
@@ -665,9 +674,7 @@ function HostPermissionsCard({
   const sourceLabel =
     permissions.source === "live-socket"
       ? "运行中的后台 Roll Server 实时探针"
-      : permissions.source === "standalone-probe"
-        ? "Roll Server 独立探针（后台服务未运行）"
-        : (permissions.error ?? "不可用");
+      : "Roll Server 独立探针（后台服务未运行）";
 
   return (
     <article
