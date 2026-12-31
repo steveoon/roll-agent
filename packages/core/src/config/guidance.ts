@@ -144,6 +144,13 @@ export const CONFIG_GUIDANCE_ENTRIES = [
     example: `chat:\n  screen-mode: ${DEFAULT_CONFIG.chat.screenMode}`,
   },
   {
+    path: "chat.theme",
+    title: "全屏聊天主题",
+    purpose: "选择 `dark` 深色、`light` 浅色，或 `terminal` 沿用终端背景色。",
+    defaultBehavior: "默认使用 `dark`；会话内可用 `/theme` 临时切换。基础 REPL 不受影响。",
+    example: `chat:\n  theme: ${DEFAULT_CONFIG.chat.theme}`,
+  },
+  {
     path: "chat.thinking-display",
     title: "思考内容展示",
     purpose:
