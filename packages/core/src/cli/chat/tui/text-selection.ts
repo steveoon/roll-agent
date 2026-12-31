@@ -131,6 +131,8 @@ export function applySelectionHighlight(frame: Frame, bounds: Rect, range: Selec
 
 export interface TextSelectionSurfaceProps extends RootProps {
   readonly onCopy?: (selectedText: string) => void;
+  /** Recheck identity on release if a streaming redraw moved the pressed target. */
+  readonly clickTarget?: (point: CellPoint) => string | undefined;
   /** Fired on an in-place left click (zero drag displacement) so cards and buttons stay clickable. */
   readonly onClick?: (point: CellPoint) => void;
 }
@@ -208,6 +210,8 @@ export const TextSelectionOverlay = definePrimitive<
         part.state.anchor = point;
         part.state.head = point;
         part.state.dragging = true;
+        const pressed = part.props.clickTarget?.(point);
+        let moved = false;
 
         capturePointer(
           part.frame,
@@ -217,6 +221,7 @@ export const TextSelectionOverlay = definePrimitive<
               return false;
             }
             if (event.action === "drag" || event.action === "move") {
+              moved ||= event.x !== point.x || event.y !== point.y;
               part.state.head = clampPoint({ x: event.x, y: event.y }, part.state.bounds);
               part.frame.redraw();
               return true;
@@ -236,7 +241,13 @@ export const TextSelectionOverlay = definePrimitive<
               } else {
                 part.state.anchor = null;
                 part.state.head = null;
-                if (head) {
+                if (
+                  head &&
+                  !moved &&
+                  event.x === point.x &&
+                  event.y === point.y &&
+                  pressed === part.props.clickTarget?.(head)
+                ) {
                   part.props.onClick?.(head);
                 }
               }

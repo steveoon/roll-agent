@@ -24,12 +24,14 @@ export function pointInRect(x: number, y: number, rect: Rect): boolean {
 export class HitRegionRegistry {
   private regions: HitRegion[] = [];
   private pointer: PointerPosition = { x: -1, y: -1 };
-  private hoveredId: string | null = null;
+  private hovered: HitRegion | undefined;
 
   /** Resets regions at the beginning of each frame and captures the latest pointer coordinate. */
   beginFrame(pointer: PointerPosition): void {
     this.regions = [];
     this.pointer = pointer;
+    // Expanding a row can move its header away from a stationary pointer.
+    this.hovered = undefined;
   }
 
   /**
@@ -40,8 +42,13 @@ export class HitRegionRegistry {
     if (rect.columns <= 0 || rect.rows <= 0) {
       return false;
     }
-    this.regions.push({ id, rect, onClick });
-    return pointInRect(this.pointer.x, this.pointer.y, rect);
+    const region = { id, rect, onClick };
+    this.regions.push(region);
+    if (!pointInRect(this.pointer.x, this.pointer.y, rect)) {
+      return false;
+    }
+    this.hovered = region;
+    return true;
   }
 
   /** Finds the top-most region under `(x, y)` from the most recently rendered frame. */
@@ -55,14 +62,14 @@ export class HitRegionRegistry {
     return undefined;
   }
 
-  /** Updates cached hovered region id on mouse move; returns true only when hover target changed. */
+  /** Compare against the top-most region under the pointer in the latest frame. */
   updateHover(x: number, y: number): boolean {
     this.pointer = { x, y };
-    const next = this.hitTest(x, y)?.id ?? null;
-    if (next === this.hoveredId) {
+    const next = this.hitTest(x, y);
+    if (next === this.hovered) {
       return false;
     }
-    this.hoveredId = next;
+    this.hovered = next;
     return true;
   }
 

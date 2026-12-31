@@ -298,7 +298,7 @@ export function drawToastPill(
   anchorRect: Rect,
   toast: ToastSnapshot,
   theme: RollChatTheme,
-): void {
+): Rect | undefined {
   if (anchorRect.columns < 12 || anchorRect.rows < 1) {
     return;
   }
@@ -332,6 +332,7 @@ export function drawToastPill(
     { fg, ...(bg === undefined ? { inverse: true } : { bg }), bold: true },
     anchorRect,
   );
+  return { x, y, columns: Math.min(width, anchorRect.columns), rows: 1 };
 }
 
 const MODAL_REVEAL_MS = 140;

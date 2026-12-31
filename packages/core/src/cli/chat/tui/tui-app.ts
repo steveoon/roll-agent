@@ -78,6 +78,7 @@ import {
   type Key,
   type Rect,
 } from "./lib.ts";
+import { markdownLinkHint, openMarkdownLink, type MarkdownLink } from "./markdown-link.ts";
 import { drawComposerSweepOverlay, drawToastPill, isReducedMotion, ToastState } from "./motion.ts";
 import {
   filterPickerItems,
@@ -142,6 +143,7 @@ export interface TuiChatAppOptions {
   readonly approvalBrowser?: ScheduleApprovalPort;
   readonly resolveAutoApprove?: (session: AgentSession) => boolean;
   readonly copyToClipboard?: (text: string) => Promise<boolean>;
+  readonly openLink?: (target: MarkdownLink) => Promise<void>;
   readonly sharePreview?: (payload: ShareSessionPayload) => Promise<void>;
   readonly readClipboardImage?: () => Promise<ClipboardImageResult>;
 }
@@ -356,6 +358,15 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       tipTimer.unref();
     }
     onRedraw();
+  };
+
+  const handleOpenLink = (target: MarkdownLink): void => {
+    const open = options.openLink ?? openMarkdownLink;
+    open(target).catch(() => {
+      if (disposed) return;
+      const message = target.kind === "web" ? "无法打开浏览器" : "无法定位文件，请检查路径和权限";
+      setTip(`${message}，可拖选复制地址`, 3000, "warning");
+    });
   };
 
   const pushNotice = (message: string, tone: "info" | "warning" = "warning"): void => {
@@ -1963,6 +1974,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
         rows: Math.max(1, workspaceRect.y + workspaceRect.rows - cursorY),
       };
 
+      let linkHint: string | undefined;
       // 1. Transcript area (non-focusable so scrolling & drag-selecting never steal prompt focus)
       const contentCols = Math.max(8, transcriptRect.columns - 1);
       const allItems = mergedHistory(contentCols);
@@ -2026,6 +2038,10 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
                 toggledItemIds,
                 regions: modalOpen ? undefined : regions,
                 onToggleItem: toggleItemFold,
+                onOpenLink: handleOpenLink,
+                onHoverLink: (target) => {
+                  linkHint = markdownLinkHint(target);
+                },
                 onCopyCode: (code, lineCount) => {
                   lastFrameRef?.copy(code);
                   copyFallback(code).catch(() => false);
@@ -2042,6 +2058,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
                 frame,
                 {
                   id: "chat-transcript-selection",
+                  clickTarget: (point) => regions.hitTest(point.x, point.y)?.id,
                   onCopy: (selectedText) => {
                     copyFallback(selectedText).catch(() => false);
                     setTip(`已复制 ${String(selectedText.length)} 字`);
@@ -2084,6 +2101,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
           lastScrollAreaApi?.scrollToEnd();
           onRedraw();
         });
+        if (hovered) linkHint = undefined;
         text(
           frame,
           jumpRect.x,
@@ -2098,7 +2116,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       if (!modalOpen && transcriptRect.rows >= 2) {
         const toastSnap = toastState.sample(frame, Date.now(), reducedMotion);
         if (toastSnap !== undefined) {
-          drawToastPill(
+          const toastRect = drawToastPill(
             frame,
             {
               x: transcriptRect.x,
@@ -2109,6 +2127,10 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
             toastSnap,
             activeTheme,
           );
+          // Never click through a floating notice to a link hidden underneath it.
+          if (toastRect && regions.register("transcript:toast", toastRect, () => {})) {
+            linkHint = undefined;
+          }
         }
       }
 
@@ -2261,15 +2283,17 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
           rows: 1,
         };
         const leftHint =
-          tipMessage.length > 0
+          linkHint ??
+          (tipMessage.length > 0
             ? tipMessage
             : scrolledAwayFromEnd
               ? "↓ Ctrl+End 返回底部"
               : activity !== undefined
                 ? "Esc 中断当前回合 · Ctrl+C 取消"
-                : "Enter 发送 · Shift+Tab 自动批准 · Ctrl+Y 复制 · ? 快捷键";
-        const leftStyle =
-          tipMessage.length > 0
+                : "Enter 发送 · Shift+Tab 自动批准 · Ctrl+Y 复制 · ? 快捷键");
+        const leftStyle = linkHint
+          ? activeTheme.styles.accentBold
+          : tipMessage.length > 0
             ? activeTheme.styles.success
             : scrolledAwayFromEnd
               ? activeTheme.styles.accentBold
@@ -2342,7 +2366,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
           }
         }
 
-        const rightHint = "拖选即复制 ";
+        const rightHint = linkHint ? "" : "拖选即复制 ";
         const rightHintW = widthOf(rightHint);
         const leftBudget = Math.max(8, rightEdge - barRect.x - rightHintW - 1);
         const shownLeft =

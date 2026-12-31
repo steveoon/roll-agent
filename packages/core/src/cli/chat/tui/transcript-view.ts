@@ -22,6 +22,7 @@ import {
   type Span,
   type Styles,
 } from "./lib.ts";
+import { parseMarkdownLink, type MarkdownLink } from "./markdown-link.ts";
 import { drawShimmerText } from "./motion.ts";
 import { mixHex, resolveRollChatTheme, type HexColor, type RollChatTheme } from "./theme.ts";
 import {
@@ -113,8 +114,12 @@ interface ToolFlashMeta {
   readonly iconSpanIndex: number;
 }
 
+interface TranscriptSpan extends Span {
+  target?: MarkdownLink;
+}
+
 interface RenderedRow {
-  readonly spans: Line;
+  readonly spans: readonly TranscriptSpan[];
   /** Owning history item id (used for subtle fade-in & jump-to-item). */
   readonly itemId?: string | undefined;
   /** Whether this row belongs to the initial banner logo (eligible for brief intro shimmer). */
@@ -173,6 +178,8 @@ export interface TranscriptDrawOptions {
   readonly toggledItemIds?: ReadonlySet<string>;
   readonly regions?: HitRegionRegistry | undefined;
   readonly onToggleItem?: (itemId: string) => void;
+  readonly onOpenLink?: (target: MarkdownLink) => void;
+  readonly onHoverLink?: (target: MarkdownLink) => void;
   readonly onCopyCode?: (code: string, lineCount: number) => void;
   readonly recentUserMessage?: { readonly id: string; readonly atFrameMs: number } | undefined;
   readonly recentToolCompleted?: ReadonlyMap<string, number> | undefined;
@@ -708,7 +715,11 @@ export class TranscriptView {
         }
       }
 
-      // 4. Draw standard spans (cards start cleanly at rect.x + 1 for symmetric L0 margin)
+      // 4. Reserve space only on hover, without shortening the cached preview or changing hit regions.
+      const hintLabel = rowHovered && row.toggle ? ` ${row.toggle.hint} ` : "";
+      const hintX = rect.x + rect.columns - widthOf(hintLabel) - 1;
+      const showHint = hintLabel !== "" && hintX - contentClip.x >= 9; // 8 content cells + gap
+      const bodyEnd = showHint ? hintX - 1 : contentClip.x + contentClip.columns;
       let curX = contentClip.x;
       for (let sIdx = 0; sIdx < row.spans.length; sIdx += 1) {
         const span = row.spans[sIdx]!;
@@ -718,30 +729,45 @@ export class TranscriptView {
             : toolFlashIconStyle !== undefined && sIdx === row.toolFlash?.iconSpanIndex
               ? toolFlashIconStyle
               : span.style;
-        curX = text(frame, curX, y, span.text, spanStyle, contentClip);
-        if (curX >= contentClip.x + contentClip.columns) {
+        if (showHint) {
+          const remaining = bodyEnd - curX;
+          const width = widthOf(span.text);
+          if (width > remaining || (width === remaining && sIdx + 1 < row.spans.length)) {
+            const preview = truncate(span.text, remaining - 1, "") + "…";
+            text(frame, curX, y, preview, spanStyle, contentClip);
+            break;
+          }
+        }
+        const startX = curX;
+        curX = text(frame, startX, y, span.text, spanStyle, contentClip);
+        const target = span.target;
+        const openLink = options.onOpenLink;
+        if (target && regions && openLink) {
+          const linkRect = { x: startX, y, columns: Math.min(curX, bodyEnd) - startX, rows: 1 };
+          const id = target.kind === "web" ? `web:${target.url}` : `local:${target.path}`;
+          if (regions.register(id, linkRect, () => openLink(target))) {
+            options.onHoverLink?.(target);
+            text(frame, startX, y, span.text, { ...theme.tui.link, inverse: true }, linkRect);
+          }
+        }
+        if (curX >= bodyEnd) {
           break;
         }
       }
 
       // 5. Right-aligned hint on hovered toggle header
-      if (rowHovered && row.toggle !== undefined) {
-        const hintLabel = ` ${row.toggle.hint} `;
-        const hintWidth = widthOf(hintLabel);
-        const hintX = rect.x + rect.columns - hintWidth - 1;
-        if (hintX > curX + 1) {
-          text(
-            frame,
-            hintX,
-            y,
-            hintLabel,
-            {
-              fg: palette.accentFg,
-              ...(bgHex === undefined ? {} : { bg: bgHex }),
-            },
-            rowRect,
-          );
-        }
+      if (showHint) {
+        text(
+          frame,
+          hintX,
+          y,
+          hintLabel,
+          {
+            fg: palette.accentFg,
+            ...(bgHex === undefined ? {} : { bg: bgHex }),
+          },
+          rowRect,
+        );
       }
 
       // 6. Clickable `[复制]` button embedded cleanly inside the top-right of the rounded code frame
@@ -1077,6 +1103,59 @@ function splitMarkdownFences(source: string): MarkdownChunk[] {
   return chunks;
 }
 
+/** Use the renderer’s parsed destinations, including for wrapped or styled link labels.
+ * tui emits the following ` (address)` as separate muted spans without a link. Only
+ * associate those spans when they match the entire destination, never surrounding prose.
+ */
+function markdownProseRows(
+  lines: Line[],
+  styles: Styles,
+  normal: number,
+  linkStyle: number,
+): RenderedRow[] {
+  let suffix = "";
+  let offset = 0;
+  let target: MarkdownLink | undefined;
+  const pending: TranscriptSpan[] = [];
+  return lines.map((line) => {
+    const spans: TranscriptSpan[] = [{ text: " ", style: normal }];
+    for (const span of line) {
+      const href = styles.links[span.style];
+      if (href) {
+        target = parseMarkdownLink(href);
+        pending.length = 0;
+        offset = 0;
+        suffix = target ? `(${href})` : "";
+        // Do not expose local files or custom protocols to terminal-native URI handlers.
+        const style = target?.kind === "web" ? span.style : linkStyle;
+        spans.push(
+          target ? { text: span.text, style, target } : { text: span.text, style: normal },
+        );
+        continue;
+      }
+      if (target && offset < suffix.length) {
+        const part = offset === 0 ? span.text.trimStart() : span.text;
+        if (part && suffix.startsWith(part, offset)) {
+          if (part.length < span.text.length) {
+            spans.push({ text: span.text.slice(0, -part.length), style: span.style });
+          }
+          const candidate = { text: part, style: span.style };
+          spans.push(candidate);
+          pending.push(candidate);
+          offset += part.length;
+          if (offset === suffix.length) {
+            for (const piece of pending) piece.target = target;
+          }
+          continue;
+        }
+        target = undefined;
+      }
+      spans.push(span);
+    }
+    return { spans };
+  });
+}
+
 function renderMarkdownRows(
   styles: Styles,
   theme: RollChatTheme,
@@ -1100,9 +1179,8 @@ function renderMarkdownRows(
     }
     if (chunk.kind === "prose") {
       const mdLines = md.lines(chunk.content, Math.max(8, width - 2));
-      for (const row of mdLines) {
-        out.push({ spans: [{ text: " ", style: normal }, ...row] });
-      }
+      const linkStyle = styles.style(theme.tui.link);
+      for (const row of markdownProseRows(mdLines, styles, normal, linkStyle)) out.push(row);
       continue;
     }
 

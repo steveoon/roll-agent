@@ -31,7 +31,7 @@ roll doctor                                  系统诊断
 - 登录检查未通过时，`roll ask --json` 返回 `status=failed`、`stage=auth` 和 `message`，`roll run --json`（含批量模式）返回 `ok=false`、`code` 和 `error`。两者都向 stderr 提示登录并以状态码 1 退出。
 - `roll logout` 默认保留 Companion 绑定。指定 `--unenroll-companion` 时，`companionUnenrolled` 表示本机绑定已清除，`companionRemoteRevocationConfirmed` 表示已确认远端撤销。解绑失败或无法确认远端撤销时，账号仍会退出，命令返回状态码 1。
 
-- 不要随意改变已有 CLI 交互方式；交互形态也是产品契约的一部分。
+- 不要随意改变已有 CLI 交互方式；交互形态也是产品契约的一部分。修改全屏工作台的布局、渲染或输入分派时，同时遵守[全屏 TUI 工程约定](chat-tui.md)。
 - `roll chat` 基础 REPL 保留 `clack` 选择式提示。全屏 TUI 每次工具审批默认选中拒绝，方向键选择、回车确认。详情翻页不得改变选项。文件变更优先展示 Runtime 提供的 `fullDiff`，其他工具展示脱敏后的参数。
 - 全屏 TUI 只在空闲时提交消息或执行输入框命令。回复和取消期间保留新草稿与附件，状态通知不得清空输入。发送准备失败或取消时，仅在输入框和附件都为空时一起恢复原文与图片。快捷键回归通过真实 TUI 键盘分派验证。
 - 如果为了 REPL/stdin 复用重构确认逻辑，必须保持用户可见交互不变，并补充测试覆盖确认后输入流仍可继续使用。

@@ -17,6 +17,7 @@
 - 跨进程契约归 Protocol；Node/Electron 消费者优先使用 client-node。不得把完整配置、认证服务、Registry 或具体 MCP manager 重新传入 Runtime。
 - 参数透传不等于功能生效：Provider 变化验证最终请求，执行规则验证 Runtime 状态与实际副作用；边界改动保留默认值、资源所有权和生命周期验证。
 - 保持现有 CLI 交互契约。`roll chat` 基础 REPL 使用 clack 选择式提示，全屏 TUI 工具确认默认选中拒绝。交互方式变化需用户明确要求或方案先确认。
+- `roll chat` 全屏 TUI 是现代终端工作台。用终端原生能力提供 GUI 级的直接操作与流畅反馈，跨终端保持视觉层级和操作语义一致。鼠标与键盘并用，滚动、悬停、点击、拖选复制无需手动切换鼠标模式。
 - 新增或修改公开行为时同步相关文档；发布型变更按 changeset-workflow 判断版本与 changeset 覆盖。
 - 如意 macOS 原生助手的 Swift 源码在仓库外私有维护。公开仓库和 npm 包仅接收已签名、公证并核对摘要的双架构原生程序，用户安装时不编译。推送前核查全部待推送提交，不得推送含私有源码的历史；签名配置、本机路径和私有仓库信息不得写入公开文档。详见[原生助手发布约束](docs/engineering/release.md#如意-macos-原生助手)。
 
@@ -31,6 +32,8 @@
 | 压缩预算、摘要、checkpoint、历史回查、旧会话与协议兼容 | [上下文压缩契约](docs/engineering/context-compaction.md) |
 | 长任务上下文、摘要、提示词或工具裁剪改动的 A/B 效果回归评估 | [长任务 Harness 评测标准](benchmarks/long-context/README.md) |
 | Sampling、Skills、system prompt、工作区指令、Tool Batch、资源锁 | [Chat 与工具执行](docs/engineering/chat-and-tools.md) |
+| 全屏 Chat TUI、主题与布局、动效、键鼠交互、Markdown 渲染、终端兼容与渲染性能 | [全屏 TUI 工程约定](docs/engineering/chat-tui.md) |
+| Chat 启动、输入延迟、流式渲染、窗口缩放的 PTY 正确性与性能回归 | [Chat PTY 评测标准](benchmarks/chat-pty/README.md) |
 | 配置发现/迁移、ask 提参、CLI 交互/懒加载、Agent 启动、workspace 依赖 | [Core 接线](docs/engineering/core-integration.md) |
 | 发布、打包、workflow 权限、依赖供应链策略或 npm 发布清单 | [发布供应链约束](docs/engineering/release.md) |
 
@@ -98,6 +101,8 @@ pnpm --filter @roll-agent/smart-reply-agent dev
 - **stderr** — 所有日志、状态信息、彩色输出（chalk/ora）
 
 这是为了避免 stdio 模式下日志干扰 MCP 协议通信。SDK 的 `AgentLogger` 也遵循此规则。
+
+全屏 TUI 运行期间由渲染器独占终端画面。业务代码通过 TUI 状态和通知展示反馈，不直接写 stdout/stderr，也不通过 `console`、进度条或手写 ANSI 绕过渲染器。
 
 ## Testing
 

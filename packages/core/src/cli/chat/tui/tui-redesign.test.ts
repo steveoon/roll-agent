@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import { describe, it } from "node:test";
 import type { AgentSession, SessionEvent } from "@roll-agent/runtime";
 import { createTestApp } from "tui";
 import { ChatSessionRunner } from "../session-runner.ts";
 import { SESSION_HISTORY_GROUPS, type SessionPickerItem } from "../session-picker-format.ts";
+import type { MarkdownLink } from "./markdown-link.ts";
 import { extractSelectedText, normalizeSelectionRange } from "./text-selection.ts";
 import { resolveRollChatTheme } from "./theme.ts";
 import { createTuiChatApp } from "./tui-app.ts";
@@ -238,6 +240,105 @@ describe("TUI Chat App (Modern GUI Redesign)", () => {
     tuiApp.dispose();
     runner.dispose();
   });
+
+  for (const columns of [48, 140]) {
+    it(`handles Markdown links on hover, click and drag at ${columns} columns`, async (t) => {
+      const url =
+        "https://github.com/steveoon/roll-agent/blob/main/scripts/verify-published-packages.mjs#L189-L235";
+      const opened: MarkdownLink[] = [];
+      const copied: string[] = [];
+      const runner = new ChatSessionRunner(makeIdleSession(), {
+        model: "gpt-5",
+        contextWindow: 200_000,
+        streamFlushMs: 0,
+        initialHistory: [
+          {
+            kind: "assistant",
+            id: "links",
+            text: [
+              "上文\n\n".repeat(32),
+              `实际位置：[**来源**:189-235](${url})，正文`,
+              "[PR #385](https://github.com/steveoon/roll-agent/pull/385)",
+              "[文件](./a%20b.ts:9) [危险](javascript:alert) `隐藏`",
+              "```md\n[代码](https://example.com)\n```",
+            ].join("\n\n"),
+          },
+        ],
+      });
+      runner.start();
+      const host: { app?: ReturnType<typeof createTestApp> } = {};
+      const ui = createTuiChatApp({
+        runner,
+        reducedMotion: true,
+        onExit: () => {},
+        onUserSubmit: () => {},
+        onRedraw: () => host.app?.frame.redraw(),
+        openLink: async (target) => {
+          opened.push(target);
+          if (target.kind === "local") throw new Error("missing");
+        },
+        copyToClipboard: async (value) => {
+          copied.push(value);
+          return true;
+        },
+      });
+      t.after(() => {
+        ui.dispose();
+        runner.dispose();
+      });
+      const app = createTestApp({ columns, rows: 34, mouse: true, view: ui.view, keys: ui.keys });
+      host.app = app;
+      const find = (label: string) => {
+        const pos = app.find(label);
+        assert.ok(pos, `${label}\n${app.screen().join("\n")}`);
+        return pos;
+      };
+      const click = (label: string) => {
+        const { x, y } = find(label);
+        app.click(x, y);
+        app.settle();
+      };
+      const source = find("来源");
+      sendSgrMouse(app, 35, source.x + 1, source.y, "M");
+      app.settle();
+      find("浏览器打开");
+      assert.equal(opened.length, 0);
+      app.click(source.x + 1, source.y);
+      app.settle();
+      click("189-235");
+      click("L235");
+      assert.deepEqual(opened, Array(3).fill({ kind: "web", url }));
+      for (const label of ["，", "危险", "代码"]) click(label);
+      assert.equal(opened.length, 3);
+      const pr = find("PR #385");
+      sendSgrMouse(app, 0, pr.x, pr.y, "M");
+      sendSgrMouse(app, 32, pr.x + 3, pr.y, "M");
+      sendSgrMouse(app, 0, pr.x, pr.y, "m");
+      sendSgrMouse(app, 0, pr.x, pr.y, "M");
+      sendSgrMouse(app, 32, pr.x + 6, pr.y, "M");
+      sendSgrMouse(app, 0, pr.x + 6, pr.y, "m");
+      app.settle();
+      assert.deepEqual(copied, ["PR #385"]);
+      assert.equal(opened.length, 3);
+      app.wheel(10, 6, "up");
+      app.settle();
+      assert.notEqual(find("PR #385").y, pr.y);
+      click("PR #385");
+      assert.deepEqual(opened[3], {
+        kind: "web",
+        url: "https://github.com/steveoon/roll-agent/pull/385",
+      });
+      const file = find("文件");
+      sendSgrMouse(app, 35, file.x, file.y, "M");
+      app.settle();
+      find("中定位");
+      click("文件");
+      await Promise.resolve();
+      app.settle();
+      assert.deepEqual(opened[4], { kind: "local", path: resolve("a b.ts") });
+      find("无法定位文件");
+    });
+  }
 
   it("opens Ctrl+K Command Palette with fuzzy search and switches themes cleanly", () => {
     const runner = new ChatSessionRunner(makeIdleSession(), {
@@ -1082,6 +1183,83 @@ describe("TUI Chat App (Modern GUI Redesign)", () => {
     tuiApp.dispose();
     runner.dispose();
   });
+
+  for (const columns of [48, 104, 140]) {
+    it(`reserves hover hints for long tool commands at ${String(columns)} columns`, () => {
+      const runner = new ChatSessionRunner(makeIdleSession(), {
+        model: "gpt-5",
+        contextWindow: 200_000,
+        initialHistory: [
+          {
+            kind: "tool",
+            id: "long",
+            name: "roll.bash",
+            args: JSON.stringify({ command: `node --test ${"检查".repeat(40)} end-marker` }),
+            ok: false,
+          },
+          { kind: "tool", id: "short", name: "roll.bash", args: '{"command":"pwd"}', ok: true },
+        ],
+      });
+      runner.start();
+      const host: { app?: ReturnType<typeof createTestApp> } = {};
+      const copied: string[] = [];
+      const tuiApp = createTuiChatApp({
+        runner,
+        reducedMotion: true,
+        copyToClipboard: async (value) => {
+          copied.push(value);
+          return true;
+        },
+        onUserSubmit: () => {},
+        onExit: () => {},
+        onRedraw: () => host.app?.frame.redraw(),
+      });
+      try {
+        const app = createTestApp({
+          columns,
+          rows: 26,
+          mouse: true,
+          view: tuiApp.view,
+          keys: tuiApp.keys,
+        });
+        host.app = app;
+        const long = app.find("node --test");
+        const short = app.find("pwd");
+        assert.ok(long && short);
+        const before = app.screen()[long.y];
+        sendSgrMouse(app, 35, long.x, long.y, "M");
+        app.settle();
+        assert.match(app.screen()[long.y]!, /roll\.bash node --test.*… +点击展开参数/u);
+        const hint = app.find("点击展开参数");
+        assert.ok(hint && hint.y === long.y);
+        sendSgrMouse(app, 0, long.x, long.y, "M");
+        sendSgrMouse(app, 32, long.x + 3, long.y, "M");
+        sendSgrMouse(app, 0, long.x + 3, long.y, "m");
+        app.settle();
+        assert.deepEqual(copied, ["node"]);
+        assert.ok(!app.screen().join("\n").includes("end-marker"));
+
+        sendSgrMouse(app, 35, short.x, short.y, "M");
+        app.settle();
+        assert.equal(app.screen()[long.y], before);
+        assert.match(app.screen()[short.y]!, /roll\.bash pwd +点击展开参数/u);
+
+        sendSgrMouse(app, 35, hint.x, hint.y, "M");
+        app.settle();
+        app.click(hint.x, hint.y);
+        app.settle();
+        assert.ok(app.screen().join("\n").includes("end-marker"));
+        const header = app.find("✕ roll.bash");
+        assert.ok(header);
+        sendSgrMouse(app, 35, header.x, header.y, "M");
+        app.settle();
+        assert.match(app.screen()[header.y]!, /点击收起参数/u);
+      } finally {
+        tuiApp.dispose();
+        runner.dispose();
+      }
+    });
+  }
 
   it("auto-collapses >=3 consecutive plain tools into a clickable group, formats semantic args, and supports /tools", () => {
     const runner = new ChatSessionRunner(makeIdleSession(), {

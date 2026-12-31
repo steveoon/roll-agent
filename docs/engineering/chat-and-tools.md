@@ -25,7 +25,7 @@ chat 走独立的 skill 通道（对齐 `npx skills add` 标准生态，非 roll
 - **加载告警**：`roll chat` 普通 CLI 与 `--server` JSON-RPC 模式都必须传 `onSkillLibraryIssue`，把 malformed SKILL.md、重名或读取失败等问题写到 stderr，不能静默丢 skill
 - **渐进式披露**：`ConversationEngine` 把 skill 目录（name + description）注入 system prompt，模型按需调用内建只读工具 `roll__skill`（`packages/runtime/src/tool-bridge/skill-tool.ts`）加载正文或 `references/` 文件；skill 工具不经 policy 确认门
 - **手动指定**：全屏 TUI 的 `/` 弹窗与 `Ctrl+K` 命令中心把内置命令、快捷工作台动作和可加载 skill 合并展示；`/skills` 列出全部 skill；`/<skill-name> [/<skill-name> ...] 用户请求` 由 `AgentSession` 在首次推理前直接加载主 Skill，并作为仅模型可见的 user/context 内容注入，核心 system prompt 权限不变，用户历史仍保留原始 slash 输入；同一 Turn 的 context-overflow 重放复用同一份 Skill 快照。主文档不再浪费一次 `roll__skill` Tool Call，只有按需读取 `references/` 时才调用该工具；未知 Skill 在模型调用前失败。基础 REPL 也支持 `/skills` 和 skill 前缀
-- **全屏视觉与工作台契约**：`chat.theme`（`dark` | `light` | `terminal`，默认 `dark`）与 `/theme` 控制 4 层自绘表面主题（对齐 256 色灰阶锚点）；宽屏（`>= 120` 列）右侧会话 Inspector 默认展开，支持 `Ctrl+\` / 顶栏按钮 / 抽屉关闭按钮收起及鼠标拖拽左边框调宽；对话内单条推理/工具/Diff 卡片支持点击就地折叠展开，Markdown 代码块支持点击 `[复制]`，均与左键拖选划词复制零冲突；工具审批仍默认选中拒绝
+- **全屏工作台**：命令入口、工具卡片和回复内容的显示与交互遵循[全屏 TUI 工程约定](chat-tui.md)；审批与草稿行为见 [CLI 交互约定](core-integration.md#cli-交互约定)。
 - **命令和草稿**：`Ctrl+K` 中的内置斜杠命令只在空闲时执行，不提交输入框的草稿或附件。输入框补全内置命令时也不发送图片，附件留给下一条消息。`/tools` 切换连续工具调用的折叠方式，`/model` 优先显示缓存列表并在后台刷新。
 - **system prompt**：`packages/runtime/src/engine/system-prompt.ts` 的 `buildChatSystemPrompt()` 组装身份、工具接地纪律（禁止无工具结果声称完成）、任务推进、Skills 目录、输出通道规则。修改 chat 行为指导时改这里，不要在 `agent-session.ts` 里散落字符串
 - **工作区工程约定**：`packages/runtime/src/engine/workspace-instructions.ts` 从 cwd 向上找最近一层 `AGENTS.md`（优先）/ `CLAUDE.md`，每轮按 mtime/size 缓存刷新；`system-prompt.ts` 的 `# 工作区工程约定` 段在 `# 输出` 之后；`ConversationEngine` 按 `chat.instructions`（auto | off | path）构造 source，三入口共用；告警走 `onWorkspaceInstructionsIssue` → stderr
