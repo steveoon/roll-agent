@@ -85,7 +85,7 @@ test("streaming keeps a reader's position, including across SQLite prepends, and
   assert.ok(runner.getState().live.streamingText.endsWith("line 11"));
   assert.deepEqual(app.find(reading), position);
 
-  for (let i = 0; i < 10; i += 1) app.press("pageup");
+  for (let i = 0; i < 25; i += 1) app.press("pageup");
   app.settle();
   const first = app.find("history-50");
   assert.ok(first);
@@ -97,7 +97,7 @@ test("streaming keeps a reader's position, including across SQLite prepends, and
   app.settle();
   assert.ok(app.find("history-49"));
 
-  for (let i = 0; i < 20; i += 1) app.press("pagedown");
+  for (let i = 0; i < 50; i += 1) app.press("pagedown");
   app.settle();
   assert.ok(app.find("during page load"));
   done.resolve();

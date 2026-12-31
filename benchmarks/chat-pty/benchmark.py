@@ -1412,18 +1412,44 @@ def assert_editor_cursor(screen: VirtualScreen, value: str) -> None:
     raise AssertionError(f"could not locate editor value for cursor assertion: {value!r}")
 
 
-def has_unique_sentinels(screen: str, sentinels: Iterable[str]) -> bool:
-    return all(screen.count(sentinel) == 1 for sentinel in sentinels)
-
-
-def assert_unique_sentinels(label: str, screen: str, sentinels: Iterable[str]) -> None:
-    invalid = {
+def sentinel_count_mismatches(
+    screen: str,
+    sentinels: Iterable[str],
+    expected_counts: Mapping[str, int] | None = None,
+) -> dict[str, int]:
+    expected = expected_counts or {}
+    return {
         sentinel: screen.count(sentinel)
         for sentinel in sentinels
-        if screen.count(sentinel) != 1
+        if screen.count(sentinel) != expected.get(sentinel, 1)
     }
+
+
+def has_unique_sentinels(
+    screen: str,
+    sentinels: Iterable[str],
+    expected_counts: Mapping[str, int] | None = None,
+) -> bool:
+    return not sentinel_count_mismatches(screen, sentinels, expected_counts)
+
+
+def assert_unique_sentinels(
+    label: str,
+    screen: str,
+    sentinels: Iterable[str],
+    expected_counts: Mapping[str, int] | None = None,
+) -> None:
+    invalid = sentinel_count_mismatches(screen, sentinels, expected_counts)
     if invalid:
         raise AssertionError(f"{label} sentinel counts are not unique: {invalid}\n{screen}")
+
+
+def resize_expected_sentinel_counts(columns: int, screen: str) -> dict[str, int]:
+    # On wide terminals (>=120 cols) the Inspector's Prompt Outline ("对话脉络") intentionally
+    # renders each user prompt once as a jump anchor alongside the main transcript row.
+    if columns >= 120 and "对话脉络" in screen:
+        return {"PTY_USER_4F21": 2}
+    return {}
 
 
 def expected_agent_catalog(
@@ -1769,16 +1795,20 @@ def run_scenario(scenario: str) -> tuple[dict[str, object], PtyFixture]:
                 stable = fixture.wait_for(
                     lambda screen: len(fixture.frames) > frames_before_resize
                     and has_unique_sentinels(
-                        screen, (*RESIZE_SENTINELS, "pty-fixture/resize-cycle")
+                        screen,
+                        (*RESIZE_SENTINELS, "pty-fixture/resize-cycle"),
+                        resize_expected_sentinel_counts(columns, screen),
                     ),
                     3,
                     f"unique resize sentinels at {columns}x{rows}",
                 )
                 fixture.wait_quiet(quiet_ms=100)
+                rendered = fixture.screen.render()
                 assert_unique_sentinels(
                     f"resize checkpoint {columns}x{rows}",
-                    fixture.screen.render(),
+                    rendered,
                     (*RESIZE_SENTINELS, "pty-fixture/resize-cycle"),
+                    resize_expected_sentinel_counts(columns, rendered),
                 )
                 assert_editor_cursor(fixture.screen, "PTY_DRAFT_7A52")
                 stable_latencies.append(stable - resized_at)

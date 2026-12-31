@@ -63,6 +63,16 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   },
   {
     kind: "command",
+    name: "/tools",
+    description: "展开或自动折叠连续工具调用 (on | off)，不带参数时切换",
+  },
+  {
+    kind: "command",
+    name: "/theme",
+    description: "切换全屏界面主题 (dark | light | terminal)，不带参数时循环切换",
+  },
+  {
+    kind: "command",
     name: "/auto",
     description: "开关自动批准工具调用 (on | off)，Shift+Tab 快捷切换",
   },

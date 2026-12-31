@@ -132,7 +132,14 @@ describe("updateInstalledPackage", () => {
     assert.deepEqual(calls, ["install", "discover", "setup", "replace:updated", "restart:updated"]);
     assert.deepEqual(
       events.map((event) => event.type),
-      ["install-start", "install-succeeded"],
+      [
+        "install-start",
+        "install-succeeded",
+        "setup-start",
+        "setup-succeeded",
+        "restart-start",
+        "restart-succeeded",
+      ],
     );
   });
 

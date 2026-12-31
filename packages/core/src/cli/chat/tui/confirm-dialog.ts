@@ -4,6 +4,7 @@ import type { PendingConfirm } from "../state.ts";
 import {
   center,
   Dialog,
+  fill,
   Listbox,
   ScrollArea,
   text,
@@ -11,7 +12,15 @@ import {
   wrap,
   type Frame,
   type Key,
+  type Rect,
 } from "./lib.ts";
+import { drawSemanticMeter } from "./motion.ts";
+import {
+  dimBackdrop,
+  normalizeRegionStyles,
+  resolveRollChatTheme,
+  type RollChatTheme,
+} from "./theme.ts";
 
 function reviewText(request: PendingConfirm): string {
   const { explanation, args, diff, fullDiff } = request;
@@ -38,6 +47,7 @@ export class ConfirmDialog {
   private offset = 0;
   private columns = 0;
   private lines: string[] = [];
+  private initialRemainingMs: number | undefined;
 
   constructor(request: PendingConfirm) {
     this.request = request;
@@ -48,12 +58,19 @@ export class ConfirmDialog {
     deadlineMs: number | undefined,
     choose: (value: string) => void,
     toggleAutoMode: () => void,
+    theme?: RollChatTheme,
   ): void {
+    const activeTheme = theme ?? resolveRollChatTheme("dark");
+    dimBackdrop(frame, activeTheme);
+
     const { prompt, sessionGrantLabel } = this.request;
+    const nowMs = Date.now();
+    const remainingMs = deadlineMs === undefined ? undefined : Math.max(0, deadlineMs - nowMs);
+    if (remainingMs !== undefined && this.initialRemainingMs === undefined) {
+      this.initialRemainingMs = Math.max(1_000, remainingMs);
+    }
     const remaining =
-      deadlineMs === undefined
-        ? ""
-        : ` (${String(Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000)))}s)`;
+      remainingMs === undefined ? "" : ` (${String(Math.ceil(remainingMs / 1000))}s)`;
     const columns = Math.min(96, frame.rect.columns, Math.max(36, frame.rect.columns - 6));
     if (this.columns !== columns) {
       this.columns = columns;
@@ -65,11 +82,15 @@ export class ConfirmDialog {
       sessionLabel.length > 0 && widthOf(sessionLabel) <= columns - 6 && frame.rect.rows >= 6;
     if (!showGrant && this.highlighted === "session") this.highlighted = "no";
     const items = [
-      { value: "yes", label: "允许本次执行 (y)" },
-      ...(showGrant ? [{ value: "session", label: sessionLabel }] : []),
-      { value: "no", label: "拒绝执行 (n / Esc)" },
+      { value: "yes", label: "✓ 允许本次执行 (y)" },
+      ...(showGrant ? [{ value: "session", label: `⚡ ${sessionLabel}` }] : []),
+      { value: "no", label: "✕ 拒绝执行 (n / Esc)" },
     ];
-    const rows = Math.min(Math.max(8, frame.rect.rows - 4), this.lines.length + items.length + 3);
+    const meterRows = remainingMs !== undefined ? 2 : 0;
+    const rows = Math.min(
+      Math.max(10, frame.rect.rows - 4),
+      this.lines.length + items.length + meterRows + 5,
+    );
     const box = center(frame.rect, columns, rows);
     let scrollDetails: ((key: Key) => boolean) | undefined;
     let navigate: ((key: Key) => boolean) | undefined;
@@ -81,6 +102,7 @@ export class ConfirmDialog {
         label: prompt,
         open: true,
         title: prompt + remaining,
+        style: activeTheme.styles.focusBorderOnBackdrop,
         keys: (key) => {
           if (
             key.name === "pageup" ||
@@ -116,11 +138,35 @@ export class ConfirmDialog {
       },
       (dialog) => {
         Dialog.Content(dialog, box, ({ rect }) => {
-          const x = rect.x + 1;
-          const width = Math.max(1, rect.columns - 2);
-          const freeRows = Math.max(0, rect.rows - items.length);
-          const detailRows = freeRows > 1 ? freeRows - 1 : freeRows;
+          fill(frame.cells, rect, frame.styles.style(activeTheme.styles.overlay));
+          const padX = rect.columns >= 44 ? 2 : 1;
+          const x = rect.x + padX;
+          const width = Math.max(1, rect.columns - padX * 2);
+          let topY = rect.rows >= items.length + 5 ? rect.y + 1 : rect.y;
+          if (
+            remainingMs !== undefined &&
+            this.initialRemainingMs !== undefined &&
+            rect.rows > items.length + 3
+          ) {
+            const leftRatio = Math.max(0, Math.min(1, remainingMs / this.initialRemainingMs));
+            const meterRect: Rect = { x, y: topY, columns: width, rows: 1 };
+            drawSemanticMeter(frame, meterRect, leftRatio, {
+              theme: activeTheme,
+              bg: activeTheme.palette.overlayBg ?? activeTheme.palette.surfaceBg,
+              fillFg:
+                leftRatio <= 0.25
+                  ? activeTheme.palette.dangerFg
+                  : leftRatio <= 0.5
+                    ? activeTheme.palette.warningFg
+                    : activeTheme.palette.accentFg,
+            });
+            topY += rect.rows > items.length + 5 ? 2 : 1;
+          }
+          const availRows = Math.max(0, rect.y + rect.rows - topY);
+          const freeRows = Math.max(0, availRows - items.length);
+          const detailRows = freeRows > 2 ? freeRows - 2 : freeRows > 1 ? freeRows - 1 : freeRows;
           if (detailRows > 0) {
+            const detailRect: Rect = { x, y: topY, columns: width, rows: detailRows };
             ScrollArea.Root(
               frame,
               {
@@ -134,20 +180,27 @@ export class ConfirmDialog {
               },
               (area) => {
                 scrollDetails = area.api.scroll;
-                ScrollArea.Viewport(area, { x, y: rect.y, columns: width, rows: detailRows });
+                ScrollArea.Viewport(area, detailRect);
               },
             );
+            normalizeRegionStyles(frame, detailRect, activeTheme, "overlay");
           }
           if (freeRows > detailRows && this.lines.length > detailRows) {
             text(
               frame,
               x,
-              rect.y + detailRows,
-              "PgUp/PgDn 或滚轮查看详情",
-              frame.theme.muted,
+              topY + detailRows,
+              "PgUp/PgDn 或滚轮查看详情 · 鼠标可直接点击选项",
+              activeTheme.styles.overlayMuted,
               rect,
             );
           }
+          const listRect: Rect = {
+            x,
+            y: topY + freeRows,
+            columns: width,
+            rows: Math.max(1, rect.y + rect.rows - (topY + freeRows)),
+          };
           Listbox.Root(
             frame,
             {
@@ -166,14 +219,62 @@ export class ConfirmDialog {
             },
             (list) => {
               navigate = list.api.navigate;
-              Listbox.Content(list, {
-                x,
-                y: rect.y + freeRows,
-                columns: width,
-                rows: rect.rows - freeRows,
+              Listbox.Content(list, listRect, (content) => {
+                const current = content.api.current();
+                for (let idx = 0; idx < items.length && idx < content.rect.rows; idx += 1) {
+                  const item = items[idx]!;
+                  const rowRect: Rect = {
+                    x: content.rect.x,
+                    y: content.rect.y + idx,
+                    columns: content.rect.columns,
+                    rows: 1,
+                  };
+                  const focused = item.value === current;
+                  const hovered =
+                    frame.pointer.x >= rowRect.x &&
+                    frame.pointer.x < rowRect.x + rowRect.columns &&
+                    frame.pointer.y === rowRect.y;
+                  const toneFg =
+                    item.value === "yes"
+                      ? activeTheme.palette.successFg
+                      : item.value === "session"
+                        ? activeTheme.palette.warningFg
+                        : activeTheme.palette.dangerFg;
+                  const rowBg =
+                    focused || hovered
+                      ? (activeTheme.palette.hoverBg ?? activeTheme.palette.overlayBg)
+                      : (activeTheme.palette.overlayBg ?? activeTheme.palette.surfaceBg);
+                  Listbox.Item(
+                    list,
+                    rowRect,
+                    () => {
+                      if (focused || hovered) {
+                        fill(frame.cells, rowRect, frame.styles.style(activeTheme.styles.hover));
+                      }
+                      text(
+                        frame,
+                        rowRect.x + 1,
+                        rowRect.y,
+                        `${focused ? "❯ " : "  "}${item.label}`,
+                        {
+                          fg: toneFg,
+                          ...(rowBg === undefined
+                            ? focused
+                              ? { inverse: true }
+                              : {}
+                            : { bg: rowBg }),
+                          bold: focused || hovered,
+                        },
+                        rowRect,
+                      );
+                    },
+                    { value: item.value, label: item.label },
+                  );
+                }
               });
             },
           );
+          normalizeRegionStyles(frame, listRect, activeTheme, "overlay");
         });
       },
     );

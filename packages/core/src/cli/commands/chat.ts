@@ -1191,6 +1191,7 @@ export default defineCommand({
               banner,
               initialThinkingLevel: config.runtime.thinkingLevel,
               initialThinkingDisplay: config.chat.thinkingDisplay,
+              initialTheme: config.chat.theme,
               initialAutoApprove,
               onStarted: () => {
                 usedFullscreen = true;
@@ -1207,6 +1208,7 @@ export default defineCommand({
                 sessionForCleanup = next;
               },
               modelSwitching: {
+                loadCachedItems: modelControls.loadCachedItems,
                 loadItems: (current) =>
                   modelControls.loadItems(current, (message) => log.warn(message)),
                 getThinkingLevels: modelControls.getTargetThinkingLevels,

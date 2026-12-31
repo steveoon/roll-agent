@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import type { AgentSession } from "@roll-agent/runtime";
 import { log } from "../../utils/output.ts";
 import { resolveSessionAutoApprove } from "../auto-approve.ts";
@@ -10,6 +11,7 @@ import { ChatSessionRunner } from "../session-runner.ts";
 import { titleFromMessage } from "../title.ts";
 import { runApp } from "./lib.ts";
 import { installFullscreenOutputGuard } from "./stderr-guard.ts";
+import { resolveRollChatTheme } from "./theme.ts";
 import { createTuiChatApp, TUI_HINTS } from "./tui-app.ts";
 
 export async function runTuiRepl(
@@ -140,6 +142,8 @@ export async function runTuiRepl(
     resolveAutoApprove,
     ...(historySource === undefined ? {} : { historySource }),
     ...(options.banner === undefined ? {} : { banner: options.banner }),
+    ...(options.workspace === undefined ? {} : { workspaceLabel: basename(options.workspace) }),
+    ...(options.initialTheme === undefined ? {} : { initialTheme: options.initialTheme }),
     ...(options.fastMode === undefined ? {} : { fastMode: options.fastMode }),
     ...(options.connection === undefined ? {} : { connection: options.connection }),
     ...(options.terminalAgentStatus === undefined
@@ -159,6 +163,7 @@ export async function runTuiRepl(
     ...(options.approvalBrowser === undefined ? {} : { approvalBrowser: options.approvalBrowser }),
   });
 
+  const initialTheme = resolveRollChatTheme(options.initialTheme ?? "dark");
   const outputGuard = installFullscreenOutputGuard();
   let handleAbort: (() => void) | undefined;
   try {
@@ -167,7 +172,8 @@ export async function runTuiRepl(
       view: tuiApp.view,
       keys: tuiApp.keys,
       mouse: true,
-      surfaces: false,
+      theme: { ...initialTheme.tui },
+      surfaces: !initialTheme.palette.opaque,
     });
     runtime.stop = app.stop;
     runtime.redraw = app.redraw;

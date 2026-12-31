@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AgentSession } from "@roll-agent/runtime";
+import type { ChatTheme } from "../../../config/schema.ts";
 import type { ThinkingLevel } from "../../../llm/providers.ts";
 import { isThinkingLevel, legacyThinkingLevels } from "../../../llm/thinking-levels.ts";
 import type {
@@ -48,11 +49,25 @@ import type { SessionPickerItem } from "../session-picker-format.ts";
 import type { ChatSessionRunner } from "../session-runner.ts";
 import type { TerminalAgentStatus } from "../terminal-agent-status.ts";
 import { ApprovalBrowserView, ScheduleBrowserView } from "./browsers.ts";
+import { CommandPaletteSession, type CommandPaletteItem } from "./command-palette.ts";
 import { ConfirmDialog } from "./confirm-dialog.ts";
 import {
+  drawInspectorPanel,
+  INSPECTOR_DEFAULT_WIDTH,
+  INSPECTOR_MAX_WIDTH,
+  INSPECTOR_MIN_WIDTH,
+  INSPECTOR_WIDE_BREAKPOINT,
+  type InspectorRenderResult,
+} from "./inspector-panel.ts";
+import { HitRegionRegistry, pointInRect } from "./interactive-regions.ts";
+import {
+  capturePointer,
+  createSpring,
+  createTransition,
   definePrimitive,
   drawBox,
-  paint,
+  drawMatches,
+  fill,
   ScrollArea,
   split,
   text,
@@ -63,9 +78,13 @@ import {
   type Key,
   type Rect,
 } from "./lib.ts";
+import { drawComposerSweepOverlay, drawToastPill, isReducedMotion, ToastState } from "./motion.ts";
 import {
+  filterPickerItems,
+  findCurrentModelIndex,
   formatContextWindowNotice,
   MODEL_PICKER_STAGES,
+  normalizeModelPickerItems,
   renderModelPicker,
   renderSessionPicker,
   type ModelPickerState,
@@ -76,17 +95,29 @@ import {
   drawConnectionNotice,
   drawIdleStatusBar,
   drawShortcutsPanel,
+  drawTopAppBar,
   drawTurnActivityBar,
+  hasIdleStatusContent,
   shortcutsPanelHeight,
   SPINNER_FRAMES,
   SPINNER_INTERVAL_MS,
   type PendingApprovalBadge,
 } from "./status-bar.ts";
 import { TextSelectionOverlay } from "./text-selection.ts";
+import {
+  cycleChatTheme,
+  isChatTheme,
+  normalizeRegionStyles,
+  paintCanvas,
+  resolveRollChatTheme,
+  syncFrameTheme,
+  type RollChatTheme,
+} from "./theme.ts";
+import { TOOL_DISPLAY_MODES, type ToolDisplayMode } from "./tool-summary.ts";
 import { TranscriptView } from "./transcript-view.ts";
 import { UserInputFormSession } from "./user-input-view.ts";
 
-export const TUI_HINTS = "Enter 发送 · Shift+Enter 换行 · 拖选即复制 · /help 命令 · ? 快捷键";
+export const TUI_HINTS = "Enter 发送 · Shift+Enter 换行 · /help 命令 · Ctrl+K 命令中心";
 
 export interface TuiChatAppOptions {
   readonly runner: ChatSessionRunner;
@@ -95,6 +126,9 @@ export interface TuiChatAppOptions {
   readonly onRedraw: () => void;
   readonly historySource?: TranscriptHistorySource;
   readonly banner?: BannerInfo;
+  readonly workspaceLabel?: string;
+  readonly initialTheme?: ChatTheme;
+  readonly reducedMotion?: boolean;
   readonly fastMode?: ChatFastModeControl;
   readonly connection?: ChatConnection;
   readonly terminalAgentStatus?: TerminalAgentStatus;
@@ -189,6 +223,49 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
 } {
   const { runner, onRedraw } = options;
   const transcriptView = new TranscriptView();
+  const regions = new HitRegionRegistry();
+  const toastState = new ToastState();
+  const reducedMotion = options.reducedMotion ?? isReducedMotion();
+  let themeName: ChatTheme = options.initialTheme ?? "dark";
+  let activeTheme: RollChatTheme = resolveRollChatTheme(themeName);
+  const toggledItemIds = new Set<string>();
+  const contextRatioSpring = createSpring(0, { stiffness: 160, damping: 24 });
+  const usedTokensTransition = createTransition(0, { duration: 420 });
+  const slashHighlightSpring = createSpring(0, { stiffness: 360, damping: 32 });
+  const pickerHighlightSpring = createSpring(0, { stiffness: 360, damping: 32 });
+  const inspectorWidthSpring = createSpring(0, { stiffness: 240, damping: 28 });
+  let inspectorInitialized = false;
+  let inspectorUserPref: boolean | null = null;
+  let inspectorTargetWidth = INSPECTOR_DEFAULT_WIDTH;
+  let inspectorDraggingBorder = false;
+  let lastInspectorRect: Rect | null = null;
+  let lastInspectorResult: InspectorRenderResult | null = null;
+  let inspectorOutlineOffset: number | undefined;
+  let lastTotalCols = 0;
+  let lastTranscriptOffset = 0;
+  let lastTranscriptViewportRows = 0;
+  let lastTranscriptAtEnd = true;
+  let recentUserMessage: { readonly id: string; readonly atFrameMs: number } | undefined;
+  let lastSeenUserHistoryCount = 0;
+  let lastSeenToolHistoryCount = 0;
+  const activeToolStartedAt = new Map<string, number>();
+  const recentToolCompleted = new Map<string, number>();
+  let toolDisplay: ToolDisplayMode = TOOL_DISPLAY_MODES.compact;
+  let lastSubmitFrameMs: number | undefined;
+  let modalOpenedAtFrameMs: number | undefined;
+  let lastMergedItems: readonly HistoryItem[] = [];
+  let lastNoticeRowCount = 0;
+  let commandPaletteOpen = false;
+  const commandPalette = new CommandPaletteSession({
+    onClose: () => {
+      commandPaletteOpen = false;
+      onRedraw();
+    },
+    onRedraw,
+  });
+  let lastTranscriptRect: Rect | null = null;
+  let lastJumpBottomRect: Rect | null = null;
+  let lastFrameRef: Frame | null = null;
   let pagedHistory = initPagedHistory(runner.getSession().id, options.historySource);
   const pageRows = (): number =>
     transcriptView.rowsThrough(pagedHistory.items.length + (options.banner ? 1 : 0));
@@ -206,8 +283,11 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
   let shortcutsOpen = false;
   let tipMessage = "";
   let tipTimer: ReturnType<typeof setTimeout> | undefined;
+  let scrollbarVisible = false;
+  let scrollbarHideTimer: ReturnType<typeof setTimeout> | undefined;
   let deadlineTickTimer: ReturnType<typeof setInterval> | undefined;
   let activityTimer: ReturnType<typeof setInterval> | undefined;
+  let activityTimerIntervalMs = 0;
   let spinnerFrame = 0;
   let turnStartedAt: number | undefined;
   let phaseTiming: { readonly key: string; readonly startedAt: number } | undefined;
@@ -244,6 +324,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
   let lastTextareaApi: { setValue: (value: string) => void } | null = null;
   let lastScrollAreaApi: {
     scroll: (key: Key) => boolean;
+    scrollTo: (offset: number) => boolean;
     scrollToEnd: () => boolean;
     offset: () => number;
     isAtStart: () => boolean;
@@ -251,8 +332,17 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
   } | null = null;
   let lastSelectionClear: (() => void) | null = null;
 
-  const setTip = (message: string, durationMs = 2500): void => {
+  const setTip = (
+    message: string,
+    durationMs = 2500,
+    tone: "info" | "success" | "warning" = "success",
+  ): void => {
     tipMessage = message;
+    if (message.length > 0) {
+      toastState.show(message, tone, durationMs > 0 ? durationMs : 2500);
+    } else {
+      toastState.clear();
+    }
     if (tipTimer !== undefined) {
       clearTimeout(tipTimer);
     }
@@ -260,14 +350,35 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       tipTimer = setTimeout(() => {
         tipTimer = undefined;
         tipMessage = "";
+        toastState.clear();
         onRedraw();
       }, durationMs);
+      tipTimer.unref();
     }
     onRedraw();
   };
 
   const pushNotice = (message: string, tone: "info" | "warning" = "warning"): void => {
     runner.commitHistory({ kind: "notice", id: randomUUID(), text: message, tone });
+  };
+
+  const showScrollbarTemporarily = (): void => {
+    const changed = !scrollbarVisible;
+    scrollbarVisible = true;
+    if (scrollbarHideTimer !== undefined) {
+      clearTimeout(scrollbarHideTimer);
+    }
+    scrollbarHideTimer = setTimeout(() => {
+      scrollbarHideTimer = undefined;
+      if (scrollbarVisible) {
+        scrollbarVisible = false;
+        onRedraw();
+      }
+    }, 1_200);
+    scrollbarHideTimer.unref();
+    if (changed) {
+      onRedraw();
+    }
   };
 
   const syncActivityTiming = (activity: TurnActivity | undefined): void => {
@@ -282,16 +393,27 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       }
     }
 
-    const needsAnimation =
-      activity?.animated === true || connectionSnapshot?.state === "connecting";
-    if (needsAnimation && activityTimer === undefined) {
-      activityTimer = setInterval(() => {
-        spinnerFrame = (spinnerFrame + 1) % SPINNER_FRAMES.length;
-        onRedraw();
-      }, SPINNER_INTERVAL_MS);
-    } else if (!needsAnimation && activityTimer !== undefined) {
-      clearInterval(activityTimer);
-      activityTimer = undefined;
+    // Shimmer & indeterminate bar animate via `frame.animate()`; only `connecting` needs fast
+    // spinner ticks while an active turn only needs 1s timer ticks for elapsed counters.
+    const desiredIntervalMs =
+      connectionSnapshot?.state === "connecting"
+        ? SPINNER_INTERVAL_MS
+        : activity !== undefined
+          ? 1_000
+          : 0;
+    if (desiredIntervalMs !== activityTimerIntervalMs) {
+      if (activityTimer !== undefined) {
+        clearInterval(activityTimer);
+        activityTimer = undefined;
+      }
+      activityTimerIntervalMs = desiredIntervalMs;
+      if (desiredIntervalMs > 0) {
+        activityTimer = setInterval(() => {
+          spinnerFrame = (spinnerFrame + 1) % SPINNER_FRAMES.length;
+          onRedraw();
+        }, desiredIntervalMs);
+        activityTimer.unref();
+      }
     }
   };
 
@@ -322,6 +444,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       deadlineTickTimer = setInterval(() => {
         onRedraw();
       }, 1000);
+      deadlineTickTimer.unref();
     } else if (!hasDeadline && deadlineTickTimer !== undefined) {
       clearInterval(deadlineTickTimer);
       deadlineTickTimer = undefined;
@@ -356,6 +479,57 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
 
   const unsubRunner = runner.subscribe(() => {
     const state = runner.getState();
+    const nowWallMs = Date.now();
+    // Track live active tool start timestamps for unobtrusive elapsed seconds display
+    const liveToolIds = new Set<string>();
+    for (const activeTool of state.live.activeTools) {
+      liveToolIds.add(activeTool.toolCallId);
+      if (!activeToolStartedAt.has(activeTool.toolCallId)) {
+        activeToolStartedAt.set(activeTool.toolCallId, nowWallMs);
+      }
+    }
+    for (const existingId of activeToolStartedAt.keys()) {
+      if (!liveToolIds.has(existingId)) {
+        activeToolStartedAt.delete(existingId);
+      }
+    }
+
+    // Capture freshly committed user messages & completed tools for subtle finite micro-animations
+    let userCount = 0;
+    let latestUserId: string | undefined;
+    let toolCount = 0;
+    const newlyCompletedToolIds: string[] = [];
+    for (const item of state.history) {
+      if (item.kind === "user") {
+        userCount += 1;
+        latestUserId = item.id;
+      } else if (item.kind === "tool") {
+        toolCount += 1;
+        if (toolCount > lastSeenToolHistoryCount) {
+          newlyCompletedToolIds.push(item.id);
+        }
+      }
+    }
+    if (userCount > lastSeenUserHistoryCount && latestUserId !== undefined) {
+      recentUserMessage = { id: latestUserId, atFrameMs: lastFrameRef?.time ?? 0 };
+      inspectorOutlineOffset = undefined;
+    }
+    lastSeenUserHistoryCount = userCount;
+
+    if (newlyCompletedToolIds.length > 0) {
+      const stamp = lastFrameRef?.time ?? 0;
+      for (const toolId of newlyCompletedToolIds) {
+        recentToolCompleted.set(toolId, stamp);
+      }
+      if (recentToolCompleted.size > 32) {
+        for (const oldestKey of recentToolCompleted.keys()) {
+          recentToolCompleted.delete(oldestKey);
+          if (recentToolCompleted.size <= 24) break;
+        }
+      }
+    }
+    lastSeenToolHistoryCount = toolCount;
+
     if (state.draft.length > 0 || state.phase !== CHAT_PHASES.idle) {
       shortcutsOpen = false;
     }
@@ -475,6 +649,10 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       [],
     );
     historyCursor = undefined;
+    inspectorOutlineOffset = undefined;
+    activeToolStartedAt.clear();
+    recentToolCompleted.clear();
+    lastSeenToolHistoryCount = 0;
     attachments = [];
     attachmentEpoch += 1;
     combinedHistoryCache = null;
@@ -503,6 +681,35 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       "推理强度跟随 LM Studio。在 LM Studio 设置 Thinking 和 Reasoning Budget；/show-think on 仅展开已返回的思考文本。",
       "info",
     );
+  };
+
+  const toggleItemFold = (itemId: string): void => {
+    if (toggledItemIds.has(itemId)) {
+      toggledItemIds.delete(itemId);
+    } else {
+      toggledItemIds.add(itemId);
+    }
+    onRedraw();
+  };
+
+  const applyChatTheme = (next: ChatTheme): void => {
+    themeName = next;
+    activeTheme = resolveRollChatTheme(next);
+    setTip(`已切换主题：${activeTheme.label} (${next})`, 2500, "info");
+  };
+
+  const cycleThinkingStep = (delta: 1 | -1): void => {
+    if (isLocalThinking()) {
+      pushLocalThinkingNotice();
+      return;
+    }
+    const next = cycleThinking(
+      runner.getState().status.thinkingLevel,
+      delta,
+      resolveThinkingLevels(),
+    );
+    runner.setThinking(next);
+    setTip(`推理强度：${next}`, 2000, "info");
   };
 
   const toggleAutoMode = (): void => {
@@ -645,6 +852,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       busy: false,
       confirmCursor: 0,
     };
+    modalOpenedAtFrameMs = lastFrameRef?.time ?? 0;
     onRedraw();
     return true;
   };
@@ -706,38 +914,109 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
 
   // --- Model Picker (/model) ---
 
+  const openCommandPalette = (): void => {
+    shortcutsOpen = false;
+    commandPalette.reset();
+    commandPaletteOpen = true;
+    modalOpenedAtFrameMs = lastFrameRef?.time ?? 0;
+    onRedraw();
+  };
+
+  const isInspectorAvailable = (totalCols: number): boolean => totalCols >= 92;
+
+  const isInspectorDesiredOpen = (totalCols: number): boolean => {
+    if (!isInspectorAvailable(totalCols)) {
+      return false;
+    }
+    if (inspectorUserPref !== null) {
+      return inspectorUserPref;
+    }
+    return totalCols >= INSPECTOR_WIDE_BREAKPOINT;
+  };
+
+  const toggleInspector = (): void => {
+    if (!isInspectorAvailable(lastTotalCols || INSPECTOR_WIDE_BREAKPOINT)) {
+      setTip("当前终端较窄（需 >= 92 列）无法展开侧边面板", 2200, "warning");
+      return;
+    }
+    const currentlyOpen = isInspectorDesiredOpen(lastTotalCols || INSPECTOR_WIDE_BREAKPOINT);
+    inspectorUserPref = !currentlyOpen;
+    onRedraw();
+  };
+
   const openModelPicker = (): boolean => {
     const switching = options.modelSwitching;
     if (switching === undefined) {
       return false;
     }
     const reqId = ++modelPickerRequest;
+    const currentModel = runner.getState().status.model;
+    const cached = switching.loadCachedItems?.(currentModel);
+    const hasCached = cached !== undefined && cached.length > 0;
     modelPicker = {
       stage: MODEL_PICKER_STAGES.choose,
-      items: [],
+      items: hasCached ? cached : [],
       query: "",
-      selectedIndex: 0,
-      busy: true,
-      loading: true,
+      selectedIndex: hasCached ? findCurrentModelIndex(cached) : 0,
+      busy: !hasCached,
+      loading: !hasCached,
+      refreshing: hasCached,
     };
+    modalOpenedAtFrameMs = lastFrameRef?.time ?? 0;
     onRedraw();
     Promise.resolve()
-      .then(() => switching.loadItems(runner.getState().status.model))
+      .then(() => switching.loadItems(currentModel))
       .then(
         (items) => {
           if (disposed || reqId !== modelPickerRequest) return;
           runner.setModel(runner.getState().status.model, runner.getSession().getContextWindow?.());
+          const prev = modelPicker;
+          if (prev === undefined || prev.stage !== MODEL_PICKER_STAGES.choose) {
+            return;
+          }
+          // Preserve user query and highlighted item ID seamlessly when background sync arrives.
+          // When arriving from an empty loading state, jump straight to the active model.
+          let nextSelectedIndex: number;
+          if (prev.loading === true && prev.query.trim().length === 0) {
+            nextSelectedIndex = findCurrentModelIndex(items);
+          } else {
+            const prevFiltered = filterPickerItems(
+              normalizeModelPickerItems(prev.items),
+              prev.query,
+            );
+            const highlightedId = prevFiltered[prev.selectedIndex]?.id;
+            const nextFiltered = filterPickerItems(normalizeModelPickerItems(items), prev.query);
+            nextSelectedIndex = 0;
+            if (highlightedId !== undefined) {
+              const matchIdx = nextFiltered.findIndex((item) => item.id === highlightedId);
+              if (matchIdx >= 0) {
+                nextSelectedIndex = matchIdx;
+              } else {
+                nextSelectedIndex = Math.max(
+                  0,
+                  Math.min(prev.selectedIndex, Math.max(0, nextFiltered.length - 1)),
+                );
+              }
+            }
+          }
           modelPicker = {
             stage: MODEL_PICKER_STAGES.choose,
             items,
-            query: "",
-            selectedIndex: 0,
+            query: prev.query,
+            selectedIndex: nextSelectedIndex,
             busy: false,
+            loading: false,
+            refreshing: false,
           };
           onRedraw();
         },
         (error: unknown) => {
           if (disposed || reqId !== modelPickerRequest) return;
+          if (modelPicker !== undefined && modelPicker.items.length > 0) {
+            modelPicker = { ...modelPicker, refreshing: false, error: errorText(error) };
+            onRedraw();
+            return;
+          }
           modelPicker = undefined;
           pushNotice(`加载模型失败：${errorText(error)}`, "warning");
           onRedraw();
@@ -888,6 +1167,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
         setTip(`已复制 ${String(selected.length)} 字`);
       },
     });
+    modalOpenedAtFrameMs = lastFrameRef?.time ?? 0;
     onRedraw();
   };
 
@@ -914,6 +1194,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
         setTip(`已复制 ${String(selected.length)} 字`);
       },
     });
+    modalOpenedAtFrameMs = lastFrameRef?.time ?? 0;
     onRedraw();
   };
 
@@ -973,14 +1254,57 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
             : current === "collapsed"
               ? "expanded"
               : "collapsed";
+      toggledItemIds.clear();
       runner.setThinkingDisplay(next);
       pushNotice(`思考内容显示：${next === "expanded" ? "展开" : "折叠"}`, "info");
       return true;
     }
     if (token === "/diff") {
       const next = resolveDiffDisplayToggle(argLower, runner.getState().diffDisplay);
+      toggledItemIds.clear();
       runner.setDiffDisplay(next);
       pushNotice(diffDisplayNotice(next), "info");
+      return true;
+    }
+    if (token === "/tools") {
+      const next: ToolDisplayMode =
+        argLower === "on" || argLower === "expanded"
+          ? TOOL_DISPLAY_MODES.expanded
+          : argLower === "off" || argLower === "compact"
+            ? TOOL_DISPLAY_MODES.compact
+            : toolDisplay === TOOL_DISPLAY_MODES.compact
+              ? TOOL_DISPLAY_MODES.expanded
+              : TOOL_DISPLAY_MODES.compact;
+      if (
+        argLower !== "" &&
+        argLower !== "on" &&
+        argLower !== "off" &&
+        argLower !== "expanded" &&
+        argLower !== "compact"
+      ) {
+        pushNotice("用法: /tools [on | off]", "warning");
+        return true;
+      }
+      toolDisplay = next;
+      toggledItemIds.clear();
+      pushNotice(
+        next === TOOL_DISPLAY_MODES.expanded
+          ? "连续工具调用显示：全部展开"
+          : "连续工具调用显示：自动折叠（≥ 3 项自动收起）",
+        "info",
+      );
+      return true;
+    }
+    if (token === "/theme") {
+      if (argLower === "") {
+        applyChatTheme(cycleChatTheme(themeName));
+        return true;
+      }
+      if (!isChatTheme(argLower)) {
+        pushNotice("用法: /theme [dark | light | terminal]", "warning");
+        return true;
+      }
+      applyChatTheme(argLower);
       return true;
     }
     if (token === "/think") {
@@ -1122,6 +1446,14 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       const layer = slot("keys", {
         trap: { modal: false },
         keysFirst: (key) => {
+          if (key.ctrl && !key.alt && key.name === "char" && key.text.toLowerCase() === "k") {
+            openCommandPalette();
+            return true;
+          }
+          if (key.ctrl && !key.alt && key.name === "char" && key.text === "\\") {
+            toggleInspector();
+            return true;
+          }
           if (key.ctrl && key.name === "end") {
             lastScrollAreaApi?.scrollToEnd();
             return true;
@@ -1142,7 +1474,14 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
     },
   });
 
+  const canSubmitInput = (): boolean => {
+    if (!runner.isBusy() && runner.getState().phase === CHAT_PHASES.idle) return true;
+    setTip("当前回合尚未结束，草稿已保留，请稍后再发送");
+    return false;
+  };
+
   const submitUserInput = (rawText: string): void => {
+    if (!canSubmitInput()) return;
     const trimmed = rawText.trim();
     lastTextareaApi?.setValue("");
 
@@ -1154,10 +1493,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       inputHistory = appendInputHistory(inputHistory, trimmed);
     }
 
-    if (
-      attachments.length === 0 &&
-      (isSlashCommandToken(trimmed) || isSlashCommandShaped(trimmed))
-    ) {
+    if (isSlashCommandToken(trimmed) || isSlashCommandShaped(trimmed)) {
       const skills = runner.getSession().getSkillSummaries?.() ?? [];
       const skillMatch = parseSkillInvocation(trimmed, skills);
       if (skillMatch === undefined && handleSlashCommand(trimmed)) {
@@ -1168,6 +1504,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
     const activeAttachments = attachments;
     attachments = [];
     attachmentEpoch += 1;
+    lastSubmitFrameMs = lastFrameRef?.time ?? 0;
 
     options.onUserSubmit(trimmed.length > 0 ? trimmed : "[图片]");
     lastScrollAreaApi?.scrollToEnd();
@@ -1189,34 +1526,275 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
     runner.resolveConfirm(decision);
   };
 
-  const view = (frame: Frame): void => {
-    const totalRect = frame.rect;
+  const buildCommandPaletteItems = (): readonly CommandPaletteItem[] => {
+    const items: CommandPaletteItem[] = [];
+    if (options.modelSwitching !== undefined) {
+      items.push({
+        id: "action:model",
+        group: "常用操作",
+        title: "切换聊天模型",
+        description: "选择或搜索可用 LLM（支持设为默认）",
+        shortcut: "/model",
+        run: () => {
+          openModelPicker();
+        },
+      });
+    }
+    if (options.sessionSwitching !== undefined) {
+      items.push({
+        id: "action:resume",
+        group: "常用操作",
+        title: "切换 / 恢复历史会话",
+        description: "查看本项目或全部项目历史对话",
+        shortcut: "/resume",
+        run: () => {
+          openSessionPicker(false);
+        },
+      });
+    }
+    items.push(
+      {
+        id: "action:auto",
+        group: "常用操作",
+        title: runner.getState().status.autoApprove ? "关闭自动批准工具" : "开启自动批准工具",
+        description: "免逐条确认自动放行工具调用",
+        shortcut: "Shift+Tab",
+        run: () => toggleAutoMode(),
+      },
+      {
+        id: "action:copy-round",
+        group: "常用操作",
+        title: "复制本轮问答",
+        description: "复制最近一轮用户提问与助手回复",
+        shortcut: "Ctrl+Y",
+        run: () => handleCopyLastRound(lastFrameRef ?? undefined),
+      },
+    );
+    if (options.approvalBrowser !== undefined) {
+      items.push({
+        id: "action:approvals",
+        group: "常用操作",
+        title: "打开待审批中心",
+        description: "查看并处理定时任务待确认操作",
+        shortcut: "/approvals",
+        run: () => openApprovalBrowser(false),
+      });
+    }
+    if (options.scheduleBrowser !== undefined) {
+      items.push({
+        id: "action:schedule",
+        group: "常用操作",
+        title: "打开定时任务面板",
+        description: "浏览定时任务与执行记录",
+        shortcut: "/schedule",
+        run: () => openScheduleBrowser(),
+      });
+    }
 
-    // Fullscreen browsers take over the viewport cleanly.
-    if (approvalBrowserView !== null) {
-      approvalBrowserView.render(frame, totalRect);
-      return;
+    items.push(
+      {
+        id: "action:theme-cycle",
+        group: "界面与外观",
+        title: "切换界面主题",
+        description: `当前：${activeTheme.label} · 深色 / 浅色 / 跟随终端`,
+        shortcut: "/theme",
+        run: () => {
+          applyChatTheme(cycleChatTheme(themeName));
+        },
+      },
+      {
+        id: "action:theme-dark",
+        group: "界面与外观",
+        title: "主题：曜石深色 (dark)",
+        description: "跨终端统一深色画布",
+        run: () => applyChatTheme("dark"),
+      },
+      {
+        id: "action:theme-light",
+        group: "界面与外观",
+        title: "主题：纸感浅色 (light)",
+        description: "清爽亮白纸感画布",
+        run: () => applyChatTheme("light"),
+      },
+      {
+        id: "action:theme-terminal",
+        group: "界面与外观",
+        title: "主题：跟随终端 (terminal)",
+        description: "透底继承宿主终端背景色",
+        run: () => applyChatTheme("terminal"),
+      },
+      {
+        id: "action:inspector",
+        group: "界面与外观",
+        title: isInspectorDesiredOpen(lastTotalCols || INSPECTOR_WIDE_BREAKPOINT)
+          ? "收起「会话概览」面板"
+          : "展开「会话概览」面板",
+        description: "查看上下文占用与对话脉络锚点导航",
+        shortcut: "Ctrl+\\",
+        run: () => toggleInspector(),
+      },
+      {
+        id: "action:tools-toggle",
+        group: "界面与外观",
+        title:
+          toolDisplay === TOOL_DISPLAY_MODES.compact
+            ? "展开全部连续工具调用"
+            : "自动折叠连续工具调用",
+        description: "控制多步编码任务中的工具列表紧凑度",
+        shortcut: "/tools",
+        run: () => {
+          handleSlashCommand("/tools");
+        },
+      },
+    );
+
+    for (const cmd of SLASH_COMMANDS) {
+      items.push({
+        id: `cmd:${cmd.name}`,
+        group: "斜杠命令",
+        title: cmd.name,
+        description: cmd.description,
+        run: () => {
+          // Palette actions never own the composer's draft or attachments.
+          if (canSubmitInput()) handleSlashCommand(cmd.name);
+        },
+      });
     }
-    if (scheduleBrowserView !== null) {
-      scheduleBrowserView.render(frame, totalRect);
-      return;
+
+    const skills = runner.getSession().getSkillSummaries?.() ?? [];
+    for (const skill of skills) {
+      items.push({
+        id: `skill:${skill.name}`,
+        group: "Skills",
+        title: `/${skill.name}`,
+        description: skill.description || skill.source,
+        run: () => {
+          lastTextareaApi?.setValue(`/${skill.name} `);
+        },
+      });
     }
+
+    return items;
+  };
+
+  const view = (frame: Frame): void => {
+    lastFrameRef = frame;
+    syncFrameTheme(frame, activeTheme);
+    paintCanvas(frame, activeTheme);
+    regions.beginFrame(frame.pointer);
+
+    const totalRect = frame.rect;
+    lastTotalCols = totalRect.columns;
 
     const state = runner.getState();
     const activity = resolveTurnActivity(state);
     const compact = totalRect.rows <= 12 || totalRect.columns <= 48;
+    // Spacious 3-row centered desktop header on tall terminals (>=28 rows), 2-row bar on 24-27 rows,
+    // and compact 1-row bar on short windows (14-23 rows) so transcript viewport stays generous.
+    const topBarRows =
+      compact || totalRect.rows < 14 ? 0 : totalRect.rows >= 28 ? 3 : totalRect.rows >= 24 ? 2 : 1;
     const hintRows = totalRect.rows >= 9 ? 1 : 0;
-    const [workspaceRect, hintRect] =
-      hintRows > 0 ? split(totalRect, "rows", [-1, 1]) : [totalRect, undefined];
+    // Symmetrical 1-row bottom safe margin on regular/tall terminals so the footer hint bar
+    // and Inspector footer breathe cleanly above the terminal bottom edge (matching top padding).
+    const bottomPadRows = !compact && totalRect.rows >= 20 ? 1 : 0;
+    const topSplits = split(totalRect, "rows", topBarRows > 0 ? [topBarRows, -1] : [-1]);
+    const topBarRect = topBarRows > 0 ? topSplits[0] : undefined;
+    const belowTopRect = topSplits[topBarRows > 0 ? 1 : 0];
+    if (!belowTopRect) {
+      return;
+    }
+
+    // Smooth spring-animated right Inspector drawer (open by default on >= 120 columns)
+    // Spans the full height beneath the Top App Bar so its footer aligns flush with the chat hint bar.
+    const inspectorAvailable = isInspectorAvailable(totalRect.columns) && !compact;
+    const inspectorDesired = inspectorAvailable && isInspectorDesiredOpen(totalRect.columns);
+    const maxInspectorCols = Math.max(
+      INSPECTOR_MIN_WIDTH,
+      Math.min(INSPECTOR_MAX_WIDTH, Math.floor(totalRect.columns * 0.38)),
+    );
+    const clampedInspectorTarget = Math.max(
+      INSPECTOR_MIN_WIDTH,
+      Math.min(maxInspectorCols, inspectorTargetWidth),
+    );
+    const targetInspectorCols = inspectorDesired ? clampedInspectorTarget : 0;
+    if (!inspectorInitialized) {
+      inspectorInitialized = true;
+      inspectorWidthSpring.set(targetInspectorCols);
+    } else if (reducedMotion || inspectorDraggingBorder) {
+      inspectorWidthSpring.set(targetInspectorCols);
+    } else {
+      inspectorWidthSpring.to(targetInspectorCols);
+    }
+    const renderedInspectorCols = Math.max(
+      0,
+      Math.min(
+        maxInspectorCols,
+        Math.round(
+          reducedMotion || inspectorDraggingBorder
+            ? targetInspectorCols
+            : inspectorWidthSpring.update(frame),
+        ),
+      ),
+    );
+
+    const rawWorkspaceCol: Rect =
+      renderedInspectorCols >= 8
+        ? {
+            x: belowTopRect.x,
+            y: belowTopRect.y,
+            columns: Math.max(36, belowTopRect.columns - renderedInspectorCols),
+            rows: belowTopRect.rows,
+          }
+        : belowTopRect;
+
+    const inspectorRect: Rect | null =
+      renderedInspectorCols >= 8
+        ? {
+            x: rawWorkspaceCol.x + rawWorkspaceCol.columns,
+            y: belowTopRect.y,
+            columns: belowTopRect.columns - rawWorkspaceCol.columns,
+            rows: belowTopRect.rows,
+          }
+        : null;
+    lastInspectorRect = inspectorRect;
+
+    // Wide-screen comfortable centered reading column (~104 cols); full width on <= 110 cols.
+    const readingMaxCols = 104;
+    const centeredCol: Rect =
+      rawWorkspaceCol.columns > readingMaxCols + 6
+        ? {
+            x: rawWorkspaceCol.x + Math.floor((rawWorkspaceCol.columns - readingMaxCols) / 2),
+            y: rawWorkspaceCol.y,
+            columns: readingMaxCols,
+            rows: rawWorkspaceCol.rows,
+          }
+        : rawWorkspaceCol;
+
+    const colLayout =
+      hintRows > 0
+        ? bottomPadRows > 0
+          ? [-1, 1, bottomPadRows]
+          : [-1, 1]
+        : bottomPadRows > 0
+          ? [-1, bottomPadRows]
+          : [-1];
+    const colSplits = split(centeredCol, "rows", colLayout);
+    const workspaceRect = colSplits[0];
+    const hintRect = hintRows > 0 ? colSplits[1] : undefined;
     if (!workspaceRect) {
       return;
     }
 
-    const modalOpen = sessionPicker !== undefined || modelPicker !== undefined;
+    const modalOpen =
+      approvalBrowserView !== null ||
+      scheduleBrowserView !== null ||
+      commandPaletteOpen ||
+      sessionPicker !== undefined ||
+      modelPicker !== undefined ||
+      state.phase === CHAT_PHASES.confirm;
     const isUserInputPhase =
       state.phase === CHAT_PHASES.userInput && userInputSession !== null && !modalOpen;
-    const inputDisabled =
-      modalOpen || state.phase === CHAT_PHASES.confirm || state.phase === CHAT_PHASES.userInput;
+    const inputDisabled = modalOpen || state.phase === CHAT_PHASES.userInput;
     const slashMatches =
       inputDisabled || historyCursor !== undefined ? [] : getSlashMatches(state.draft);
     const showSlash = slashMatches.length > 0;
@@ -1226,26 +1804,107 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
     const fastModeAvailable = options.fastMode?.isAvailable() === true;
     const hasAttachmentRow = attachments.length > 0 || clipboardPending;
 
+    // Smooth context window ratio shared by status bar and inspector meter
+    const usedCtxTokens =
+      state.status.contextInputTokens ?? state.status.turnUsage?.inputTokens ?? 0;
+    const targetCtxRatio =
+      state.status.contextWindow !== undefined && state.status.contextWindow > 0
+        ? Math.max(0, Math.min(1, usedCtxTokens / state.status.contextWindow))
+        : 0;
+    contextRatioSpring.to(targetCtxRatio);
+    const smoothedContextRatio = reducedMotion ? targetCtxRatio : contextRatioSpring.update(frame);
+    if (reducedMotion) {
+      usedTokensTransition.set(usedCtxTokens);
+    } else {
+      usedTokensTransition.to(usedCtxTokens);
+    }
+    const smoothedUsedTokens = reducedMotion ? usedCtxTokens : usedTokensTransition.update(frame);
+
+    // Persistent Top App Bar with clickable status pills
+    if (topBarRect !== undefined) {
+      drawTopAppBar(frame, topBarRect, {
+        theme: activeTheme,
+        workspaceLabel: options.workspaceLabel,
+        model: state.status.model,
+        thinkingLevel: state.status.thinkingLevel,
+        localThinking: isLocalThinking(),
+        autoApprove: state.status.autoApprove,
+        fastMode: options.fastMode?.getEnabled() === true,
+        fastModeAvailable,
+        approvals: approvalBadge,
+        inspectorOpen: inspectorDesired,
+        inspectorAvailable,
+        regions: modalOpen ? undefined : regions,
+        onOpenSessions:
+          options.sessionSwitching === undefined
+            ? undefined
+            : () => {
+                openSessionPicker(false);
+              },
+        onOpenModels:
+          options.modelSwitching === undefined
+            ? undefined
+            : () => {
+                openModelPicker();
+              },
+        onCycleThinking: () => {
+          cycleThinkingStep(1);
+        },
+        onToggleAutoApprove: toggleAutoMode,
+        onToggleFastMode: fastModeAvailable
+          ? () => {
+              handleFastModeToggle();
+            }
+          : undefined,
+        onOpenApprovals:
+          options.approvalBrowser === undefined
+            ? undefined
+            : () => {
+                openApprovalBrowser(false);
+              },
+        onToggleInspector: inspectorAvailable ? toggleInspector : undefined,
+      });
+    }
+
     const maxInputRows = compact
       ? 1
       : Math.min(6, Math.max(1, Math.floor(workspaceRect.rows * 0.3)));
-    const editorCols = Math.max(4, workspaceRect.columns - 5);
+    const insetPad = workspaceRect.columns >= 20 ? 1 : 0;
+    const alignedX = workspaceRect.x + insetPad;
+    const alignedCols = Math.max(8, workspaceRect.columns - insetPad * 2);
+    const editorCols = Math.max(4, alignedCols - 5);
 
     const drawMainWorkspace = (
       promptBoxRows: number,
       renderFooter: (footerRect: Rect) => void,
     ): void => {
-      const statusLineRows = workspaceRect.rows >= promptBoxRows + 3 ? 1 : 0;
-      const statusGapRows =
-        statusLineRows > 0 && activity !== undefined && workspaceRect.rows >= promptBoxRows + 5
-          ? 1
-          : 0;
+      const wantsStatusLine =
+        activity !== undefined ||
+        hasIdleStatusContent({
+          status: state.status,
+          connection: connectionSnapshot,
+          includeTopBarFields: topBarRect === undefined,
+        });
+      const statusLineRows = wantsStatusLine && workspaceRect.rows >= promptBoxRows + 3 ? 1 : 0;
+      const statusGapRows = statusLineRows > 0 && workspaceRect.rows >= promptBoxRows + 5 ? 1 : 0;
       const connNoticeRows =
         showConnectionNotice && workspaceRect.rows >= promptBoxRows + statusLineRows + 3 ? 1 : 0;
+      const topTranscriptPad =
+        topBarRect !== undefined &&
+        totalRect.rows >= 26 &&
+        workspaceRect.rows >= promptBoxRows + statusLineRows + statusGapRows + connNoticeRows + 6
+          ? 1
+          : 0;
 
       const popupBudget = Math.max(
         0,
-        workspaceRect.rows - promptBoxRows - statusLineRows - statusGapRows - connNoticeRows - 3,
+        workspaceRect.rows -
+          topTranscriptPad -
+          promptBoxRows -
+          statusLineRows -
+          statusGapRows -
+          connNoticeRows -
+          3,
       );
       const popupVisibleItems = showSlash
         ? Math.min(slashMatches.length, compact ? 1 : Math.min(6, Math.max(0, popupBudget - 2)))
@@ -1253,13 +1912,14 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       const popupBoxRows =
         popupVisibleItems > 0
           ? popupVisibleItems + 2
-          : showShortcuts && popupBudget >= 3
-            ? shortcutsPanelHeight(fastModeAvailable, Math.min(8, popupBudget))
+          : showShortcuts && popupBudget >= 4
+            ? shortcutsPanelHeight(fastModeAvailable, Math.min(12, popupBudget))
             : 0;
 
       const transcriptRows = Math.max(
         1,
         workspaceRect.rows -
+          topTranscriptPad -
           promptBoxRows -
           popupBoxRows -
           statusLineRows -
@@ -1267,13 +1927,15 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
           connNoticeRows,
       );
 
-      let cursorY = workspaceRect.y;
+      let cursorY = workspaceRect.y + topTranscriptPad;
       const transcriptRect: Rect = {
         x: workspaceRect.x,
         y: cursorY,
         columns: workspaceRect.columns,
         rows: transcriptRows,
       };
+      lastTranscriptRect = transcriptRect;
+      lastJumpBottomRect = null;
       cursorY += transcriptRows + statusGapRows;
 
       const statusLineRect: Rect | null =
@@ -1290,14 +1952,14 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
 
       const popupRect: Rect | null =
         popupBoxRows > 0
-          ? { x: workspaceRect.x, y: cursorY, columns: workspaceRect.columns, rows: popupBoxRows }
+          ? { x: alignedX, y: cursorY, columns: alignedCols, rows: popupBoxRows }
           : null;
       cursorY += popupBoxRows;
 
       const footerRect: Rect = {
-        x: workspaceRect.x,
+        x: alignedX,
         y: cursorY,
-        columns: workspaceRect.columns,
+        columns: alignedCols,
         rows: Math.max(1, workspaceRect.y + workspaceRect.rows - cursorY),
       };
 
@@ -1307,8 +1969,16 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       const measured = transcriptView.measure(frame, allItems, state.live, contentCols, {
         thinkingDisplay: state.thinkingDisplay,
         diffDisplay: state.diffDisplay,
+        toolDisplay,
+        theme: activeTheme,
+        toggledItemIds,
         historyNotice: formatPagedHistoryNotice(pagedHistory),
+        activeToolStartedAt,
+        nowMs: Date.now(),
+        reducedMotion,
       });
+      lastMergedItems = allItems;
+      lastNoticeRowCount = measured.noticeRows.length;
 
       let scrolledAwayFromEnd = false;
       ScrollArea.Root(
@@ -1317,12 +1987,16 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
           id: "chat-transcript",
           label: "对话历史",
           focusable: false,
+          disabled: modalOpen,
           total: measured.totalRows,
           anchor: "top",
           stickToEnd: true,
           onOffsetChange: (nextOffset, details) => {
-            if (nextOffset === 0 && (details.reason === "wheel" || details.reason === "keyboard")) {
-              loadOlderHistory();
+            if (details.reason === "wheel" || details.reason === "keyboard") {
+              showScrollbarTemporarily();
+              if (nextOffset === 0) {
+                loadOlderHistory();
+              }
             }
           },
         },
@@ -1335,6 +2009,9 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
             areaRoot.api.scrollTo(areaRoot.api.offset() + added);
           }
           ScrollArea.Viewport(areaRoot, transcriptRect, (viewport) => {
+            lastTranscriptOffset = viewport.api.offset();
+            lastTranscriptViewportRows = viewport.rect.rows;
+            lastTranscriptAtEnd = viewport.api.isAtEnd();
             transcriptView.drawVisible(
               frame,
               viewport.rect,
@@ -1344,6 +2021,19 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
               {
                 thinkingDisplay: state.thinkingDisplay,
                 diffDisplay: state.diffDisplay,
+                toolDisplay,
+                theme: activeTheme,
+                toggledItemIds,
+                regions: modalOpen ? undefined : regions,
+                onToggleItem: toggleItemFold,
+                onCopyCode: (code, lineCount) => {
+                  lastFrameRef?.copy(code);
+                  copyFallback(code).catch(() => false);
+                  setTip(`已复制代码（${String(lineCount)} 行）`);
+                },
+                recentUserMessage,
+                recentToolCompleted,
+                reducedMotion,
               },
             );
             scrolledAwayFromEnd = !viewport.api.isAtEnd();
@@ -1356,6 +2046,9 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
                     copyFallback(selectedText).catch(() => false);
                     setTip(`已复制 ${String(selectedText.length)} 字`);
                   },
+                  onClick: (point) => {
+                    regions.dispatchClick(point.x, point.y);
+                  },
                 },
                 (selRoot) => {
                   lastSelectionClear = selRoot.api.clear;
@@ -1366,6 +2059,58 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
           });
         },
       );
+      // Guarantee opaque canvas background & auto-hiding scrollbar across Markdown/ScrollArea cells
+      normalizeRegionStyles(frame, transcriptRect, activeTheme, "canvas", {
+        hideScrollbar: !scrollbarVisible,
+      });
+
+      // Floating "jump to latest" pill in bottom-right of transcript when scrolled up
+      if (
+        scrolledAwayFromEnd &&
+        !modalOpen &&
+        transcriptRect.columns >= 20 &&
+        transcriptRect.rows >= 3
+      ) {
+        const jumpLabel = activity !== undefined ? " ↓ 新消息 " : " ↓ 回到最新 ";
+        const jumpWidth = widthOf(jumpLabel);
+        const jumpRect: Rect = {
+          x: transcriptRect.x + transcriptRect.columns - jumpWidth - 2,
+          y: transcriptRect.y + transcriptRect.rows - 1,
+          columns: jumpWidth,
+          rows: 1,
+        };
+        lastJumpBottomRect = jumpRect;
+        const hovered = regions.register("transcript:jump-bottom", jumpRect, () => {
+          lastScrollAreaApi?.scrollToEnd();
+          onRedraw();
+        });
+        text(
+          frame,
+          jumpRect.x,
+          jumpRect.y,
+          jumpLabel,
+          hovered ? activeTheme.styles.badgePrimary : activeTheme.styles.pillAccent,
+          jumpRect,
+        );
+      }
+
+      // Floating animated Toast pill in top-right of transcript
+      if (!modalOpen && transcriptRect.rows >= 2) {
+        const toastSnap = toastState.sample(frame, Date.now(), reducedMotion);
+        if (toastSnap !== undefined) {
+          drawToastPill(
+            frame,
+            {
+              x: transcriptRect.x,
+              y: transcriptRect.y,
+              columns: transcriptRect.columns,
+              rows: 1,
+            },
+            toastSnap,
+            activeTheme,
+          );
+        }
+      }
 
       // 2. Status line / live turn activity bar right above the prompt
       if (statusLineRect !== null) {
@@ -1373,27 +2118,32 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
           const now = Date.now();
           drawTurnActivityBar(frame, statusLineRect, {
             activity,
+            theme: activeTheme,
             phaseElapsedMs:
               phaseTiming === undefined ? 0 : Math.max(0, now - phaseTiming.startedAt),
             turnElapsedMs: turnStartedAt === undefined ? 0 : Math.max(0, now - turnStartedAt),
             spinnerFrame,
             connection: connectionSnapshot,
+            reducedMotion,
           });
         } else {
           drawIdleStatusBar(frame, statusLineRect, {
             status: state.status,
+            theme: activeTheme,
             connection: connectionSnapshot,
             approvals: approvalBadge,
             fastMode: options.fastMode?.getEnabled() === true,
             localThinking: isLocalThinking(),
             spinnerFrame,
+            smoothedContextRatio,
+            includeTopBarFields: topBarRect === undefined,
           });
         }
       }
 
       // 3. Connection notice (when subscription connection failed)
       if (connNoticeRect !== null) {
-        drawConnectionNotice(frame, connNoticeRect, connectionSnapshot);
+        drawConnectionNotice(frame, connNoticeRect, connectionSnapshot, activeTheme);
       }
 
       // 4. Slash command popup or Shortcuts panel
@@ -1401,8 +2151,9 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
         if (popupVisibleItems > 0) {
           const innerPopup = drawBox(frame.cells, popupRect, {
             border: "rounded",
-            style: frame.styles.style(frame.theme.border),
+            style: frame.styles.style(activeTheme.styles.border),
           });
+          fill(frame.cells, innerPopup, frame.styles.style(activeTheme.styles.overlay));
           const startIndex = Math.max(
             0,
             Math.min(
@@ -1410,71 +2161,197 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
               slashMatches.length - popupVisibleItems,
             ),
           );
+          const targetRow = Math.max(
+            0,
+            Math.min(popupVisibleItems - 1, slashHighlight - startIndex),
+          );
+          slashHighlightSpring.to(targetRow);
+          const visualHighlightRow = reducedMotion
+            ? targetRow
+            : Math.max(
+                0,
+                Math.min(popupVisibleItems - 1, Math.round(slashHighlightSpring.update(frame))),
+              );
+          const slashQuery = state.draft.trim().replace(/^\//, "");
+          const padX = innerPopup.columns >= 40 ? 2 : 1;
+          let cmdColWidth = 10;
+          for (let row = 0; row < popupVisibleItems; row += 1) {
+            const candidate = slashMatches[startIndex + row];
+            if (candidate) {
+              cmdColWidth = Math.max(cmdColWidth, Math.min(20, widthOf(candidate.name)));
+            }
+          }
+
           for (let row = 0; row < popupVisibleItems; row += 1) {
             const entry = slashMatches[startIndex + row];
             if (!entry) continue;
-            const highlighted = startIndex + row === slashHighlight;
+            const entryIdx = startIndex + row;
             const rowRect: Rect = {
               x: innerPopup.x,
               y: innerPopup.y + row,
               columns: innerPopup.columns,
               rows: 1,
             };
+            const hovered = regions.register(`slash:${entry.name}`, rowRect, () => {
+              slashHighlight = entryIdx;
+              if (entry.kind === "skill") {
+                lastTextareaApi?.setValue(`${entry.name} `);
+              } else {
+                submitUserInput(entry.name);
+              }
+            });
+            const highlighted = row === visualHighlightRow || hovered;
             if (highlighted) {
-              paint(frame, rowRect, frame.theme.highlight);
+              fill(frame.cells, rowRect, frame.styles.style(activeTheme.styles.hover));
             }
-            const cmdStyle = highlighted ? frame.theme.highlight : frame.theme.primary;
-            const descStyle = highlighted ? frame.theme.highlight : frame.theme.muted;
-            const marker = highlighted ? "❯ " : "  ";
-            const nextX = text(
-              frame,
-              rowRect.x + 1,
-              rowRect.y,
-              `${marker}${entry.name}`,
-              cmdStyle,
-              rowRect,
-            );
-            if (nextX + 2 < rowRect.x + rowRect.columns) {
+            const cmdStyle = highlighted
+              ? activeTheme.styles.pillAccent
+              : activeTheme.styles.overlayAccentBold;
+            const descStyle = highlighted
+              ? activeTheme.styles.hover
+              : activeTheme.styles.overlayMuted;
+            const matchStyle = highlighted
+              ? activeTheme.styles.matchOnHover
+              : activeTheme.styles.matchOnOverlay;
+            const marker = entryIdx === slashHighlight ? "❯ " : "  ";
+            let curX = text(frame, rowRect.x + padX, rowRect.y, marker, cmdStyle, rowRect);
+
+            // Highlight matching query characters using tui's built-in `drawMatches`
+            curX =
+              slashQuery.length > 0
+                ? drawMatches(
+                    frame,
+                    curX,
+                    rowRect.y,
+                    entry.name,
+                    slashQuery,
+                    cmdStyle,
+                    rowRect,
+                    matchStyle,
+                  )
+                : text(frame, curX, rowRect.y, entry.name, cmdStyle, rowRect);
+
+            const descStartX = Math.max(curX + 2, rowRect.x + padX + 2 + cmdColWidth + 2);
+            const descBudget = rowRect.x + rowRect.columns - padX - descStartX;
+            if (descBudget >= 3) {
               text(
                 frame,
-                nextX + 1,
+                descStartX,
                 rowRect.y,
-                truncate(entry.description, rowRect.x + rowRect.columns - nextX - 1),
+                truncate(entry.description, descBudget),
                 descStyle,
                 rowRect,
               );
             }
           }
         } else if (showShortcuts) {
-          drawShortcutsPanel(frame, popupRect, fastModeAvailable);
+          drawShortcutsPanel(frame, popupRect, fastModeAvailable, activeTheme);
         }
       }
 
-      // 5. Footer (prompt box or UserInputForm)
+      // 5. Footer (composer dock or UserInputForm)
       renderFooter(footerRect);
 
-      // 6. Bottom hint / transient feedback row
+      // 6. Bottom hint + clickable action pills row (strictly aligned with composer & transcript)
       if (hintRect !== undefined) {
+        const barRect: Rect = {
+          x: alignedX,
+          y: hintRect.y,
+          columns: alignedCols,
+          rows: 1,
+        };
         const leftHint =
           tipMessage.length > 0
-            ? ` ${tipMessage}`
+            ? tipMessage
             : scrolledAwayFromEnd
-              ? " ↓ Ctrl+End 返回底部"
+              ? "↓ Ctrl+End 返回底部"
               : activity !== undefined
-                ? " Esc 中断当前回合 · Ctrl+C 取消"
-                : " Shift+Tab 自动批准 · Ctrl+Y 复制本轮 · Ctrl+V 贴图 · ? 快捷键";
+                ? "Esc 中断当前回合 · Ctrl+C 取消"
+                : "Enter 发送 · Shift+Tab 自动批准 · Ctrl+Y 复制 · ? 快捷键";
         const leftStyle =
           tipMessage.length > 0
-            ? frame.theme.success
+            ? activeTheme.styles.success
             : scrolledAwayFromEnd
-              ? frame.theme.primary
-              : frame.theme.muted;
-        text(frame, hintRect.x, hintRect.y, leftHint, leftStyle, hintRect);
+              ? activeTheme.styles.accentBold
+              : activeTheme.styles.muted;
+
+        // Right-aligned interactive action pills (always painted so backdrop never jumps on modal open)
+        let rightEdge = barRect.x + barRect.columns;
+        if (activity !== undefined && barRect.columns >= 36) {
+          const stopLabel = " ■ 停止 ";
+          const stopW = widthOf(stopLabel);
+          const stopRect: Rect = { x: rightEdge - stopW, y: barRect.y, columns: stopW, rows: 1 };
+          const hovered =
+            !modalOpen &&
+            regions.register("footer:stop", stopRect, () => {
+              runner.cancel();
+            });
+          text(
+            frame,
+            stopRect.x,
+            stopRect.y,
+            stopLabel,
+            hovered ? activeTheme.styles.badgeDanger : activeTheme.styles.pillDanger,
+            stopRect,
+          );
+          rightEdge = stopRect.x - 1;
+        } else if (barRect.columns >= 46) {
+          const sendLabel = " 发送 ↵ ";
+          const sendW = widthOf(sendLabel);
+          const sendRect: Rect = { x: rightEdge - sendW, y: barRect.y, columns: sendW, rows: 1 };
+          const sendHovered =
+            !modalOpen &&
+            regions.register("footer:send", sendRect, () => {
+              const draft = runner.getState().draft;
+              if (draft.trim().length > 0 || attachments.length > 0) {
+                submitUserInput(draft);
+              }
+            });
+          text(
+            frame,
+            sendRect.x,
+            sendRect.y,
+            sendLabel,
+            sendHovered
+              ? activeTheme.styles.badgePrimary
+              : state.draft.trim().length > 0 || attachments.length > 0
+                ? activeTheme.styles.pillAccent
+                : activeTheme.styles.muted,
+            sendRect,
+          );
+          rightEdge = sendRect.x - 1;
+
+          if (barRect.columns >= 64) {
+            const cmdLabel = " ⌘K 命令 ";
+            const cmdW = widthOf(cmdLabel);
+            const cmdRect: Rect = { x: rightEdge - cmdW, y: barRect.y, columns: cmdW, rows: 1 };
+            const cmdHovered =
+              !modalOpen &&
+              regions.register("footer:command-palette", cmdRect, () => {
+                openCommandPalette();
+              });
+            text(
+              frame,
+              cmdRect.x,
+              cmdRect.y,
+              cmdLabel,
+              cmdHovered ? activeTheme.styles.pillHover : activeTheme.styles.pill,
+              cmdRect,
+            );
+            rightEdge = cmdRect.x - 1;
+          }
+        }
+
         const rightHint = "拖选即复制 ";
-        const rightWidth = widthOf(rightHint);
-        const rightX = hintRect.x + hintRect.columns - rightWidth;
-        if (rightX > hintRect.x + widthOf(leftHint) + 1) {
-          text(frame, rightX, hintRect.y, rightHint, frame.theme.muted, hintRect);
+        const rightHintW = widthOf(rightHint);
+        const leftBudget = Math.max(8, rightEdge - barRect.x - rightHintW - 1);
+        const shownLeft =
+          widthOf(leftHint) > leftBudget ? truncate(leftHint, leftBudget) : leftHint;
+        text(frame, barRect.x, barRect.y, shownLeft, leftStyle, barRect);
+
+        const hintRightX = rightEdge - rightHintW;
+        if (hintRightX > barRect.x + widthOf(shownLeft) + 1) {
+          text(frame, hintRightX, barRect.y, rightHint, activeTheme.styles.muted, barRect);
         }
       }
     };
@@ -1484,7 +2361,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       const maxFormRows = Math.max(6, Math.floor(workspaceRect.rows * 0.55));
       const formRows = form.desiredRows(maxFormRows);
       drawMainWorkspace(formRows, (footerRect) => {
-        form.render(frame, footerRect);
+        form.render(frame, footerRect, activeTheme);
       });
     } else {
       Textarea.Root(
@@ -1494,6 +2371,8 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
           label: "消息输入",
           autoFocus: !inputDisabled,
           disabled: inputDisabled,
+          style: activeTheme.styles.canvas,
+          ...(activeTheme.palette.opaque ? {} : { theme: { surface: {} } }),
           value: state.draft,
           onValueChange: (value, details) => {
             if (details.key?.name === "paste" && handlePasteText(details.key.text)) {
@@ -1520,14 +2399,11 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
             lastSelectionClear?.();
           },
           onSubmit: (value) => {
-            if (runner.isBusy()) {
-              setTip("当前回合尚未结束，草稿已保留，请稍后再发送");
-              return;
-            }
             if (showSlash) {
               const picked = slashMatches[Math.min(slashHighlight, slashMatches.length - 1)];
               if (picked !== undefined && value.trim() !== picked.name) {
                 if (picked.kind === "skill") {
+                  if (!canSubmitInput()) return;
                   const nextDraft = `${picked.name} `;
                   lastTextareaApi?.setValue(nextDraft);
                   return;
@@ -1590,33 +2466,68 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
           const promptBoxRows = contentRows + attachmentRows + 2;
 
           drawMainWorkspace(promptBoxRows, (promptBoxRect) => {
-            const boxStyle = frame.styles.style(
-              inputRoot.focusWithin ? frame.theme.focusBorder : frame.theme.border,
-            );
+            const borderStyle =
+              activity !== undefined
+                ? activeTheme.styles.composerBorder
+                : inputRoot.focusWithin
+                  ? activeTheme.styles.composerFocusBorder
+                  : activeTheme.styles.composerBorder;
+            // Clean translucent rounded frame matching canvasBg inside & out (zero inner hairline gap)
             const promptInner = drawBox(frame.cells, promptBoxRect, {
               border: "rounded",
-              style: boxStyle,
+              style: frame.styles.style(borderStyle),
             });
+            drawComposerSweepOverlay(
+              frame,
+              promptBoxRect,
+              lastSubmitFrameMs,
+              activeTheme,
+              reducedMotion,
+            );
             let editorY = promptInner.y;
             if (hasAttachmentRow && promptInner.rows >= 2) {
-              const chips = attachments.map(
-                (item) => `${GLYPHS.attach} ${item.name} (${item.sizeLabel})`,
-              );
-              if (clipboardPending) {
-                chips.push("正在读取剪贴板图像…");
+              let chipX = promptInner.x + 1;
+              const chipMaxX = promptInner.x + promptInner.columns - 1;
+              for (let idx = 0; idx < attachments.length; idx += 1) {
+                const item = attachments[idx]!;
+                const chipText = ` ${GLYPHS.attach} ${item.name} (${item.sizeLabel}) × `;
+                const chipW = widthOf(chipText);
+                if (chipX + chipW > chipMaxX) {
+                  break;
+                }
+                const chipRect: Rect = { x: chipX, y: editorY, columns: chipW, rows: 1 };
+                const chipIdx = idx;
+                const hovered = regions.register(`attach:${String(idx)}`, chipRect, () => {
+                  attachments = [
+                    ...attachments.slice(0, chipIdx),
+                    ...attachments.slice(chipIdx + 1),
+                  ];
+                  setTip("已移除附件");
+                });
+                text(
+                  frame,
+                  chipX,
+                  editorY,
+                  chipText,
+                  hovered ? activeTheme.styles.pillDanger : activeTheme.styles.pillAccent,
+                  chipRect,
+                );
+                chipX += chipW + 1;
               }
-              const chipLine = ` ${chips.join("  ")}${attachments.length > 0 && state.draft.length === 0 ? "  (Backspace 移除)" : ""}`;
-              text(
-                frame,
-                promptInner.x,
-                editorY,
-                truncate(chipLine, Math.max(4, promptInner.columns)),
-                frame.theme.info,
-                promptInner,
-              );
+              if (clipboardPending && chipX + 12 < chipMaxX) {
+                text(
+                  frame,
+                  chipX,
+                  editorY,
+                  "正在读取剪贴板图像…",
+                  activeTheme.styles.muted,
+                  promptInner,
+                );
+              }
               editorY += 1;
             }
-            text(frame, promptInner.x + 1, editorY, "› ", frame.theme.primary, promptInner);
+            const promptPrefixStyle = activeTheme.styles.accentBold;
+            text(frame, promptInner.x + 1, editorY, "› ", promptPrefixStyle, promptInner);
             const fieldRect: Rect = {
               x: promptInner.x + 3,
               y: editorY,
@@ -1625,15 +2536,127 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
             };
             if (!inputDisabled) promptKeys(frame, fieldRect);
             Textarea.Field(inputRoot, fieldRect);
+            normalizeRegionStyles(frame, fieldRect, activeTheme, "canvas");
           });
         },
       );
     }
 
-    // 7. Modal overlays: SessionPicker / ModelPicker / Tool Confirm Dialog
+    // Right-hand Inspector drawer (drawn alongside main chat column)
+    if (inspectorRect !== null) {
+      const borderHovered =
+        !modalOpen &&
+        frame.pointer.y >= inspectorRect.y &&
+        frame.pointer.y < inspectorRect.y + inspectorRect.rows &&
+        Math.abs(frame.pointer.x - inspectorRect.x) <= 1;
+
+      // Determine which user prompt anchor aligns with the current transcript viewport
+      let activePromptId: string | undefined;
+      const anchorLine =
+        lastTranscriptOffset + Math.min(3, Math.floor(Math.max(1, lastTranscriptViewportRows) / 3));
+      for (const item of lastMergedItems) {
+        if (item.kind !== "user") continue;
+        if (lastTranscriptAtEnd) {
+          activePromptId = item.id;
+          continue;
+        }
+        const row = transcriptView.itemStartRow(item.id, lastMergedItems, lastNoticeRowCount);
+        if (row !== undefined && row <= anchorLine) {
+          activePromptId = item.id;
+        } else if (activePromptId === undefined) {
+          activePromptId = item.id;
+        }
+      }
+
+      lastInspectorResult = drawInspectorPanel(frame, inspectorRect, {
+        theme: activeTheme,
+        status: state.status,
+        history: lastMergedItems,
+        banner: options.banner,
+        approvals: approvalBadge,
+        smoothedContextRatio,
+        smoothedUsedTokens,
+        activePromptId,
+        outlineOffset: inspectorOutlineOffset,
+        hasMoreHistory: pagedHistory.hasMore,
+        loadingOlderHistory: pagedHistory.loading,
+        borderHovered,
+        draggingBorder: inspectorDraggingBorder,
+        bottomPadRows,
+        regions: modalOpen ? undefined : regions,
+        onClose: () => {
+          inspectorUserPref = false;
+          onRedraw();
+        },
+        onCycleTheme: () => {
+          applyChatTheme(cycleChatTheme(themeName));
+        },
+        onJumpToItem: (itemId) => {
+          const row = transcriptView.itemStartRow(itemId, lastMergedItems, lastNoticeRowCount);
+          if (row !== undefined) {
+            inspectorOutlineOffset = undefined;
+            lastScrollAreaApi?.scrollTo(Math.max(0, row - 1));
+            onRedraw();
+          }
+        },
+        onLoadOlderHistory: pagedHistory.hasMore ? loadOlderHistory : undefined,
+        onOpenApprovals:
+          options.approvalBrowser === undefined
+            ? undefined
+            : () => {
+                openApprovalBrowser(false);
+              },
+        onOpenSchedule:
+          options.scheduleBrowser === undefined
+            ? undefined
+            : () => {
+                openScheduleBrowser();
+              },
+        onOpenModels:
+          options.modelSwitching === undefined
+            ? undefined
+            : () => {
+                openModelPicker();
+              },
+      });
+    } else {
+      lastInspectorResult = null;
+    }
+
+    // 7. Modal overlays: Approvals / Schedule / CommandPalette / SessionPicker / ModelPicker / Confirm
+    if (approvalBrowserView !== null) {
+      approvalBrowserView.render(frame, totalRect, activeTheme, {
+        openedAtFrameMs: modalOpenedAtFrameMs,
+        reducedMotion,
+      });
+      return;
+    }
+    if (scheduleBrowserView !== null) {
+      scheduleBrowserView.render(frame, totalRect, activeTheme, {
+        openedAtFrameMs: modalOpenedAtFrameMs,
+        reducedMotion,
+      });
+      return;
+    }
+
+    if (commandPaletteOpen) {
+      commandPalette.render(
+        frame,
+        buildCommandPaletteItems(),
+        activeTheme,
+        reducedMotion,
+        modalOpenedAtFrameMs,
+      );
+      return;
+    }
+
     if (sessionPicker !== undefined) {
       const currentPicker = sessionPicker;
       lastSessionPickerRender = renderSessionPicker(frame, currentPicker, {
+        theme: activeTheme,
+        reducedMotion,
+        openedAtFrameMs: modalOpenedAtFrameMs,
+        highlightSpring: pickerHighlightSpring,
         onQueryChange: (value) => {
           if (sessionPicker !== undefined) {
             sessionPicker = { ...sessionPicker, query: value, selectedIndex: 0 };
@@ -1680,6 +2703,10 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
     if (modelPicker !== undefined) {
       const currentPicker = modelPicker;
       lastModelPickerRender = renderModelPicker(frame, currentPicker, {
+        theme: activeTheme,
+        reducedMotion,
+        openedAtFrameMs: modalOpenedAtFrameMs,
+        highlightSpring: pickerHighlightSpring,
         onQueryChange: (value) => {
           if (modelPicker !== undefined) {
             modelPicker = { ...modelPicker, query: value, selectedIndex: 0 };
@@ -1707,6 +2734,7 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
         runner.getConfirmDeadlineMs(),
         resolveConfirmChoice,
         toggleAutoMode,
+        activeTheme,
       );
     } else {
       confirmDialog = undefined;
@@ -1726,13 +2754,24 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
   ): boolean => {
     if (key.mouse !== undefined && rendered !== null) {
       const { x, y, columns, rows } = rendered.listArea;
+      const inBox = pointInRect(key.mouse.x, key.mouse.y, rendered.boxRect);
       const inList =
         key.mouse.x >= x && key.mouse.x < x + columns && key.mouse.y >= y && key.mouse.y < y + rows;
-      if (inList && key.mouse.action === "scroll-up") {
+      if (key.mouse.action === "press" && key.mouse.button === "left" && !inBox) {
+        handlers.onCancel();
+        return true;
+      }
+      if (key.mouse.action === "move") {
+        if (inList) {
+          onRedraw();
+        }
+        return true;
+      }
+      if (inBox && key.mouse.action === "scroll-up") {
         handlers.onMove(-1);
         return true;
       }
-      if (inList && key.mouse.action === "scroll-down") {
+      if (inBox && key.mouse.action === "scroll-down") {
         handlers.onMove(1);
         return true;
       }
@@ -1774,7 +2813,11 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       return scheduleBrowserView.handleKey(key);
     }
 
-    // 2. Modal SessionPicker / ModelPicker
+    // 2. Modal CommandPalette / SessionPicker / ModelPicker
+    if (commandPaletteOpen) {
+      return commandPalette.handleKey(key);
+    }
+
     if (sessionPicker !== undefined) {
       const picker = sessionPicker;
       if (picker.busy) return true;
@@ -1871,6 +2914,126 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
       return userInputSession.handleKey(key);
     }
 
+    // 3.5 Modern GUI pointer hover, inspector resize drag & direct-manipulation clicks
+    if (key.mouse !== undefined) {
+      if (
+        (key.mouse.action === "scroll-up" || key.mouse.action === "scroll-down") &&
+        lastInspectorResult?.outlineRect !== null &&
+        lastInspectorResult !== null &&
+        pointInRect(key.mouse.x, key.mouse.y, lastInspectorResult.outlineRect)
+      ) {
+        if (lastInspectorResult.outlineMaxOffset > 0) {
+          const currentOffset = inspectorOutlineOffset ?? lastInspectorResult.outlineMaxOffset;
+          const delta = key.mouse.action === "scroll-up" ? -2 : 2;
+          inspectorOutlineOffset = Math.max(
+            0,
+            Math.min(lastInspectorResult.outlineMaxOffset, currentOffset + delta),
+          );
+          onRedraw();
+        }
+        return true;
+      }
+      if (
+        (key.mouse.action === "scroll-up" || key.mouse.action === "scroll-down") &&
+        lastTranscriptRect !== null &&
+        pointInRect(key.mouse.x, key.mouse.y, lastTranscriptRect)
+      ) {
+        showScrollbarTemporarily();
+        return false;
+      }
+      if (inspectorDraggingBorder) {
+        if (key.mouse.action === "drag" || key.mouse.action === "move") {
+          const maxCols = Math.max(
+            INSPECTOR_MIN_WIDTH,
+            Math.min(INSPECTOR_MAX_WIDTH, Math.floor(frame.rect.columns * 0.38)),
+          );
+          const nextWidth = frame.rect.columns - key.mouse.x;
+          inspectorTargetWidth = Math.max(INSPECTOR_MIN_WIDTH, Math.min(maxCols, nextWidth));
+          onRedraw();
+          return true;
+        }
+        if (key.mouse.action === "release") {
+          inspectorDraggingBorder = false;
+          onRedraw();
+          return true;
+        }
+      }
+      if (key.mouse.action === "move") {
+        const hoverChanged = regions.updateHover(key.mouse.x, key.mouse.y);
+        const nearInspectorBorder =
+          lastInspectorRect !== null &&
+          key.mouse.y >= lastInspectorRect.y &&
+          key.mouse.y < lastInspectorRect.y + lastInspectorRect.rows &&
+          Math.abs(key.mouse.x - lastInspectorRect.x) <= 1;
+        if (hoverChanged || nearInspectorBorder) {
+          onRedraw();
+        }
+        return false;
+      }
+      if (key.mouse.action === "press" && key.mouse.button === "left") {
+        if (
+          lastInspectorRect !== null &&
+          key.mouse.y >= lastInspectorRect.y &&
+          key.mouse.y < lastInspectorRect.y + lastInspectorRect.rows &&
+          Math.abs(key.mouse.x - lastInspectorRect.x) <= 1
+        ) {
+          inspectorDraggingBorder = true;
+          capturePointer(
+            frame,
+            (captured) => {
+              const ev = captured.mouse;
+              if (!ev) return false;
+              if (ev.action === "drag" || ev.action === "move") {
+                const maxCols = Math.max(
+                  INSPECTOR_MIN_WIDTH,
+                  Math.min(INSPECTOR_MAX_WIDTH, Math.floor(frame.rect.columns * 0.38)),
+                );
+                const nextWidth = frame.rect.columns - ev.x;
+                inspectorTargetWidth = Math.max(INSPECTOR_MIN_WIDTH, Math.min(maxCols, nextWidth));
+                onRedraw();
+                return true;
+              }
+              if (ev.action === "release") {
+                inspectorDraggingBorder = false;
+                onRedraw();
+                return true;
+              }
+              return false;
+            },
+            {
+              button: "left",
+              cancelOnEscape: true,
+              onCancel: () => {
+                inspectorDraggingBorder = false;
+                onRedraw();
+              },
+            },
+          );
+          onRedraw();
+          return true;
+        }
+        const insideTranscript =
+          lastTranscriptRect !== null && pointInRect(key.mouse.x, key.mouse.y, lastTranscriptRect);
+        const onJumpBtn =
+          lastJumpBottomRect !== null && pointInRect(key.mouse.x, key.mouse.y, lastJumpBottomRect);
+        if (!insideTranscript || onJumpBtn) {
+          if (regions.dispatchClick(key.mouse.x, key.mouse.y)) {
+            return true;
+          }
+        }
+      }
+    }
+
+    if (key.ctrl && !key.alt && key.name === "char" && key.text.toLowerCase() === "k") {
+      openCommandPalette();
+      return true;
+    }
+
+    if (key.ctrl && !key.alt && key.name === "char" && key.text === "\\") {
+      toggleInspector();
+      return true;
+    }
+
     // 4. Ctrl+C: cancel active turn, clear non-empty draft, or exit when idle with empty draft.
     if (key.ctrl && !key.alt && key.name === "char" && key.text === "c") {
       if (state.phase === CHAT_PHASES.busy || state.phase === CHAT_PHASES.cancelling) {
@@ -1915,20 +3078,17 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
     }
 
     if (key.alt && !key.ctrl && key.name === "char" && (key.text === "." || key.text === ",")) {
-      if (isLocalThinking()) {
-        pushLocalThinkingNotice();
-        return true;
-      }
-      const delta = key.text === "." ? 1 : -1;
-      const next = cycleThinking(state.status.thinkingLevel, delta, resolveThinkingLevels());
-      runner.setThinking(next);
+      cycleThinkingStep(key.text === "." ? 1 : -1);
       return true;
     }
 
     if (key.name === "pageup" || key.name === "pagedown") {
       const scrolled = lastScrollAreaApi?.scroll(key) ?? false;
-      if (scrolled && lastScrollAreaApi?.isAtStart()) {
-        loadOlderHistory();
+      if (scrolled) {
+        showScrollbarTemporarily();
+        if (lastScrollAreaApi?.isAtStart()) {
+          loadOlderHistory();
+        }
       }
       return scrolled;
     }
@@ -1947,6 +3107,10 @@ export function createTuiChatApp(options: TuiChatAppOptions): {
     if (tipTimer !== undefined) {
       clearTimeout(tipTimer);
       tipTimer = undefined;
+    }
+    if (scrollbarHideTimer !== undefined) {
+      clearTimeout(scrollbarHideTimer);
+      scrollbarHideTimer = undefined;
     }
     if (deadlineTickTimer !== undefined) {
       clearInterval(deadlineTickTimer);

@@ -1,6 +1,7 @@
 import type { AgentSession, SessionEvent } from "@roll-agent/runtime";
 import {
   drawBox,
+  fill,
   paint,
   text,
   Textarea,
@@ -10,6 +11,8 @@ import {
   type Key,
   type Rect,
 } from "./lib.ts";
+import { drawSemanticMeter } from "./motion.ts";
+import { normalizeRegionStyles, resolveRollChatTheme, type RollChatTheme } from "./theme.ts";
 
 export type PendingUserInput = Extract<SessionEvent, { readonly type: "user-input-required" }>;
 export type UserInputResult = Parameters<NonNullable<AgentSession["resolveUserInput"]>>[1];
@@ -150,6 +153,7 @@ export class UserInputFormSession {
   private readonly values = new Map<string, UserInputValue>();
   private settled = false;
   private lastTextareaApi: { setValue: (value: string) => void } | null = null;
+  private initialRemainingMs: number | undefined;
 
   constructor(
     request: PendingUserInput,
@@ -434,10 +438,11 @@ export class UserInputFormSession {
   desiredRows(maxRows: number): number {
     const control = this.currentControl;
     if (control === undefined) return 3;
+    const hasMeter = Number.isFinite(Date.parse(this.request.expiresAt)) ? 1 : 0;
     if (this.view === "summary") {
-      return Math.min(maxRows, Math.max(6, this.controls.length + 5));
+      return Math.min(maxRows, Math.max(6, this.controls.length + 5 + hasMeter));
     }
-    const headerRows = 1 + (this.request.form.description === undefined ? 0 : 1);
+    const headerRows = 1 + hasMeter + (this.request.form.description === undefined ? 0 : 1);
     const labelRows = 1 + (control.description === undefined ? 0 : 1);
     const errorRows = this.error === undefined ? 0 : 1;
     const bodyRows =
@@ -451,26 +456,32 @@ export class UserInputFormSession {
     return Math.min(maxRows, Math.max(6, headerRows + labelRows + bodyRows + errorRows + 3));
   }
 
-  render(frame: Frame, rect: Rect): void {
+  render(frame: Frame, rect: Rect, theme?: RollChatTheme): void {
+    const activeTheme = theme ?? resolveRollChatTheme("dark");
     const control = this.currentControl;
     if (control === undefined) {
-      text(frame, rect.x + 1, rect.y, "用户输入表单无可用字段", frame.theme.destructive, rect);
+      text(frame, rect.x + 1, rect.y, "用户输入表单无可用字段", activeTheme.styles.danger, rect);
       return;
     }
 
     const inner = drawBox(frame.cells, rect, {
       border: "rounded",
-      style: frame.styles.style(frame.theme.focusBorder),
+      style: frame.styles.style(activeTheme.styles.composerFocusBorder),
     });
+    fill(frame.cells, inner, frame.styles.style(activeTheme.styles.surface));
     if (inner.rows <= 0 || inner.columns <= 2) {
       return;
     }
 
     const title = this.request.form.title ?? "需要你的输入";
     const expiresAtMs = Date.parse(this.request.expiresAt);
-    const remainingSec = Number.isFinite(expiresAtMs)
-      ? Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000))
+    const remainingMs = Number.isFinite(expiresAtMs)
+      ? Math.max(0, expiresAtMs - Date.now())
       : undefined;
+    if (remainingMs !== undefined && this.initialRemainingMs === undefined) {
+      this.initialRemainingMs = Math.max(1_000, remainingMs);
+    }
+    const remainingSec = remainingMs === undefined ? undefined : Math.ceil(remainingMs / 1000);
     const countdown = remainingSec === undefined ? "" : ` · ${String(remainingSec)}s`;
 
     let y = inner.y;
@@ -480,16 +491,43 @@ export class UserInputFormSession {
         : `${String(this.controlIndex + 1)}/${String(this.controls.length)}${countdown}`;
     const rightWidth = widthOf(rightHeader);
     const titleBudget = Math.max(4, inner.columns - rightWidth - 3);
-    text(frame, inner.x + 1, y, truncate(title, titleBudget), frame.theme.primary, inner);
+    text(
+      frame,
+      inner.x + 1,
+      y,
+      truncate(title, titleBudget),
+      activeTheme.styles.surfaceAccentBold,
+      inner,
+    );
     text(
       frame,
       Math.max(inner.x + 1, inner.x + inner.columns - 1 - rightWidth),
       y,
       rightHeader,
-      frame.theme.muted,
+      activeTheme.styles.surfaceMuted,
       inner,
     );
     y += 1;
+
+    if (remainingMs !== undefined && this.initialRemainingMs !== undefined && inner.rows >= 7) {
+      const ratio = Math.max(0, Math.min(1, remainingMs / this.initialRemainingMs));
+      drawSemanticMeter(
+        frame,
+        { x: inner.x + 1, y, columns: Math.max(4, inner.columns - 2), rows: 1 },
+        ratio,
+        {
+          theme: activeTheme,
+          bg: activeTheme.palette.surfaceBg,
+          fillFg:
+            ratio <= 0.25
+              ? activeTheme.palette.dangerFg
+              : ratio <= 0.5
+                ? activeTheme.palette.warningFg
+                : activeTheme.palette.accentFg,
+        },
+      );
+      y += 1;
+    }
 
     const hintY = inner.y + inner.rows - 1;
 
@@ -508,7 +546,7 @@ export class UserInputFormSession {
         const active = i === this.summaryCursor;
         const rowRect: Rect = { x: inner.x, y, columns: inner.columns, rows: 1 };
         if (active) {
-          paint(frame, rowRect, frame.theme.highlight);
+          paint(frame, rowRect, activeTheme.styles.hover);
         }
         if (i >= this.controls.length) {
           text(
@@ -516,7 +554,7 @@ export class UserInputFormSession {
             inner.x + 1,
             y,
             `${active ? "›" : " "} 提交`,
-            active ? frame.theme.highlight : frame.theme.success,
+            active ? activeTheme.styles.hoverStrong : activeTheme.styles.surfaceSuccess,
             rowRect,
           );
         } else {
@@ -528,7 +566,7 @@ export class UserInputFormSession {
             inner.x + 1,
             y,
             prefix,
-            active ? frame.theme.highlight : frame.theme.primary,
+            active ? activeTheme.styles.hoverStrong : activeTheme.styles.surfaceAccentBold,
             rowRect,
           );
           const valBudget = Math.max(1, inner.x + inner.columns - 1 - nextX);
@@ -537,7 +575,11 @@ export class UserInputFormSession {
             nextX,
             y,
             truncate(value.text, valBudget),
-            active ? frame.theme.highlight : value.dim ? frame.theme.muted : {},
+            active
+              ? activeTheme.styles.hover
+              : value.dim
+                ? activeTheme.styles.surfaceMuted
+                : activeTheme.styles.surface,
             rowRect,
           );
         }
@@ -548,9 +590,10 @@ export class UserInputFormSession {
         inner.x + 1,
         hintY,
         truncate("↑↓ 选择 · Enter 确认/修改 · Esc 返回", Math.max(4, inner.columns - 2)),
-        frame.theme.muted,
+        activeTheme.styles.surfaceMuted,
         inner,
       );
+      normalizeRegionStyles(frame, rect, activeTheme, "surface");
       return;
     }
 
@@ -560,7 +603,7 @@ export class UserInputFormSession {
         inner.x + 1,
         y,
         truncate(this.request.form.description, Math.max(4, inner.columns - 2)),
-        frame.theme.muted,
+        activeTheme.styles.surfaceMuted,
         inner,
       );
       y += 1;
@@ -573,7 +616,7 @@ export class UserInputFormSession {
         inner.x + 1,
         y,
         truncate(labelText, Math.max(4, inner.columns - 2)),
-        { bold: true },
+        activeTheme.styles.surfaceStrong,
         inner,
       );
       y += 1;
@@ -585,7 +628,7 @@ export class UserInputFormSession {
         inner.x + 1,
         y,
         truncate(control.description, Math.max(4, inner.columns - 2)),
-        frame.theme.muted,
+        activeTheme.styles.surfaceMuted,
         inner,
       );
       y += 1;
@@ -607,6 +650,7 @@ export class UserInputFormSession {
           id: `user-input-field-${control.id}`,
           label: control.label,
           autoFocus: true,
+          style: activeTheme.styles.surface,
           value: this.draft,
           onValueChange: (value) => {
             this.draft = value;
@@ -632,29 +676,49 @@ export class UserInputFormSession {
           if (editorBoxRect.rows >= 3) {
             const boxInner = drawBox(frame.cells, editorBoxRect, {
               border: "rounded",
-              style: frame.styles.style(frame.theme.border),
+              style: frame.styles.style(activeTheme.styles.borderOnSurface),
             });
-            text(frame, boxInner.x + 1, boxInner.y, "› ", frame.theme.primary, boxInner);
+            text(
+              frame,
+              boxInner.x + 1,
+              boxInner.y,
+              "› ",
+              activeTheme.styles.surfaceAccentBold,
+              boxInner,
+            );
             Textarea.Field(inputRoot, {
               x: boxInner.x + 3,
               y: boxInner.y,
               columns: Math.max(1, boxInner.columns - 4),
               rows: Math.max(1, boxInner.rows),
             });
+            normalizeRegionStyles(frame, boxInner, activeTheme, "surface");
           } else {
-            text(frame, editorBoxRect.x, editorBoxRect.y, "› ", frame.theme.primary, editorBoxRect);
+            text(
+              frame,
+              editorBoxRect.x,
+              editorBoxRect.y,
+              "› ",
+              activeTheme.styles.surfaceAccentBold,
+              editorBoxRect,
+            );
             Textarea.Field(inputRoot, {
               x: editorBoxRect.x + 2,
               y: editorBoxRect.y,
               columns: Math.max(1, editorBoxRect.columns - 2),
               rows: 1,
             });
+            normalizeRegionStyles(frame, editorBoxRect, activeTheme, "surface");
           }
         },
       );
     } else if (control.type === "boolean") {
-      const yesStyle = this.booleanValue ? frame.theme.primary : {};
-      const noStyle = !this.booleanValue ? frame.theme.primary : {};
+      const yesStyle = this.booleanValue
+        ? activeTheme.styles.surfaceAccentBold
+        : activeTheme.styles.surface;
+      const noStyle = !this.booleanValue
+        ? activeTheme.styles.surfaceAccentBold
+        : activeTheme.styles.surface;
       const x1 = text(
         frame,
         inner.x + 1,
@@ -680,7 +744,7 @@ export class UserInputFormSession {
         const active = idx === this.optionCursor;
         const rowRect: Rect = { x: inner.x, y: y + offset, columns: inner.columns, rows: 1 };
         if (active) {
-          paint(frame, rowRect, frame.theme.highlight);
+          paint(frame, rowRect, activeTheme.styles.hover);
         }
         const mark = control.multiple
           ? this.selectedOptions.has(option.id)
@@ -695,7 +759,7 @@ export class UserInputFormSession {
           inner.x + 1,
           y + offset,
           mainText,
-          active ? frame.theme.highlight : {},
+          active ? activeTheme.styles.hoverStrong : activeTheme.styles.surface,
           rowRect,
         );
         if (option.description !== undefined && nextX + 2 < inner.x + inner.columns - 1) {
@@ -705,7 +769,7 @@ export class UserInputFormSession {
             nextX,
             y + offset,
             truncate(` — ${option.description}`, descBudget),
-            active ? frame.theme.highlight : frame.theme.muted,
+            active ? activeTheme.styles.hover : activeTheme.styles.surfaceMuted,
             rowRect,
           );
         }
@@ -718,7 +782,7 @@ export class UserInputFormSession {
         inner.x + 1,
         errorY,
         truncate(this.error, Math.max(4, inner.columns - 2)),
-        frame.theme.destructive,
+        activeTheme.styles.surfaceDanger,
         inner,
       );
     }
@@ -729,8 +793,9 @@ export class UserInputFormSession {
       inner.x + 1,
       hintY,
       truncate(controlHint(control, escLabel), Math.max(4, inner.columns - 2)),
-      frame.theme.muted,
+      activeTheme.styles.surfaceMuted,
       inner,
     );
+    normalizeRegionStyles(frame, rect, activeTheme, "surface");
   }
 }

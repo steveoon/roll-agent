@@ -1,5 +1,5 @@
 import type { AgentSession, ContextWindowSource } from "@roll-agent/runtime";
-import type { ChatThinkingDisplay } from "../../config/schema.ts";
+import type { ChatTheme, ChatThinkingDisplay } from "../../config/schema.ts";
 import type { ThinkingLevel } from "../../llm/providers.ts";
 import type { ChatConnection } from "../../runtime-host/chatgpt-connection.ts";
 import type { ScheduleApprovalPort } from "./approval-browser.ts";
@@ -47,6 +47,7 @@ export interface ChatModelSwitchResult {
 }
 
 export interface ChatModelSwitching {
+  readonly loadCachedItems?: (currentModel: string) => readonly SessionPickerItem[];
   readonly loadItems: (
     currentModel: string,
   ) => readonly SessionPickerItem[] | Promise<readonly SessionPickerItem[]>;
@@ -72,6 +73,7 @@ export interface RunFullscreenReplOptions {
   readonly banner?: BannerInfo;
   readonly initialThinkingLevel?: ThinkingLevel;
   readonly initialThinkingDisplay?: ChatThinkingDisplay;
+  readonly initialTheme?: ChatTheme;
   readonly initialAutoApprove?: boolean;
   readonly onThinkingChange?: (level: ThinkingLevel) => void;
   readonly getThinkingLevels?: () => readonly ThinkingLevel[];

@@ -9,7 +9,7 @@ test("filterCommands returns all on a bare slash", () => {
 test("filterCommands 前缀命中优先，子串命中兜底", () => {
   assert.deepEqual(
     filterCommands("/th").map((c) => c.name),
-    ["/think", "/show-think"],
+    ["/think", "/theme", "/show-think"],
   );
   assert.deepEqual(
     filterCommands("/e").map((c) => c.name),
@@ -18,6 +18,7 @@ test("filterCommands 前缀命中优先，子串命中兜底", () => {
       "/exit",
       "/reconnect",
       "/model",
+      "/theme",
       "/resume",
       "/view",
       "/share",

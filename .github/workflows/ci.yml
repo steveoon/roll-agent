@@ -143,13 +143,18 @@ jobs:
           packages/core/src/cli/chat/session-runner.test.ts
           packages/core/src/cli/chat/tui/confirm-dialog.test.ts
           packages/core/src/cli/chat/tui/lib.test.ts
+          packages/core/src/cli/chat/tui/motion.test.ts
           packages/core/src/cli/chat/tui/pickers.test.ts
           packages/core/src/cli/chat/tui/prompt.test.ts
           packages/core/src/cli/chat/tui/stderr-guard.test.ts
+          packages/core/src/cli/chat/tui/theme.test.ts
+          packages/core/src/cli/chat/tui/tool-summary.test.ts
           packages/core/src/cli/chat/tui/transcript-scroll.test.ts
           packages/core/src/cli/chat/tui/tui-app.test.ts
           packages/core/src/cli/chat/tui/tui-phase2.test.ts
+          packages/core/src/cli/chat/tui/tui-redesign.test.ts
           packages/core/src/cli/utils/chat-renderer.test.ts
+          packages/core/src/cli/utils/cli-pipeline-progress.test.ts
           packages/core/src/skills/library.test.ts
 
       - name: Scheduler and managed Agent unit tests

@@ -57,7 +57,8 @@ with tempfile.TemporaryDirectory(prefix='roll-status-pty-') as d:
         while time.monotonic() < deadline and select.select([master], [], [], .08)[0]:
             chunk = os.read(master, 65536); data.extend(chunk); all_data.extend(chunk)
     def line(text):
-        text_until('Enter ' if mode == 'tui' else '› ')
+        if mode == 'basic':
+            text_until('› ')
         settle_frame()
         send(text)
         text_until(text)
@@ -68,7 +69,7 @@ with tempfile.TemporaryDirectory(prefix='roll-status-pty-') as d:
         # Wait until the fullscreen TUI paints its initial prompt frame before sending input.
         if mode == 'tui':
             deadline = time.monotonic() + 3
-            while b'offline-status-fixture' not in all_data:
+            while b'offline-status-fixture' not in all_data or b'Enter ' not in ANSI_CSI_RE.sub(b'', all_data):
                 if time.monotonic() > deadline: raise AssertionError('no TUI frame')
                 if select.select([master], [], [], .1)[0]:
                     chunk = os.read(master, 65536); data.extend(chunk); all_data.extend(chunk)

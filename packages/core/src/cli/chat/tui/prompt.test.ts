@@ -84,6 +84,61 @@ test("busy and cancelling turns keep the next draft and attachments until explic
   ]);
 });
 
+for (const phase of ["idle", "busy", "cancelling"] as const) {
+  test(`palette commands never submit the draft or consume its image while ${phase}`, async (t) => {
+    let statusCalls = 0;
+    const { app, runner, send, sent, submitted, done } = prompt(t, {
+      getStatus: () => {
+        statusCalls += 1;
+        return "local status";
+      },
+      readClipboardImage: async () => ({ kind: "image", mediaType: "image/png", data: "AAAA" }),
+    });
+    if (phase !== "idle") send("first");
+    if (phase === "cancelling") app.press("ctrl+c");
+    app.press("ctrl+v");
+    await setImmediate();
+    app.type("draft");
+    assert.equal(runner.getState().phase, phase);
+    app.press("ctrl+k");
+    app.settle();
+    app.type("/status");
+    app.settle();
+    assert.ok(app.find("/status"));
+    app.press("enter");
+    app.settle();
+    const previous = phase === "idle" ? [] : ["first"];
+    assert.deepEqual(submitted, previous);
+    assert.deepEqual(sent, previous);
+    assert.equal(statusCalls, phase === "idle" ? 1 : 0);
+    assert.equal(runner.getState().draft, "draft");
+    done.resolve();
+    await setImmediate();
+    app.press("enter");
+    assert.deepEqual(sent, [
+      ...previous,
+      { text: "draft", attachments: [{ mediaType: "image/png", data: "AAAA" }] },
+    ]);
+  });
+}
+
+test("slash completion with a pending image runs locally and preserves the image", async (t) => {
+  const { app, send, sent, submitted } = prompt(t, {
+    readClipboardImage: async () => ({ kind: "image", mediaType: "image/png", data: "AAAA" }),
+    getStatus: () => "local status",
+  });
+  app.press("ctrl+v");
+  await setImmediate();
+  send("/stat");
+  app.settle();
+  assert.deepEqual(submitted, []);
+  assert.ok(app.find("local status"));
+  send("caption");
+  assert.deepEqual(sent, [
+    { text: "caption", attachments: [{ mediaType: "image/png", data: "AAAA" }] },
+  ]);
+});
+
 test("cancelled preparation restores text and image only while the next draft is empty", async (t) => {
   let ready = false;
   const { app, runner, send, sent } = prompt(

@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { DEFAULT_CONFIG } from "./defaults.ts";
 import {
   CHAT_SCREEN_MODES,
+  CHAT_THEMES,
   CHAT_THINKING_DISPLAY_MODES,
   chatScreenModeSchema,
+  chatThemeSchema,
   chatThinkingDisplaySchema,
   rollConfigSchema,
   installConfigSchema,
@@ -39,6 +41,7 @@ describe("rollConfigSchema", () => {
     assert.equal(DEFAULT_CONFIG.runtime.turnTimeoutMs, 300_000);
     assert.equal(DEFAULT_CONFIG.runtime.agentBootstrap.timeoutMs, 60_000);
     assert.equal(DEFAULT_CONFIG.chat.screenMode, "auto");
+    assert.equal(DEFAULT_CONFIG.chat.theme, "dark");
     assert.equal(DEFAULT_CONFIG.chat.thinkingDisplay, "collapsed");
     assert.equal(DEFAULT_CONFIG.chat.autoApprove, false);
     assert.equal(DEFAULT_CONFIG.install.networkTimeoutMs, 120_000);
@@ -84,6 +87,29 @@ describe("rollConfigSchema", () => {
       chat: { instructions: "   " },
     });
     assert.equal(empty.success, false);
+  });
+
+  it("should validate chat theme from one shared runtime enum", () => {
+    assert.deepEqual(chatThemeSchema.options, [...CHAT_THEMES]);
+    for (const theme of CHAT_THEMES) {
+      const result = rollConfigSchema.safeParse({
+        llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+        ask: {},
+        agents: { dataDir: "~/.roll-agent/agents" },
+        chat: { theme },
+      });
+      assert.equal(result.success, true, theme);
+      assert.equal(result.success ? result.data.chat.theme : undefined, theme);
+    }
+    assert.equal(
+      rollConfigSchema.safeParse({
+        llm: { defaultProvider: "x", defaultModel: "y", providers: {} },
+        ask: {},
+        agents: { dataDir: "~/.roll-agent/agents" },
+        chat: { theme: "neon" },
+      }).success,
+      false,
+    );
   });
 
   it("should validate chat screen mode from one shared runtime enum", () => {

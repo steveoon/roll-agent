@@ -84,7 +84,12 @@ export function extractSelectedText(cells: Cells, bounds: Rect, range: Selection
     for (let x = fromX; x <= toX; x += 1) {
       row += cellTextAt(cells, rowOffset + x);
     }
-    lines.push(row.trimEnd());
+    const trimmedRight = row.trimEnd();
+    // Skip decorative half-block padding rows (`▄`/`▀`) so multi-line copies stay clean prose.
+    if (startY !== endY && trimmedRight.length > 0 && /^[▄▀\s]+$/u.test(trimmedRight)) {
+      continue;
+    }
+    lines.push(trimmedRight);
   }
 
   return lines.join("\n").trimEnd();
@@ -126,6 +131,8 @@ export function applySelectionHighlight(frame: Frame, bounds: Rect, range: Selec
 
 export interface TextSelectionSurfaceProps extends RootProps {
   readonly onCopy?: (selectedText: string) => void;
+  /** Fired on an in-place left click (zero drag displacement) so cards and buttons stay clickable. */
+  readonly onClick?: (point: CellPoint) => void;
 }
 
 interface TextSelectionState {
@@ -229,6 +236,9 @@ export const TextSelectionOverlay = definePrimitive<
               } else {
                 part.state.anchor = null;
                 part.state.head = null;
+                if (head) {
+                  part.props.onClick?.(head);
+                }
               }
               part.frame.redraw();
               return true;

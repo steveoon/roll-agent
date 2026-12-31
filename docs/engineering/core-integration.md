@@ -53,6 +53,7 @@ Agent 管理命令（start/stop/health/list 等）使用 `loadAgentsConfig()` �
 - `roll config migrate` 负责备份原文件并应用最小自动迁移
 - `roll doctor` 与 `roll update --check` 会报告“配置需要迁移”状态
 - `roll update` 不隐式改写用户配置，只在升级前后输出高可见提醒
+- `roll agent install` 和 `roll update` 在 stderr 分阶段报告进度。非交互终端输出普通日志，不刷新屏幕；交互终端在结束或失败时恢复光标。
 
 ## `roll ask` 两阶段调用与 Tool Schema 语义不可篡改原则
 
